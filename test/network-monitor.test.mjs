@@ -1,135 +1,204 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseNettop, parseNetstat, emptyState, foldUsageSample, perAppUsage, reconcileAppNames } from '../backend/network-monitor.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  parseNettop,
+  parseNetstat,
+  emptyState,
+  foldUsageSample,
+  reconcileAppNames,
+  perAppUsage,
+  networkUsageSummary,
+} from '../backend/network-monitor.mjs';
 
-// These fixtures are the real, unedited output of `nettop -P -L 1 -x -J bytes_in,bytes_out`
-// and `netstat -ib` captured from macOS, so the parsers are pinned to actual formats.
-
-const NETTOP_FIXTURE = `,bytes_in,bytes_out,
-launchd.1,0,0,
-apsd.583,17395,169214,
-mDNSResponder.668,47408350,21873529,
-airportd.677,0,0,
-`;
-
-const NETSTAT_FIXTURE = `Name       Mtu   Network       Address      Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
-lo0        16384 <Link#1>                      14383473     0 33035912167 14383473     0 33035912167     0
-gif0*      1280  <Link#2>                             0     0          0        0     0          0     0
-en0        1500  <Link#12>   7e:33:d1:ee:c5:89 54230988     0 49997564920 43571281     0 39940764834     0
-en0        1500  172.20.10/28  172.20.10.4     54230988     - 49997564920 43571281     - 39940764834     -
-`;
-
-test('parseNettop reads per-process bytes and strips the .pid suffix', () => {
-  const rows = parseNettop(NETTOP_FIXTURE);
-  assert.equal(rows.length, 4);
-  const dns = rows.find((r) => r.name === 'mDNSResponder');
-  assert.ok(dns, 'process name is captured without its pid');
-  assert.equal(dns.bytesIn, 47408350);
-  assert.equal(dns.bytesOut, 21873529);
-  assert.ok(!rows.some((r) => r.name.includes('.')), 'no .pid remains in any name');
-  const apsd = rows.find((r) => r.name === 'apsd');
-  assert.equal(apsd.bytesIn, 17395);
+test('parseNettop splits name.pid rows and skips the header', () => {
+  const rows = parseNettop(
+    ',bytes_in,bytes_out,\nmDNSResponder.668,47408350,21873529,\nSafari.1204,1000,2000,\n',
+  );
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], { name: 'mDNSResponder', pid: 668, bytesIn: 47408350, bytesOut: 21873529 });
+  assert.deepEqual(rows[1], { name: 'Safari', pid: 1204, bytesIn: 1000, bytesOut: 2000 });
 });
 
-test('parseNettop ignores the header and empty input', () => {
-  assert.equal(parseNettop('').length, 0);
-  const onlyHeader = parseNettop(',bytes_in,bytes_out,\n');
-  assert.equal(onlyHeader.length, 0);
+test('parseNettop tolerates pid-less names, garbage numbers, and blank input', () => {
+  const rows = parseNettop('kernel_task,abc,\n\n  \nplain-name,,\n');
+  assert.deepEqual(rows[0], { name: 'kernel_task', pid: null, bytesIn: 0, bytesOut: 0 });
+  assert.deepEqual(rows[1], { name: 'plain-name', pid: null, bytesIn: 0, bytesOut: 0 });
+  assert.deepEqual(parseNettop(''), []);
+  assert.deepEqual(parseNettop(undefined), []);
 });
 
-test('parseNetstat reads link-level byte counters regardless of a MAC address', () => {
-  const rows = parseNetstat(NETSTAT_FIXTURE);
-  const en0 = rows.find((r) => r.interface === 'en0' && r.up);
-  assert.ok(en0, 'en0 link row is captured');
-  assert.equal(en0.bytesIn, 49997564920);
-  assert.equal(en0.bytesOut, 39940764834);
-  const lo0 = rows.find((r) => r.interface === 'lo0');
-  assert.equal(lo0.bytesIn, 33035912167, 'loopback row parses (address-less) correctly');
+test('parseNetstat reads only link rows and the last-7 counter layout', () => {
+  const text = [
+    'Name  Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll',
+    'en0   1500  <Link#4>    aa:bb:cc:dd:ee:ff 12345     0   987654321    23456     0    87654321     0',
+    'en0   1500  fe80::abcd  fe80::1%en0       999       0   111         888      0    222         0',
+    'lo0   16384 <Link#1>                      10        0   20          30       0    40          0',
+  ].join('\n');
+  const rows = parseNetstat(text);
+  assert.equal(rows.length, 2, 'IP rows repeat link counters and must be skipped');
+  assert.deepEqual(rows[0], { interface: 'en0', bytesIn: 987654321, bytesOut: 87654321, up: true });
+  assert.deepEqual(rows[1], { interface: 'lo0', bytesIn: 20, bytesOut: 40, up: true });
 });
 
-test('parseNetstat flags down interfaces and drops the trailing *', () => {
-  const rows = parseNetstat(NETSTAT_FIXTURE);
-  const gif0 = rows.find((r) => r.interface === 'gif0');
-  assert.ok(gif0, 'down interface is captured');
-  assert.equal(gif0.up, false);
-  assert.ok(!gif0.interface.includes('*'));
-  // The IP-layer en0 row repeats the byte counters; only the <Link> row is counted, so
-  // en0 appears exactly once in the parsed output.
-  assert.equal(rows.filter((r) => r.interface === 'en0').length, 1);
+test('parseNetstat marks starred interfaces down and strips the marker', () => {
+  const rows = parseNetstat('en5*  1500 <Link#9>  aa:bb 1 0 100 2 0 200 0');
+  assert.deepEqual(rows, [{ interface: 'en5', bytesIn: 100, bytesOut: 200, up: false }]);
+  assert.deepEqual(parseNetstat(''), []);
 });
 
-test('foldUsageSample seeds a zero baseline so pre-existing bytes are not miscounted as new usage', () => {
-  const now = new Date();
+test('emptyState seeds a zeroed month/day window', () => {
+  const state = emptyState();
+  assert.match(state.month, /^\d{4}-\d{2}$/);
+  assert.match(state.day, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(state.lastTotal, null);
+  assert.equal(state.monthTotal, 0);
+  assert.equal(state.dayTotal, 0);
+  assert.deepEqual(state.apps, {});
+  assert.deepEqual(state.history, {});
+});
+
+test('foldUsageSample seeds zero baselines on first sight and accumulates deltas', () => {
+  const now = new Date('2026-03-10T12:00:00');
+  let state = foldUsageSample(emptyState(), { total: 5000, apps: [{ name: 'Safari', total: 3000 }] }, now);
+  assert.equal(state.monthTotal, 0, 'first sample only seeds the baseline');
+  assert.equal(state.dayTotal, 0);
+  assert.equal(state.apps.Safari, 0, 'first app sighting must not count pre-existing bytes');
+
+  state = foldUsageSample(state, { total: 8000, apps: [{ name: 'Safari', total: 6500 }] }, now);
+  assert.equal(state.monthTotal, 3000);
+  assert.equal(state.dayTotal, 3000);
+  assert.equal(state.apps.Safari, 3500);
+  assert.equal(state.history['2026-03-10'], 3000);
+  assert.equal(state.lastSample, now.getTime());
+});
+
+test('foldUsageSample treats a counter running backwards as a reset', () => {
+  const now = new Date('2026-03-10T12:00:00');
+  let state = foldUsageSample(emptyState(), { total: 9000, apps: [{ name: 'X', total: 700 }] }, now);
+  state = foldUsageSample(state, { total: 400, apps: [{ name: 'X', total: 50 }] }, now);
+  assert.equal(state.monthTotal, 400, 'rebooted counter value becomes the new delta');
+  assert.equal(state.apps.X, 50);
+});
+
+test('foldUsageSample rolls months and days at the right boundaries', () => {
+  const day1 = new Date('2026-03-31T23:00:00');
+  let state = foldUsageSample(emptyState(), { total: 100 }, day1);
+  state = foldUsageSample(state, { total: 250 }, day1);
+  assert.equal(state.dayTotal, 150);
+  assert.equal(state.apps.Counted, undefined);
+
+  const nextDay = new Date('2026-04-01T01:00:00');
+  state.lastApps = { App: 100 };
+  state.apps.Previous = 999; // last month's accumulated total
+  state = foldUsageSample(state, { total: 300, apps: [{ name: 'App', total: 130 }] }, nextDay);
+  assert.equal(state.dayTotal, 50, 'day total resets across midnight');
+  assert.equal(state.monthTotal, 50, 'month total resets, then folds only the new delta');
+  assert.equal(state.apps.Previous, undefined, 'per-app month totals reset on month rollover');
+  assert.equal(state.apps.App, 30, 'per-app deltas still count in the new month');
+});
+
+test('foldUsageSample keeps daily history bounded to two months', () => {
   let state = emptyState();
-  // A long-running app already at 200 MB must not register 200 MB as this month's usage.
-  state = foldUsageSample(state, { total: 1000, apps: [{ name: 'Safari', total: 200 }] }, now);
-  assert.equal(state.monthTotal, 0, 'first sample seeds the interface baseline with zero delta');
-  assert.equal(state.apps.Safari, 0, 'first sample seeds the app baseline with no inflation');
-  // Real growth between samples is what counts.
-  state = foldUsageSample(state, { total: 1500, apps: [{ name: 'Safari', total: 260 }] }, now);
-  assert.equal(state.monthTotal, 500, 'interface delta accumulates across samples');
-  assert.equal(state.apps.Safari, 60, 'app delta accumulates across samples');
+  const base = new Date('2026-01-01T12:00:00').getTime();
+  for (let i = 0; i < 80; i += 1) {
+    state = foldUsageSample(state, { total: i * 100 }, new Date(base + i * 86400000));
+  }
+  const keys = Object.keys(state.history);
+  assert.equal(keys.length, 62);
+  assert.ok(!keys.includes('2026-01-01'), 'oldest days are evicted');
+  assert.ok(keys.includes('2026-03-11'), 'newest days are kept');
 });
 
-test('foldUsageSample treats a backwards counter (reboot) as a reset and keeps counting', () => {
-  const now = new Date();
-  let state = emptyState();
-  state = foldUsageSample(state, { total: 5000, apps: [{ name: 'Safari', total: 900 }] }, now);
-  // After a reboot the kernel counter restarts near zero.
-  state = foldUsageSample(state, { total: 40, apps: [{ name: 'Safari', total: 15 }] }, now);
-  assert.equal(state.monthTotal, 40, 'post-reset value becomes the new interface delta');
-  assert.equal(state.apps.Safari, 15, 'post-reset value becomes the new app delta');
+test('reconcileAppNames folds truncated keys into their full names', () => {
+  const state = {
+    apps: { 'DeepAI Code Hel': 50, 'Full App': 10 },
+    lastApps: { 'DeepAI Code Hel': 900 },
+  };
+  reconcileAppNames(state, [{ name: 'DeepAI Code Helper', total: 1200 }, { name: 'Full App', total: 30 }]);
+  assert.deepEqual(state.apps, { 'DeepAI Code Helper': 50, 'Full App': 10 }, 'deltas are summed');
+  assert.deepEqual(state.lastApps, { 'DeepAI Code Helper': 900 }, 'the truncated baseline carries to the full name');
 });
 
-test('foldUsageSample resets per-app month totals on month rollover', () => {
-  const jan = new Date(2026, 0, 15);
-  let state = emptyState();
-  state = foldUsageSample(state, { total: 100, apps: [{ name: 'Safari', total: 50 }] }, jan);
-  state = foldUsageSample(state, { total: 300, apps: [{ name: 'Safari', total: 120 }] }, jan);
-  assert.equal(state.apps.Safari, 70);
-  assert.equal(state.monthTotal, 200);
-  // Roll into February: month and per-app buckets reset, baselines carry over.
-  const feb = new Date(2026, 1, 2);
-  state = foldUsageSample(state, { total: 350, apps: [{ name: 'Safari', total: 150 }] }, feb);
-  assert.equal(state.month, '2026-02');
-  assert.equal(state.monthTotal, 50, 'only the new-month delta counts');
-  assert.equal(state.apps.Safari, 30, 'per-app bucket reset to just the new-month delta');
+test('reconcileAppNames preserves an existing destination baseline', () => {
+  const state = { apps: {}, lastApps: { 'Saf': 100, 'Safari': 400 } };
+  reconcileAppNames(state, [{ name: 'Safari', total: 500 }]);
+  assert.deepEqual(state.lastApps, { Safari: 400 }, 'the full name keeps its own baseline');
 });
 
-test('perAppUsage resolves full process names via the pid (nettop truncates them)', async () => {
-  // nettop returns "DeepAI Code Hel.100" — the name is cut to 15 chars but the .pid is exact.
-  const execFileFn = async (cmd) => {
-    if (cmd === 'nettop') return { stdout: ',bytes_in,bytes_out,\nDeepAI Code Hel.100,1000,2000,\nnode.200,5,5,\n' };
-    if (cmd === 'ps') {
+test('perAppUsage resolves truncated names via ps and aggregates by resolved name', async () => {
+  const calls = [];
+  const execFileFn = async (cmd, args) => {
+    calls.push(cmd);
+    if (cmd === 'nettop') {
       return {
-        stdout:
-          '  100 /Applications/DeepAI Code.app/Contents/MacOS/DeepAI Code Helper\n  200 /usr/local/bin/node\n',
+        stdout: ',bytes_in,bytes_out,\nDeepAI Code Hel.4242,100,50,\nDeepAI Code Hel.4243,10,5,\nSafari.77,5,5,\nzero.9,,,\n',
       };
     }
-    return { stdout: '' };
+    assert.equal(cmd, 'ps');
+    return { stdout: '4242 DeepAI Code Helper\n4243 /Applications/DeepAI Code Helper\n77 Safari\n' };
   };
-  const res = await perAppUsage({ execFileFn, bypassCache: true, limit: 10 });
-  assert.equal(res.ok, true);
-  const names = res.apps.map((a) => a.name);
-  assert.ok(names.includes('DeepAI Code Helper'), 'full name resolved from the pid');
-  assert.ok(names.includes('node'), 'already-short name is preserved');
-  assert.ok(!names.includes('DeepAI Code Hel'), 'truncated nettop name is replaced');
-  const helper = res.apps.find((a) => a.name === 'DeepAI Code Helper');
-  assert.equal(helper.total, 3000, 'the truncated row\u2019s bytes land under the full name');
+  const result = await perAppUsage({ execFileFn, bypassCache: true });
+  assert.equal(result.ok, true);
+  assert.deepEqual(
+    result.apps.map((a) => [a.name, a.total]),
+    [['DeepAI Code Helper', 165], ['Safari', 10]],
+    'same resolved executable name aggregates across pids; zero-total apps drop; largest first',
+  );
+  assert.deepEqual(calls.sort(), ['nettop', 'ps']);
 });
 
-test('reconcileAppNames folds truncated nettop names into their full-name bucket', () => {
-  const state = {
-    apps: { 'DeepAI Code Hel': 2000, node: 10 },
-    lastApps: { 'DeepAI Code Hel': 5000, node: 5 },
+test('perAppUsage surfaces exec failures without throwing', async () => {
+  const execFileFn = async () => {
+    throw new Error('nettop unavailable');
   };
-  reconcileAppNames(state, [{ name: 'DeepAI Code Helper' }, { name: 'node' }]);
-  assert.deepEqual(state.apps, { 'DeepAI Code Helper': 2000, node: 10 });
-  assert.deepEqual(state.lastApps, { 'DeepAI Code Helper': 5000, node: 5 });
+  const result = await perAppUsage({ execFileFn, bypassCache: true });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.apps, []);
+  assert.match(result.error, /nettop unavailable/);
+});
 
-  // Already-full names and keys with no live match are left alone.
-  const clean = { apps: { Safari: 100 }, lastApps: { Safari: 9 } };
-  reconcileAppNames(clean, [{ name: 'Safari' }]);
-  assert.deepEqual(clean.apps, { Safari: 100 });
-  assert.deepEqual(clean.lastApps, { Safari: 9 });
+test('perAppUsage honors the limit on cached and fresh results', async () => {
+  const execFileFn = async (cmd) => {
+    if (cmd === 'ps') return { stdout: '' };
+    const rows = Array.from({ length: 6 }, (_, i) => `app${i}.${100 + i},${(6 - i) * 1000},0,`).join('\n');
+    return { stdout: `,bytes_in,bytes_out,\n${rows}\n` };
+  };
+  const all = await perAppUsage({ execFileFn, bypassCache: true });
+  assert.equal(all.apps.length, 6);
+  const limited = await perAppUsage({ execFileFn, bypassCache: true, limit: 2 });
+  assert.equal(limited.apps.length, 2);
+  assert.equal(limited.apps[0].name, 'app0', 'the largest talkers survive the limit');
+});
+
+test('networkUsageSummary reports persisted state or an honest empty default', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-net-'));
+  const stateFile = path.join(dir, 'nested', 'usage.json');
+  try {
+    const empty = await networkUsageSummary({ stateFile });
+    assert.equal(empty.ok, true);
+    assert.equal(empty.monthTotal, 0);
+    assert.deepEqual(empty.apps, []);
+
+    const state = {
+      ...emptyState(),
+      monthTotal: 1234,
+      dayTotal: 56,
+      apps: { b: 2, a: 9 },
+      history: { '2026-05-01': 7 },
+      lastSample: 111,
+    };
+    await fs.mkdir(path.dirname(stateFile), { recursive: true });
+    await fs.writeFile(stateFile, JSON.stringify(state));
+    const summary = await networkUsageSummary({ stateFile });
+    assert.equal(summary.monthTotal, 1234);
+    assert.equal(summary.dayTotal, 56);
+    assert.deepEqual(summary.apps, [{ name: 'a', total: 9 }, { name: 'b', total: 2 }]);
+    assert.deepEqual(summary.history, { '2026-05-01': 7 });
+    assert.equal(summary.lastSample, 111);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
