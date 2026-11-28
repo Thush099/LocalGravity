@@ -15,6 +15,7 @@ import {
   sanitizeOverrides,
 } from './lib/shortcuts.js';
 import { debounce } from './lib/utils.js';
+import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
 import {
   renderMemoryDonut,
@@ -260,6 +261,7 @@ const state = {
   liveAssistantMsg: null,
   displayedItems: [],
   collapsedToolGroups: new Set(),
+  debugTreeOpen: new Set(),
   pendingApprovals: new Map(),
   contextTokens: 0,
   paletteOpen: false,
@@ -2090,6 +2092,17 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
       </div>`
     : '';
   const toolsHtml = isFolded ? '' : buildToolsHtml(tools);
+  // The debugging tree is an explorable view of the whole turn (plan → reasoning → tools →
+  // answer), toggled from the actions row and mirrored full-screen in the Artifact Canvas.
+  const hasTrace = tools.length > 0 || thinkingCombined.length > 0;
+  const isTreeOpen = hasTrace && state.debugTreeOpen.has(idx);
+  const debugTreePanel = isTreeOpen
+    ? `<div class="debug-tree-wrap">${debugTreePanelHtml(item, { toolLabel: formatToolDisplayMeta })}
+         <div class="debug-tree-actions">
+           <button type="button" class="msg-action-btn debug-canvas-btn" data-idx="${idx}">Explore in canvas</button>
+         </div>
+       </div>`
+    : '';
 
   const selfImprovedHtml =
     Array.isArray(item.selfImprovedLessons) && item.selfImprovedLessons.length > 0
@@ -2110,6 +2123,11 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
   const actionsHtml = showActions
     ? `<div class="msg-actions">
         <button type="button" class="msg-action-btn retry-turn-btn" data-idx="${idx}">Regenerate</button>
+        ${
+          hasTrace
+            ? `<button type="button" class="msg-action-btn debug-tree-btn" data-idx="${idx}">${isTreeOpen ? 'Hide debug tree' : 'Debug tree'}</button>`
+            : ''
+        }
         ${
           !item.isStreaming && item.content
             ? `<button type="button" class="msg-action-btn speak-reply-btn${isSpeaking ? ' speaking' : ''}" data-idx="${idx}">${isSpeaking ? 'Stop reading' : 'Read aloud'}</button>
@@ -2139,7 +2157,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
         <div class="assistant-identity"><span class="assistant-avatar" aria-hidden="true">L</span><span>${escapeHtml(modelLabel)}</span><span class="assistant-provider-tag">${escapeHtml(provLabel)}</span></div>
         <div class="live-plan-slot">${buildPlanHtml(item)}</div>
         <div class="live-thinking-slot">${thinkingHtml}</div>
-        <div class="live-tools-slot">${toolsSummaryHtml}${toolsHtml}</div>
+        <div class="live-tools-slot">${toolsSummaryHtml}${toolsHtml}${debugTreePanel}</div>
         <div class="live-self-improved-slot">${selfImprovedHtml}</div>
         <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content)}</div>` : ''}${blankReplyHtml}</div>
         ${actionsHtml}
@@ -2357,6 +2375,7 @@ async function openSession(id) {
   const res = await apiRequest(`/api/sessions/${encodeURIComponent(id)}`);
   state.sessionSearchQuery = '';
   state.collapsedToolGroups.clear();
+  state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
   if (state.activeSession?.id !== id) {
     closeArtifactCanvas();
@@ -2385,6 +2404,7 @@ async function createNewTask() {
   });
   state.activeSession = res.session;
   state.collapsedToolGroups.clear();
+  state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
   closeArtifactCanvas();
   state.artifactsList = [];
@@ -4341,6 +4361,28 @@ function wireEvents() {
       if (state.collapsedToolGroups.has(idx)) state.collapsedToolGroups.delete(idx);
       else state.collapsedToolGroups.add(idx);
       renderMessages(false);
+      return;
+    }
+
+    const debugTreeBtn = e.target.closest('.debug-tree-btn');
+    if (debugTreeBtn) {
+      const idx = Number(debugTreeBtn.dataset.idx);
+      if (state.debugTreeOpen.has(idx)) state.debugTreeOpen.delete(idx);
+      else state.debugTreeOpen.add(idx);
+      renderMessages(false);
+      return;
+    }
+
+    const debugCanvasBtn = e.target.closest('.debug-canvas-btn');
+    if (debugCanvasBtn) {
+      const target = state.displayedItems[Number(debugCanvasBtn.dataset.idx)];
+      if (target) {
+        await openArtifactInCanvas({
+          code: debugTreeCanvasHtml(target, { toolLabel: formatToolDisplayMeta }),
+          lang: 'html',
+          title: 'Chain-of-thought debug tree',
+        });
+      }
       return;
     }
 

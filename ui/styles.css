@@ -1048,6 +1048,130 @@ button, input, textarea, select {
   color: var(--text-primary);
 }
 
+/* Chain-of-thought debug tree explorer (in chat and in the Artifact Canvas). */
+.debug-tree-wrap {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+}
+
+.debug-tree {
+  list-style: none;
+  margin: 0;
+  padding-left: 14px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.debug-tree-wrap > .debug-tree {
+  padding-left: 4px;
+  border-left: none;
+}
+
+.debug-node {
+  margin: 2px 0;
+}
+
+.debug-node > details > summary,
+.debug-node-leaf {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.debug-node-leaf {
+  cursor: default;
+}
+
+.debug-node > details > summary:hover,
+.debug-node-leaf:hover {
+  background: var(--bg-hover);
+}
+
+.debug-node > details > summary,
+.debug-node-leaf {
+  list-style: none;
+}
+
+.debug-node > details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.debug-node > details > summary::before {
+  content: "▸";
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.debug-node > details[open] > summary::before {
+  content: "▾";
+}
+
+.debug-node-leaf::before {
+  content: "·";
+  color: var(--text-muted);
+  width: 10px;
+}
+
+.debug-node-label {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.debug-node-subtitle,
+.debug-node-meta {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.debug-node-meta {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.debug-status {
+  font-size: 10.5px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.debug-status.ok {
+  background: color-mix(in srgb, var(--signal-green) 14%, transparent);
+  color: var(--signal-green);
+}
+
+.debug-status.fail {
+  background: color-mix(in srgb, var(--signal-red) 14%, transparent);
+  color: var(--signal-red);
+}
+
+.debug-status.wait {
+  background: color-mix(in srgb, var(--signal-amber) 15%, transparent);
+  color: var(--signal-amber);
+}
+
+.debug-node-detail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin: 4px 0 4px 16px;
+  color: var(--text-secondary);
+}
+
+.debug-tree-actions {
+  margin-top: 6px;
+}
+
 .tool-head-left {
   display: flex;
   align-items: baseline;

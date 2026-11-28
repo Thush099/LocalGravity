@@ -47,7 +47,7 @@ Most AI tools force a compromise: browser chats are siloed from your Mac and cha
     </td>
     <td width="50%">
       <strong>Editorial Agent Workspace</strong><br />
-      <sub>Pinned/Recent sidebar groups, live task plans, collapsible multi-tool summaries, GitHub callouts, zero-dependency LaTeX math, GFM tables, and inline Edit/Regenerate/Branch/Read Aloud actions.</sub>
+      <sub>Pinned/Recent sidebar groups, live task plans, collapsible multi-tool summaries, a chain-of-thought debug tree explorer, GitHub callouts, zero-dependency LaTeX math, GFM tables, and inline Edit/Regenerate/Branch/Read Aloud actions.</sub>
       <br /><br />
       <img src="docs/screenshots/agent-workspace.png" alt="LocalGravity Agent Workspace" width="100%" />
     </td>
@@ -124,6 +124,7 @@ Cloud provider keys can be added in **Models & Settings** (`⌘K` -> Settings) a
 - **Live Split-Pane Artifact Canvas:** Any HTML or SVG block renders live next to the conversation inside `/preview-sandbox/:id` with an isolated `<iframe sandbox="allow-scripts">` origin and zero parent DOM or API access. Switch between Preview and syntax-highlighted Code views, browse multiple artifacts from a single chat, copy source, or export to disk via macOS Save panel.
 - **Per-Chat Project Folders & Conversation Control:** Pick any local directory from the workspace header (`NSOpenPanel` in the Mac app) to scope tools cleanly to that repository. Inline **Edit & re-run** truncates and replays from that prompt, **Regenerate** reruns clean from the previous turn, **Branch** forks the conversation into a separate session up to any message, and sidebar **Pin / Rename** keeps key threads at the top.
 - **Agent Modes, Scientific Markdown, Dictation & Offline Voice:** Tailor behavior per chat (`Auto`, `Engineer`, `Researcher`, `Writer`, `Mac Ops`); render `$$...$$` display math, inline `$...$` formulas (without misfiring on prices like `$149.00`), and GitHub `[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]` callouts; dictate prompts from the microphone; or listen to replies offline via macOS `say` (`Read aloud` / `Stop reading`).
+- **Chain-of-Thought Debug Tree Explorer:** Every completed turn can be opened as an expandable tree — plan steps, reasoning, each tool call with its arguments, result, diff, and approval state, then the answer — via the `Debug tree` action in chat, with status badges and bounded excerpts at every node. `Explore in canvas` mirrors the same tree into the isolated Artifact Canvas full-screen for debugging long multi-step runs.
 - **36 Built-In Mac & Web Tools:** Files (`list_dir`, `read_file`, `write_file`, `edit_file`, `move_file`, `undo_file_moves`, `search_files`, `spotlight_search`, `run_command` — file moves are journaled and reversible, with a read-only `organize_plan` preview first that sorts loose files by filename and content into folders like Screenshots, Installers, Fonts, and Logs — not just by extension), web & knowledge (`search_web`, `fetch_url`, `open_url`, `MEMORY.md` & Knowledge CRUD), media & screen (`take_screenshot`, `inspect_media`), and macOS automation (`manage_notes`, clipboard, notifications, apps, Shortcuts, AppleScript, reminders, calculator, plan updates, system stats, and timetable CRUD).
 
 ### Security & Runtime Hardening
