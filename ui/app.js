@@ -4,6 +4,16 @@ import { shouldRenderStreamingMarkdown } from './lib/streaming.js';
 import { createOllamaWarmupRequester } from './lib/ollama-warmup.js';
 import { describeRuntimeState, getLivePhase } from './lib/live-status.js';
 import { buildPaletteItems } from './lib/palette.js';
+import {
+  SHORTCUT_ACTIONS,
+  assignBinding,
+  bindingFor,
+  comboFromEvent,
+  formatCombo,
+  isValidCombo,
+  resolveBindings,
+  sanitizeOverrides,
+} from './lib/shortcuts.js';
 import { debounce } from './lib/utils.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
 import {
@@ -28,6 +38,7 @@ import {
 
 const SIDEBAR_STORAGE_KEY = 'lg-sidebar-collapsed';
 const THEME_STORAGE_KEY = 'lg-theme';
+const SHORTCUT_STORAGE_KEY = 'lg-shortcut-overrides';
 
 const TASK_STARTERS = [
   {
@@ -224,6 +235,8 @@ const state = {
   themeMode: 'auto',
   welcomeCategory: 'all',
   sidebarCollapsed: false,
+  shortcutOverrides: {},
+  recordingShortcut: null,
   subtab: 'skills',
   health: null,
   config: null,
@@ -3252,6 +3265,7 @@ function openModal(title, htmlContent) {
 }
 
 function closeModal() {
+  state.recordingShortcut = null;
   $('#modal-backdrop').classList.add('hidden');
   $('#modal-body').innerHTML = '';
   if ($('#palette-backdrop').classList.contains('hidden')) setShellInert(false);
@@ -3811,6 +3825,7 @@ const PALETTE_ACTION_ITEMS = [
   { label: 'Inspect Self-Learned Fixes', hint: 'View and edit LEARNED_FIXES.md mistake prevention rules', keywords: 'learned fixes self-improve rules mistakes', run: () => openLearnedFixesEditor() },
   { label: 'Reset Self-Learned Fixes', hint: 'Restore LEARNED_FIXES.md to clean baseline rules', keywords: 'reset learned fixes self-improve rules', run: () => resetLearnedFixesRules() },
   { label: 'Keyboard shortcuts', hint: 'Show every shortcut', keywords: 'help keys hotkeys', run: () => openShortcutsModal() },
+  { label: 'Customize keyboard shortcuts', hint: 'Rebind any global shortcut', keywords: 'keys hotkeys rebind customize shortcuts', run: () => openShortcutEditor() },
 ];
 
 function paletteGroups() {
@@ -3976,15 +3991,10 @@ function toggleCommandPalette() {
 }
 
 function openShortcutsModal() {
+  const bindings = shortcutBindings();
   const rows = [
-    ['Command palette', ['⌘', 'K']],
-    ['Switch views (Dashboard .. Automations)', ['⌘', '1–6']],
-    ['Models & Settings', ['⌘', ',']],
+    ...SHORTCUT_ACTIONS.map((action) => [action.label, formatCombo(bindings[action.id])]),
     ['Open project folder', ['⌘', 'O']],
-    ['Toggle sidebar', ['⌘', '\\']],
-    ['Send message / paste image', ['⌘', '↵']],
-    ['Export conversation', ['⌘', '⇧', 'E']],
-    ['Keyboard shortcuts', ['⌘', '/']],
     ['Navigate palette', ['↑', '↓']],
     ['Open highlighted result', ['↵']],
     ['Close palette or dialog', ['Esc']],
@@ -3999,8 +4009,75 @@ function openShortcutsModal() {
             .join('')}</span></div>`
       )
       .join('')}</div>
+    <div class="modal-footer">
+      <button type="button" class="secondary-btn" id="m-customize-shortcuts">Customize…</button>
+    </div>
     <p class="section-hint">Shortcuts work while typing. Esc closes the palette first, then any open dialog.</p>`
   );
+  $('#m-customize-shortcuts').onclick = openShortcutEditor;
+}
+
+// Resolved shortcut bindings: saved overrides layered over the defaults.
+function shortcutBindings() {
+  return resolveBindings(state.shortcutOverrides);
+}
+
+function loadShortcutOverrides() {
+  try {
+    state.shortcutOverrides = sanitizeOverrides(JSON.parse(localStorage.getItem(SHORTCUT_STORAGE_KEY) || '{}'));
+  } catch {
+    state.shortcutOverrides = {};
+  }
+}
+
+function persistShortcutOverrides() {
+  try {
+    localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(state.shortcutOverrides));
+  } catch {
+    // Storage unavailable — the rebinding still applies for this session.
+  }
+}
+
+function openShortcutEditor() {
+  openModal(
+    'Customize Keyboard Shortcuts',
+    `<div class="shortcut-list" id="shortcut-editor"></div>
+     <div class="modal-footer">
+       <button type="button" class="secondary-btn" id="m-shortcuts-reset">Reset to defaults</button>
+       <button type="button" class="primary-btn" id="m-shortcuts-done">Done</button>
+     </div>
+     <p class="section-hint">Click Change, then press the new keys. A shortcut already in use is taken from its old action. Esc cancels a recording.</p>`
+  );
+  renderShortcutEditorRows();
+  $('#m-shortcuts-reset').onclick = () => {
+    state.shortcutOverrides = {};
+    state.recordingShortcut = null;
+    persistShortcutOverrides();
+    renderShortcutEditorRows();
+    showToast('Shortcuts reset to defaults');
+  };
+  $('#m-shortcuts-done').onclick = closeModal;
+}
+
+function renderShortcutEditorRows() {
+  const container = $('#shortcut-editor');
+  if (!container) return;
+  const bindings = shortcutBindings();
+  container.innerHTML = SHORTCUT_ACTIONS.map((action) => {
+    const recording = state.recordingShortcut === action.id;
+    const keys = recording
+      ? '<span class="shortcut-recording">Press shortcut…</span>'
+      : formatCombo(bindings[action.id])
+          .map((key) => `<kbd>${escapeHtml(key)}</kbd>`)
+          .join('');
+    return `<div class="shortcut-row"><span>${escapeHtml(action.label)}</span><span class="shortcut-editor-controls">${keys}<button type="button" class="secondary-btn shortcut-record-btn" data-shortcut-action="${action.id}">${recording ? 'Cancel' : 'Change'}</button></span></div>`;
+  }).join('');
+  container.querySelectorAll('[data-shortcut-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.recordingShortcut = state.recordingShortcut === btn.dataset.shortcutAction ? null : btn.dataset.shortcutAction;
+      renderShortcutEditorRows();
+    });
+  });
 }
 
 function wireEvents() {
@@ -5058,49 +5135,27 @@ function wireEvents() {
   });
 
   document.addEventListener('keydown', (e) => {
-    const mod = e.metaKey || e.ctrlKey;
-    const key = String(e.key || '').toLowerCase();
-    if (mod && key === 'k') {
+    // While a shortcut recording is live, the next key combo becomes the binding —
+    // Esc cancels, and modifier-only presses wait for a real key.
+    if (state.recordingShortcut) {
       e.preventDefault();
-      toggleCommandPalette();
-      return;
-    }
-    if (mod && key === '\\') {
-      e.preventDefault();
-      toggleSidebar();
-      return;
-    }
-    const viewShortcut = {
-      '1': 'dashboard',
-      '2': 'agent',
-      '3': 'monitor',
-      '4': 'schedule',
-      '5': 'skills',
-      '6': 'automations',
-      ',': 'settings',
-    }[e.key];
-    if (mod && viewShortcut) {
-      e.preventDefault();
-      switchView(viewShortcut);
-      return;
-    }
-    if (mod && key === '/') {
-      e.preventDefault();
-      if (state.paletteOpen) closeCommandPalette();
-      openShortcutsModal();
-      return;
-    }
-    if (mod && e.shiftKey && key === 'e') {
-      e.preventDefault();
-      $('#export-chat-btn').click();
-      return;
-    }
-    if (mod && e.key === 'Enter' && !state.paletteOpen) {
-      const active = document.activeElement;
-      if (active === $('#prompt-input') || active === document.body) {
-        e.preventDefault();
-        sendPrompt();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        state.recordingShortcut = null;
+        renderShortcutEditorRows();
+        return;
       }
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      if (!isValidCombo(combo)) {
+        showToast('Include ⌘ in the shortcut (e.g. ⌘⇧T)');
+        return;
+      }
+      state.shortcutOverrides = assignBinding(state.shortcutOverrides, state.recordingShortcut, combo);
+      persistShortcutOverrides();
+      state.recordingShortcut = null;
+      renderShortcutEditorRows();
+      showToast('Shortcut updated');
       return;
     }
     if (e.key === 'Escape') {
@@ -5118,7 +5173,30 @@ function wireEvents() {
         e.preventDefault();
         closeArtifactCanvas();
       }
+      return;
     }
+    const combo = comboFromEvent(e);
+    if (!combo) return;
+    const action = bindingFor(shortcutBindings(), combo);
+    if (!action) return;
+    if (action === 'send') {
+      if (state.paletteOpen) return;
+      const active = document.activeElement;
+      if (active === $('#prompt-input') || active === document.body) {
+        e.preventDefault();
+        sendPrompt();
+      }
+      return;
+    }
+    e.preventDefault();
+    if (action === 'palette') toggleCommandPalette();
+    else if (action === 'sidebar') toggleSidebar();
+    else if (action === 'settings') switchView('settings');
+    else if (action === 'shortcuts') {
+      if (state.paletteOpen) closeCommandPalette();
+      openShortcutsModal();
+    } else if (action === 'export') $('#export-chat-btn').click();
+    else if (action.startsWith('view-')) switchView(action.slice('view-'.length));
   });
 
   $('#chat-scroll').addEventListener('scroll', updateScrollButton, { passive: true });
@@ -5149,6 +5227,7 @@ function wireAppFocusReporting() {
 
 async function init() {
   try {
+    loadShortcutOverrides();
     setSidebarCollapsed(localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1', false);
     applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || 'auto', false);
   } catch {

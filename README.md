@@ -143,13 +143,17 @@ Cloud provider keys can be added in **Models & Settings** (`⌘K` -> Settings) a
 | --- | --- |
 | `⌘K` | Open Command Palette (also in View menu) |
 | `⌘N` | Create New Task (also in File menu) |
-| `⌘1` – `⌘4` | Switch between Dashboard, Agent, System Monitor, and Timetable |
+| `⌘1` – `⌘6`, `⌘,` | Switch views: Dashboard, Agent, System Monitor, Timetable, Skills & Knowledge, Automations, Models & Settings |
 | `⌘\` | Toggle collapsible sidebar (floating expand button appears when hidden) |
 | `⌘↵` | Send message (or queue follow-up while a run is active) |
 | `⌘⇧E` | Export current conversation to Markdown via native Save dialog |
 | `/` (in composer) | Open interactive Slash Command & Skill autocomplete menu |
 | `⌘/` | Show keyboard shortcuts sheet |
 | `Esc` | Close active slash menu, Artifact Canvas, dialog, palette, or overlay |
+
+Every shortcut above the fixed Esc / palette-navigation keys can be rebound from
+**Customize Keyboard Shortcuts** (in the `⌘/` sheet or the command palette) — record a new
+combo per action, with macOS-style stealing when it collides, and Reset to defaults.
 
 ---
 

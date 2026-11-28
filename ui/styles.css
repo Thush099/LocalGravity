@@ -2771,6 +2771,24 @@ button, input, textarea, select {
   text-align: right;
 }
 
+/* Shortcut customization editor rows */
+.shortcut-editor-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shortcut-recording {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.shortcut-record-btn {
+  padding: 3px 10px;
+  font-size: 11px;
+}
+
 /* Collapsible sidebar */
 .app-shell.sidebar-collapsed {
   grid-template-columns: 0 minmax(0, 1fr);
