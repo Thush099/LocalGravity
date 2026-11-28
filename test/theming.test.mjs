@@ -35,18 +35,32 @@ test('every cycled theme has a css palette block', () => {
   }
 });
 
+/** The theme ids the theme popover offers (from the THEME_OPTIONS table). */
+function optionIds() {
+  const start = app.indexOf('const THEME_OPTIONS');
+  assert.ok(start !== -1, 'app.js must declare THEME_OPTIONS');
+  const block = app.slice(start, app.indexOf('];', start));
+  return [...block.matchAll(/id: '([a-z]+)'/g)].map((m) => m[1]);
+}
+
 test('every cycled theme has a display label and a palette command', () => {
   const themes = offeredThemes();
   for (const theme of themes) {
-    assert.ok(
-      new RegExp(`${theme}: '[^']+'`).test(app),
-      `cycleTheme labels are missing ${theme}`
-    );
+    assert.ok(optionIds().includes(theme), `THEME_OPTIONS is missing a label for ${theme}`);
     assert.ok(
       app.includes(`applyTheme('${theme}', true)`),
       `the command palette is missing a direct switch to ${theme}`
     );
   }
+});
+
+test('the theme popover offers every cycled theme exactly once', () => {
+  const themes = offeredThemes();
+  assert.deepEqual(
+    [...optionIds()].sort(),
+    [...themes, 'auto'].sort(),
+    'THEME_OPTIONS must mirror the cycle list (plus auto)'
+  );
 });
 
 test('the css palettes define the full accent and signal surface', () => {

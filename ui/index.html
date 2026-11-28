@@ -107,9 +107,12 @@
               <span class="status-dot" id="ollama-dot"></span>
               <span id="ollama-status-text">Checking Ollama...</span>
             </div>
-            <button id="theme-toggle-btn" class="theme-chip-btn" type="button" title="Switch color theme (Auto / Dark / Light)">
-              Auto
-            </button>
+            <div class="theme-chip-wrap">
+              <button id="theme-toggle-btn" class="theme-chip-btn" type="button" title="Switch color theme" aria-haspopup="true" aria-expanded="false">
+                Auto
+              </button>
+              <div id="theme-popover" class="popover theme-popover hidden" role="dialog" aria-label="Choose color theme"></div>
+            </div>
           </div>
           <div class="status-sub" id="disk-status-text">Disk: checking...</div>
         </div>

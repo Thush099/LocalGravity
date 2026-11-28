@@ -310,6 +310,16 @@ function formatRelativeTime(value) {
   return new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+const THEME_OPTIONS = [
+  { id: 'auto', label: 'Auto (System)', swatch: ['#27272a', '#e4e4e7'] },
+  { id: 'dark', label: 'Graphite Dark', swatch: ['#0b0c0f', '#0a84ff'] },
+  { id: 'light', label: 'Paper Light', swatch: ['#f4f5f8', '#0071e3'] },
+  { id: 'nord', label: 'Nordic Frost', swatch: ['#2e3440', '#88c0d0'] },
+  { id: 'solarized', label: 'Solarized Dark', swatch: ['#002b36', '#268bd2'] },
+  { id: 'cyberpunk', label: 'Synthwave Night', swatch: ['#0b0716', '#22d3ee'] },
+  { id: 'monokai', label: 'Monokai Classic', swatch: ['#272822', '#a6e22e'] },
+];
+
 function applyTheme(mode = 'auto', persist = true) {
   const themes = ['dark', 'light', 'nord', 'solarized', 'cyberpunk', 'monokai', 'auto'];
   const valid = themes.includes(mode) ? mode : 'auto';
@@ -339,16 +349,27 @@ function cycleTheme() {
   const idx = themes.indexOf(state.themeMode);
   const next = themes[(idx + 1) % themes.length];
   applyTheme(next, true);
-  const labels = {
-    auto: 'Auto (System)',
-    dark: 'Graphite Dark',
-    light: 'Paper Light',
-    nord: 'Nordic Frost',
-    solarized: 'Solarized Dark',
-    cyberpunk: 'Synthwave Night',
-    monokai: 'Monokai Classic',
-  };
+  const labels = Object.fromEntries(THEME_OPTIONS.map((t) => [t.id, t.label]));
   showToast(`Theme: ${labels[next] || next}`);
+}
+
+function renderThemePopover() {
+  const pop = $('#theme-popover');
+  if (!pop) return;
+  pop.innerHTML = THEME_OPTIONS.map(
+    (t) => `
+      <button type="button" class="popover-item${t.id === state.themeMode ? ' selected' : ''}" data-theme-id="${t.id}">
+        <span>${escapeHtml(t.label)}</span>
+        <span class="theme-swatch">${t.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
+      </button>`
+  ).join('');
+  pop.querySelectorAll('[data-theme-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pop.classList.add('hidden');
+      $('#theme-toggle-btn')?.setAttribute('aria-expanded', 'false');
+      applyTheme(btn.dataset.themeId, true);
+    });
+  });
 }
 
 function renderWelcomeTaskGrid() {
@@ -4062,7 +4083,25 @@ function wireEvents() {
   $('#dash-explore-tools-btn')?.addEventListener('click', () => createNewTask());
   $('#dash-unload-ram-btn')?.addEventListener('click', unloadOllamaMemory);
   $('#monitor-unload-btn')?.addEventListener('click', unloadOllamaMemory);
-  $('#theme-toggle-btn')?.addEventListener('click', cycleTheme);
+  $('#theme-toggle-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('#theme-popover');
+    if (!pop) return;
+    const wasHidden = pop.classList.contains('hidden');
+    if (wasHidden) {
+      renderThemePopover();
+      pop.classList.remove('hidden');
+    } else {
+      pop.classList.add('hidden');
+    }
+    $('#theme-toggle-btn')?.setAttribute('aria-expanded', String(wasHidden));
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#theme-popover') && !e.target.closest('#theme-toggle-btn')) {
+      $('#theme-popover')?.classList.add('hidden');
+      $('#theme-toggle-btn')?.setAttribute('aria-expanded', 'false');
+    }
+  });
   $('#dash-storage-alert')?.addEventListener('click', (e) => {
     if (e.target.closest('[data-clean-downloads]')) runCapability(getCleanDownloadsPrompt(), true);
     if (e.target.closest('[data-storage-audit]')) loadStorageAudit();
