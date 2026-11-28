@@ -201,6 +201,10 @@ npm run check
 
 Every push and pull request runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on `macos-latest`, verifying both `npm run check` and a complete native Swift `.app` bundle build (`plutil -lint` + `codesign --verify --deep --strict`).
 
+### Benchmarks and stress tests
+
+`npm run bench` runs the deterministic on-device benchmark suite ([`scripts/bench.mjs`](scripts/bench.mjs)) and reports token efficiency (full vs compact tool schemas, context-compaction savings) and pipeline latency (tool selection and compaction on realistic workloads). Model inference latency is tracked live in the app via model-speed telemetry instead. The same measurements double as stress/regression tests in [`test/stress.test.mjs`](test/stress.test.mjs) — compaction of huge sessions, tool selection across 500+ prompt runs, schema compaction fidelity, and repeated tool-using agent-loop turns — so `npm test` guards them on every run.
+
 ---
 
 ## Clean uninstall
