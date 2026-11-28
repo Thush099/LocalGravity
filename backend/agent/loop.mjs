@@ -28,7 +28,7 @@ const DIRECT_DIRECTORY_LIST_RE =
   /\bwhat(?:'s| is) in (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$)|\s+(?:just|only|please|show|list|tell)\b)|\bwhat files (?:are )?here\b|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) (?:in|of|inside) (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$))|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) here\b/i;
 const seededRoots = new Set();
 
-function resolveProviderChatFn(providerConfig = {}) {
+export function resolveProviderChatFn(providerConfig = {}) {
   const provider = providerConfig.provider || 'ollama';
   const fallbackProviders = Array.isArray(providerConfig.fallbackProviders) ? providerConfig.fallbackProviders : [];
 
@@ -90,16 +90,20 @@ function resolveProviderChatFn(providerConfig = {}) {
       return await primaryFn(req);
     } catch (err) {
       lastErr = err;
-      onEvent?.({ type: 'text_delta', text: `\n[Primary provider failed: ${err.message}. Trying fallback...]\n` });
+      // A user abort is not a provider failure — never fail over past a cancellation.
+      if (req.signal?.aborted) throw err;
+      req.onEvent?.({ type: 'text_delta', text: `\n[Primary provider failed: ${err.message}. Trying fallback...]\n` });
     }
 
     for (const fb of fallbackProviders) {
+      if (req.signal?.aborted) throw lastErr;
       try {
         const fbConfig = { ...providerConfig, provider: fb.provider, model: fb.model || providerConfig.model };
         const fbFn = resolveProviderChatFn({ ...fbConfig, fallbackProviders: [] });
         return await fbFn(req);
       } catch (err) {
         lastErr = err;
+        if (req.signal?.aborted) throw err;
       }
     }
     throw lastErr;
