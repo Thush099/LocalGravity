@@ -195,6 +195,32 @@ html[data-theme="cyberpunk"] {
   --code-bg: #080510;
 }
 
+html[data-theme="monokai"] {
+  --bg-canvas: #272822;
+  --bg-sidebar: #1e1f1c;
+  --bg-sidebar-translucent: rgba(30, 31, 28, 0.78);
+  --bg-surface: #3e3d32;
+  --bg-elevated: #49483e;
+  --bg-hover: rgba(248, 248, 242, 0.07);
+  --border-subtle: rgba(248, 248, 242, 0.12);
+  --border: rgba(248, 248, 242, 0.12);
+  --border-strong: rgba(248, 248, 242, 0.24);
+  --text-primary: #f8f8f2;
+  --text-secondary: #cfcfc2;
+  --text-muted: #97978a;
+  --accent: #a6e22e;
+  --accent-hover: #b6f23e;
+  --btn-accent-bg: #f92672;
+  --btn-accent-hover: #ff4d8d;
+  --accent-soft: rgba(166, 226, 46, 0.15);
+  --accent-2: #66d9ef;
+  --accent-gradient: linear-gradient(135deg, #f92672 0%, #a6e22e 100%);
+  --signal-green: #a6e22e;
+  --signal-amber: #e6db74;
+  --signal-red: #f92672;
+  --code-bg: #1e1f1c;
+}
+
 * {
   box-sizing: border-box;
 }

@@ -311,7 +311,7 @@ function formatRelativeTime(value) {
 }
 
 function applyTheme(mode = 'auto', persist = true) {
-  const themes = ['dark', 'light', 'nord', 'solarized', 'cyberpunk', 'auto'];
+  const themes = ['dark', 'light', 'nord', 'solarized', 'cyberpunk', 'monokai', 'auto'];
   const valid = themes.includes(mode) ? mode : 'auto';
   state.themeMode = valid;
   if (valid === 'auto') delete document.documentElement.dataset.theme;
@@ -335,7 +335,7 @@ function applyTheme(mode = 'auto', persist = true) {
 }
 
 function cycleTheme() {
-  const themes = ['auto', 'dark', 'light', 'nord', 'solarized', 'cyberpunk'];
+  const themes = ['auto', 'dark', 'light', 'nord', 'solarized', 'cyberpunk', 'monokai'];
   const idx = themes.indexOf(state.themeMode);
   const next = themes[(idx + 1) % themes.length];
   applyTheme(next, true);
@@ -346,6 +346,7 @@ function cycleTheme() {
     nord: 'Nordic Frost',
     solarized: 'Solarized Dark',
     cyberpunk: 'Synthwave Night',
+    monokai: 'Monokai Classic',
   };
   showToast(`Theme: ${labels[next] || next}`);
 }
@@ -3768,11 +3769,13 @@ const PALETTE_ACTION_ITEMS = [
   { label: 'Go to Automations', hint: 'Saved workflows and schedules', keywords: 'view jobs launchd', run: () => switchView('automations') },
   { label: 'Go to Models & Settings', hint: 'Providers, models, runtime', keywords: 'view settings config', run: () => switchView('settings') },
   { label: 'Toggle sidebar', hint: 'Hide or show task history for a focused chat', keywords: 'sidebar collapse expand focus layout', run: () => toggleSidebar() },
-  { label: 'Switch color theme (Auto / Dark / Light)', hint: 'Cycle Graphite, Paper, Nordic, Solarized, or System Auto', keywords: 'theme dark light appearance mode', run: () => cycleTheme() },
+  { label: 'Switch color theme (Auto / Dark / Light)', hint: 'Cycle Graphite, Paper, Nordic, Solarized, Synthwave, Monokai, or System Auto', keywords: 'theme dark light appearance mode', run: () => cycleTheme() },
   { label: 'Theme: Graphite Dark', hint: 'Native macOS dark appearance', keywords: 'theme dark graphite appearance', run: () => applyTheme('dark', true) },
   { label: 'Theme: Paper Light', hint: 'Native macOS light appearance', keywords: 'theme light paper appearance', run: () => applyTheme('light', true) },
   { label: 'Theme: Nordic Frost', hint: 'Cool Arctic dark palette', keywords: 'theme nord dark frost appearance', run: () => applyTheme('nord', true) },
   { label: 'Theme: Solarized Dark', hint: 'Balanced low-glare teal slate palette', keywords: 'theme solarized dark appearance', run: () => applyTheme('solarized', true) },
+  { label: 'Theme: Synthwave Night', hint: 'Neon magenta and cyan on deep violet', keywords: 'theme cyberpunk synthwave neon appearance', run: () => applyTheme('cyberpunk', true) },
+  { label: 'Theme: Monokai Classic', hint: 'Warm charcoal with green and pink accents', keywords: 'theme monokai classic appearance', run: () => applyTheme('monokai', true) },
   { label: 'Theme: Auto (System)', hint: 'Match macOS Dark/Light appearance automatically', keywords: 'theme auto system appearance', run: () => applyTheme('auto', true) },
   { label: 'Import skill from GitHub', hint: 'Paste a SKILL.md or GitHub link', keywords: 'skill install github url', run: () => openImportUrlModal() },
   { label: 'Open Skill Library', hint: 'Copy skills installed on this Mac', keywords: 'skills import library', run: () => openSkillLibraryModal() },

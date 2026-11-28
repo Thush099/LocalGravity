@@ -522,6 +522,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             case "cyberpunk":
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = NSColor(srgbRed: 0.043, green: 0.027, blue: 0.086, alpha: 1.0)
+            case "monokai":
+                window.appearance = NSAppearance(named: .darkAqua)
+                window.backgroundColor = NSColor(srgbRed: 0.153, green: 0.157, blue: 0.133, alpha: 1.0)
             case "dark":
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = NSColor(srgbRed: 0.043, green: 0.047, blue: 0.059, alpha: 1.0)

@@ -75,7 +75,7 @@ Most AI tools force a compromise: browser chats are siloed from your Mac and cha
     </td>
     <td width="50%">
       <strong>Skills &amp; Knowledge Base</strong><br />
-      <sub>30 starter <code>SKILL.md</code> playbooks, local library browser, GitHub URL import/refresh, self-learned mistake rules (<code>LEARNED_FIXES.md</code>), persistent <code>MEMORY.md</code>, and Obsidian Dark / Porcelain Light themes.</sub>
+      <sub>30 starter <code>SKILL.md</code> playbooks, local library browser, GitHub URL import/refresh, self-learned mistake rules (<code>LEARNED_FIXES.md</code>), persistent <code>MEMORY.md</code>, and six themes (Graphite Dark, Paper Light, Nordic Frost, Solarized Dark, Synthwave Night, Monokai Classic).</sub>
       <br /><br />
       <img src="docs/screenshots/skills-knowledge.png" alt="LocalGravity Skills and Knowledge" width="100%" />
     </td>
