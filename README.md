@@ -132,6 +132,7 @@ Cloud provider keys can be added in **Models & Settings** (`⌘K` -> Settings) a
 - **Unified SSRF & redirect protection (`backend/net-guard.mjs`):** Blocks loopback, RFC1918, CGNAT, link-local/cloud metadata (`169.254.169.254`), `.local`/`.internal`, and IPv6 private/IPv4-mapped hosts, and validates every `3xx` redirect hop manually across `search_web`, `fetch_url`, skill URL imports, and knowledge URL imports.
 - **Approval gate & child supervision:** **Ask** mode pauses mutating tools for user approval with editable previews, and known catastrophic command chains are blocked. Swift supervises the Node server via `stdin` pipe + `LOCALGRAVITY_PARENT_PID` and cleans up any active `/usr/bin/say` child on exit.
 - **Stalled-stream watchdog:** local Ollama streams run with zero socket timeouts so heavy prefill is never killed. A separate idle guard stops the turn with a clear message if the model sends **no bytes for 3 minutes** (out of memory, wedged runner) instead of leaving the UI spinning forever. Override with `LOCALGRAVITY_STREAM_IDLE_MS` on slower machines.
+- **Resilient provider transport:** Cloud provider calls retry transient failures once with `Retry-After` respected — not just `429`/`5xx` responses but network-level drops (reset socket, refused connection, DNS blips). A user's own abort is never retried, so cancellation stays instant.
 
 ---
 

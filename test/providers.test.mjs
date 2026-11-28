@@ -194,6 +194,46 @@ test('fetchWithRetry retries transient provider errors once and leaves client er
   assert.equal(clientAttempts, 1);
 });
 
+test('fetchWithRetry recovers from transient network failures and never retries an abort', async () => {
+  let attempts = 0;
+  const flakyNetwork = async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      const reset = new Error('socket hang up');
+      reset.code = 'ECONNRESET';
+      throw reset;
+    }
+    return new Response('ok', { status: 200 });
+  };
+  const recovered = await fetchWithRetry(flakyNetwork, 'http://mock.test', {}, { maxRetries: 1, baseDelayMs: 1 });
+  assert.equal(recovered.status, 200);
+  assert.equal(attempts, 2);
+
+  let deadAttempts = 0;
+  const deadNetwork = async () => {
+    deadAttempts += 1;
+    throw new Error('getaddrinfo ENOTFOUND mock.test');
+  };
+  await assert.rejects(
+    () => fetchWithRetry(deadNetwork, 'http://mock.test', {}, { maxRetries: 2, baseDelayMs: 1 }),
+    /ENOTFOUND/
+  );
+  assert.equal(deadAttempts, 3);
+
+  let abortAttempts = 0;
+  const abortedFetch = async () => {
+    abortAttempts += 1;
+    const abort = new Error('The operation was aborted');
+    abort.name = 'AbortError';
+    throw abort;
+  };
+  await assert.rejects(
+    () => fetchWithRetry(abortedFetch, 'http://mock.test', {}, { maxRetries: 3, baseDelayMs: 1 }),
+    (error) => error.name === 'AbortError'
+  );
+  assert.equal(abortAttempts, 1);
+});
+
 test('openai-compatible adapter recovers from a 429 before streaming', async () => {
   const origFetch = globalThis.fetch;
   let attempts = 0;
