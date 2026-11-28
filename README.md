@@ -194,7 +194,7 @@ Run the full local check suite (unit/integration tests, JavaScript syntax checks
 npm run check
 ```
 
-Every push and pull request runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on `macos-15`, verifying both `npm run check` and a complete native Swift `.app` bundle build (`plutil -lint` + `codesign --verify --deep --strict`).
+Every push and pull request runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on `macos-latest`, verifying both `npm run check` and a complete native Swift `.app` bundle build (`plutil -lint` + `codesign --verify --deep --strict`).
 
 ---
 
