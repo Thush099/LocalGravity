@@ -133,6 +133,7 @@ Cloud provider keys can be added in **Models & Settings** (`⌘K` -> Settings) a
 - **Approval gate & child supervision:** **Ask** mode pauses mutating tools for user approval with editable previews, and known catastrophic command chains are blocked. Swift supervises the Node server via `stdin` pipe + `LOCALGRAVITY_PARENT_PID` and cleans up any active `/usr/bin/say` child on exit.
 - **Stalled-stream watchdog:** local Ollama streams run with zero socket timeouts so heavy prefill is never killed. A separate idle guard stops the turn with a clear message if the model sends **no bytes for 3 minutes** (out of memory, wedged runner) instead of leaving the UI spinning forever — and cloud provider streams now get the same guard, so a silently cut connection can't hang a turn either. Override with `LOCALGRAVITY_STREAM_IDLE_MS` on slower machines.
 - **Resilient provider transport:** Cloud provider calls retry transient failures once with `Retry-After` respected — not just `429`/`5xx` responses but network-level drops (reset socket, refused connection, DNS blips). A user's own abort is never retried, so cancellation stays instant.
+- **Provider fallback chain:** configure `fallbackProviders` and a turn whose primary model errors fails over to the next provider instead of dying with the first provider's error. A user abort never fails over — cancelling stays instant and final.
 
 ---
 
