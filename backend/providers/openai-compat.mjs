@@ -7,6 +7,16 @@ import {
   safeParseArguments,
 } from './tool-parser.mjs';
 
+/**
+ * A cloud provider that dies silently (cut proxy, wedged edge) would otherwise hang the turn
+ * forever. The idle guard stops the stream if no bytes arrive for this long — generous enough
+ * for slow prefills, and an idle cap, not a total-duration cap.
+ */
+const CLOUD_STREAM_IDLE_TIMEOUT_MS = 180000;
+const CLOUD_STALL_DETAIL =
+  'The provider sent nothing further and never closed the stream — the turn was stopped ' +
+  'instead of hanging. Try again.';
+
 export const CLOUD_PRESETS = {
   openrouter: {
     id: 'openrouter',
@@ -119,6 +129,7 @@ export async function streamOpenAIChat({
   onEvent,
   extraHeaders = {},
   retryOptions,
+  idleTimeoutMs = CLOUD_STREAM_IDLE_TIMEOUT_MS,
 }) {
   const endpoint = `${String(baseUrl || '').replace(/\/+$/, '')}/chat/completions`;
   const headers = {
@@ -208,7 +219,7 @@ export async function streamOpenAIChat({
         }
       }
     }
-  });
+  }, { idleTimeoutMs, stallDetail: CLOUD_STALL_DETAIL });
 
   if (/<think>/i.test(content)) {
     const inline = extractInlineThinking(content);

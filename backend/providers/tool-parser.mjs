@@ -248,11 +248,16 @@ export function safeParseArguments(rawArgs) {
 /**
  * Read a fetch Response body line-by-line cleanly without duplicating buffer logic across providers.
  *
- * `idleTimeoutMs` guards against a wedged stream: a local model runner that stops sending bytes
- * without closing the socket would otherwise hang the turn forever. This is an IDLE timeout, not
- * a total-duration cap, so long generations that keep streaming are never interrupted.
+ * `idleTimeoutMs` guards against a wedged stream: a model runner (or a proxy) that stops sending
+ * bytes without closing the socket would otherwise hang the turn forever. This is an IDLE timeout,
+ * not a total-duration cap, so long generations that keep streaming are never interrupted.
+ * `stallDetail` tailors the stall error to the provider (local Ollama vs. a cloud endpoint).
  */
-export async function readResponseLines(response, onLine, { idleTimeoutMs = 0 } = {}) {
+export async function readResponseLines(
+  response,
+  onLine,
+  { idleTimeoutMs = 0, stallDetail = DEFAULT_STALL_DETAIL } = {}
+) {
   if (!response.body) return;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -261,7 +266,7 @@ export async function readResponseLines(response, onLine, { idleTimeoutMs = 0 } 
   while (true) {
     let chunk;
     try {
-      chunk = await readWithIdleGuard(reader, idleTimeoutMs);
+      chunk = await readWithIdleGuard(reader, idleTimeoutMs, stallDetail);
     } catch (err) {
       if (err?.code === 'STREAM_STALLED') {
         await reader.cancel().catch(() => {});
@@ -286,7 +291,11 @@ export async function readResponseLines(response, onLine, { idleTimeoutMs = 0 } 
  * Await the next stream chunk, rejecting if no bytes arrive for `idleTimeoutMs`.
  * Disabled entirely when `idleTimeoutMs` is 0 or not a positive number.
  */
-async function readWithIdleGuard(reader, idleTimeoutMs) {
+const DEFAULT_STALL_DETAIL =
+  'Ollama may be out of memory or its runner wedged — the turn was stopped instead of hanging. ' +
+  'Try again, or free up memory first.';
+
+async function readWithIdleGuard(reader, idleTimeoutMs, stallDetail = DEFAULT_STALL_DETAIL) {
   const ms = Number(idleTimeoutMs);
   if (!Number.isFinite(ms) || ms <= 0) return reader.read();
 
@@ -294,11 +303,7 @@ async function readWithIdleGuard(reader, idleTimeoutMs) {
   const stall = new Promise((_resolve, reject) => {
     timer = setTimeout(() => {
       const waited = ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms)}ms`;
-      const err = new Error(
-        `The local model stalled: no output for ${waited}. ` +
-          'Ollama may be out of memory or its runner wedged — the turn was stopped instead of hanging. ' +
-          'Try again, or free up memory first.'
-      );
+      const err = new Error(`The model stalled: no output for ${waited}. ${stallDetail}`);
       err.code = 'STREAM_STALLED';
       reject(err);
     }, ms);

@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { fetchWithRetry } from './http-retry.mjs';
 import { readResponseLines, safeParseArguments } from './tool-parser.mjs';
 
+/** Matches the cloud adapters: a silent provider cut must stop the turn, not hang it. */
+const CLOUD_STREAM_IDLE_TIMEOUT_MS = 180000;
+const CLOUD_STALL_DETAIL =
+  'The provider sent nothing further and never closed the stream — the turn was stopped ' +
+  'instead of hanging. Try again.';
+
 function toAnthropicPayload(messages, tools) {
   const systemParts = [];
   const outMessages = [];
@@ -87,6 +93,7 @@ export async function streamAnthropicChat({
   signal,
   onEvent,
   retryOptions,
+  idleTimeoutMs = CLOUD_STREAM_IDLE_TIMEOUT_MS,
 }) {
   const endpoint = `${String(baseUrl).replace(/\/+$/, '')}/v1/messages`;
   const payload = toAnthropicPayload(messages, tools);
@@ -169,7 +176,7 @@ export async function streamAnthropicChat({
         completionTokens: evt.usage.output_tokens || 0,
       };
     }
-  });
+  }, { idleTimeoutMs, stallDetail: CLOUD_STALL_DETAIL });
 
   const toolCalls = [];
   for (const [, blk] of [...blocks.entries()].sort((a, b) => a[0] - b[0])) {
