@@ -1439,6 +1439,14 @@ function updateHeaderControls() {
   const provLabel = prov === 'ollama' ? 'Local' : state.presets?.[prov]?.label?.split(' ')[0] || prov;
   $('#active-model-label').textContent = `${model} (${provLabel})`;
 
+  // The pill's status dot reflects where the model runs — green for local Ollama,
+  // accent for a cloud provider — so the current scope reads at a glance.
+  const dot = $('#model-picker-btn .pill-dot');
+  if (dot) {
+    dot.classList.toggle('is-local', prov === 'ollama');
+    dot.classList.toggle('is-cloud', prov !== 'ollama');
+  }
+
   const thinkBtn = $('#thinking-toggle');
   thinkBtn.classList.toggle('active', Boolean(state.config.thinking));
   thinkBtn.textContent = `Deep Think: ${state.config.thinking ? 'On' : 'Off'}`;

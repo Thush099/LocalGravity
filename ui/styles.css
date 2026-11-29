@@ -2434,6 +2434,14 @@ button, input, textarea, select {
   background: currentColor;
 }
 
+.model-pill .pill-dot.is-local {
+  background: var(--signal-green);
+}
+
+.model-pill .pill-dot.is-cloud {
+  background: var(--accent);
+}
+
 .pill-green {
   background: color-mix(in srgb, var(--signal-green) 15%, transparent);
   color: var(--signal-green);
