@@ -26,3 +26,20 @@ export function escapeClosePlan(openIds = []) {
     focusTrigger: opened.length > 0 ? opened[0].trigger : null,
   };
 }
+
+/**
+ * The index to move focus to when an arrow key is pressed in a popover of `count` items
+ * while on `current`. Down/Right moves forward and Up/Left moves back, both wrapping so a
+ * keyboard user can reach every item without leaving the menu. With nothing focused yet
+ * (`current` < 0) Down lands on the first item and Up on the last. An unknown key or an
+ * empty menu leaves the index unchanged.
+ */
+export function nextFocusIndex(current, count, key) {
+  if (count <= 0) return current;
+  const forward = key === 'ArrowDown' || key === 'ArrowRight';
+  const back = key === 'ArrowUp' || key === 'ArrowLeft';
+  if (!forward && !back) return current;
+  if (current < 0) return forward ? 0 : count - 1;
+  const delta = forward ? 1 : -1;
+  return (current + delta + count) % count;
+}

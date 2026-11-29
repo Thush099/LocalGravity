@@ -14,7 +14,7 @@ import {
   resolveBindings,
   sanitizeOverrides,
 } from './lib/shortcuts.js';
-import { escapeClosePlan, POPOVERS } from './lib/popovers.js';
+import { escapeClosePlan, nextFocusIndex, POPOVERS } from './lib/popovers.js';
 import { debounce } from './lib/utils.js';
 import {
   addWorkspaceTab,
@@ -5381,6 +5381,23 @@ function wireEvents() {
         closeArtifactCanvas();
       }
       return;
+    }
+    // Arrow keys move between the items of an open popover (only when it is the topmost
+    // surface — no palette or modal), wrapping so every item is reachable by keyboard.
+    if (!state.paletteOpen && $('#modal-backdrop').classList.contains('hidden')) {
+      const openPopover = POPOVERS.map((entry) => entry.popover).find((id) => {
+        const el = document.getElementById(id);
+        return el && !el.classList.contains('hidden');
+      });
+      if (openPopover && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        const items = Array.from(document.getElementById(openPopover).querySelectorAll('.popover-item'));
+        if (items.length > 0) {
+          e.preventDefault();
+          const next = nextFocusIndex(items.indexOf(document.activeElement), items.length, e.key);
+          items[next].focus();
+        }
+        return;
+      }
     }
     const combo = comboFromEvent(e);
     if (!combo) return;

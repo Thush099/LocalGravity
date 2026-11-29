@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { escapeClosePlan, POPOVERS } from '../ui/lib/popovers.js';
+import { escapeClosePlan, nextFocusIndex, POPOVERS } from '../ui/lib/popovers.js';
 
 /**
  * Guards the popover keyboard/screen-reader contract: every popover surface in the
@@ -57,4 +57,21 @@ test('Escape closes every open popover and focuses the first trigger in registry
   const plan = escapeClosePlan(['verify-history-popover', 'theme-popover']);
   assert.deepEqual(plan.close, ['theme-popover', 'verify-history-popover']);
   assert.equal(plan.focusTrigger, 'theme-toggle-btn');
+});
+
+test('arrow keys move through popover items and wrap around', () => {
+  assert.equal(nextFocusIndex(0, 3, 'ArrowDown'), 1);
+  assert.equal(nextFocusIndex(2, 3, 'ArrowDown'), 0, 'Down wraps past the last item');
+  assert.equal(nextFocusIndex(1, 3, 'ArrowUp'), 0);
+  assert.equal(nextFocusIndex(0, 3, 'ArrowUp'), 2, 'Up wraps past the first item');
+});
+
+test('arrow keys land on an edge item when nothing is focused yet', () => {
+  assert.equal(nextFocusIndex(-1, 3, 'ArrowDown'), 0);
+  assert.equal(nextFocusIndex(-1, 3, 'ArrowUp'), 2);
+});
+
+test('arrow navigation leaves the index alone for empty menus and unknown keys', () => {
+  assert.equal(nextFocusIndex(1, 0, 'ArrowDown'), 1);
+  assert.equal(nextFocusIndex(1, 3, 'Enter'), 1);
 });
