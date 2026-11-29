@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { evaluateExpression, calculateTool, extractPureCalculation } from '../backend/tools/calc-tool.mjs';
 import { normalizePlanSteps, updatePlanTool } from '../backend/tools/plan-tool.mjs';
 import { runAppleScriptTool } from '../backend/tools/applescript-tool.mjs';
-import { buildModelMessages } from '../backend/agent/loop.mjs';
+import { buildModelMessages, capToolOutput } from '../backend/agent/loop.mjs';
 import { evaluateToolSafety } from '../backend/tools/registry.mjs';
 
 test('extractPureCalculation routes only provable arithmetic to the deterministic fast-path', () => {
@@ -135,4 +135,53 @@ test('buildModelMessages keeps tool vision frames inline for Anthropic tool_resu
   assert.deepEqual(toolMsg.images, ['AAA']);
   // No synthetic image user message for Anthropic
   assert.equal(anth.find((m) => m.role === 'user' && Array.isArray(m.images)), undefined);
+});
+
+test('capToolOutput leaves outputs within their budget untouched', () => {
+  const small = 'x'.repeat(2400);
+  assert.equal(capToolOutput(small, false), small, 'older outputs pass through at the boundary');
+  const recent = 'y'.repeat(12000);
+  assert.equal(capToolOutput(recent, true), recent, 'recent outputs pass through at the boundary');
+  assert.equal(capToolOutput('', true), '');
+  assert.equal(capToolOutput(undefined, false), '');
+});
+
+test('capToolOutput trims older giant outputs to a short head with the speed marker', () => {
+  const giant = 'a'.repeat(10000);
+  const capped = capToolOutput(giant, false);
+  assert.ok(capped.startsWith('a'.repeat(2200)), 'keeps the first 2200 characters');
+  assert.match(capped, /\[earlier tool output truncated for speed\]/);
+  assert.ok(capped.length < 2400, 'an older output never exceeds the old budget');
+});
+
+test('capToolOutput bounds recent giant outputs but keeps head and tail', () => {
+  const head = 'H'.repeat(8000);
+  const middle = 'm'.repeat(5000);
+  const tail = 'T'.repeat(2000);
+  const capped = capToolOutput(head + middle + tail, true);
+  assert.ok(capped.startsWith(head), 'keeps the head of a recent output');
+  assert.ok(capped.endsWith(tail), 'keeps the tail — results usually sit at the end');
+  assert.match(capped, /5000 characters omitted/, 'the marker says how much was dropped');
+  assert.ok(capped.length < 11000, 'a recent output is capped well below the raw size');
+});
+
+test('buildModelMessages caps recent tool outputs too, older ones harder', () => {
+  const giantRecent = 'R'.repeat(20000);
+  const giantOlder = 'O'.repeat(20000);
+  const session = [
+    { role: 'user', content: 'go' },
+    { role: 'tool', toolCallId: 'a', toolName: 'read_file', content: giantOlder },
+    { role: 'assistant', content: 'next' },
+    { role: 'assistant', content: 'and' },
+    { role: 'assistant', content: 'then' },
+    { role: 'tool', toolCallId: 'b', toolName: 'read_file', content: giantRecent },
+  ];
+  const out = buildModelMessages('sys', session, 'ollama');
+  const toolMsgs = out.filter((m) => m.role === 'tool');
+  assert.ok(toolMsgs[0].content.length < 2400, 'older tool output is cut hard');
+  assert.match(toolMsgs[0].content, /truncated for speed/);
+  assert.ok(toolMsgs[1].content.length < 11000, 'recent tool output is bounded too');
+  assert.match(toolMsgs[1].content, /characters omitted for context size/);
+  assert.ok(toolMsgs[1].content.startsWith('R'.repeat(8000)), 'recent output keeps its head');
+  assert.ok(toolMsgs[1].content.endsWith('R'.repeat(2000)), 'recent output keeps its tail');
 });

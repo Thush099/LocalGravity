@@ -128,6 +128,32 @@ async function prepareAttachmentContext(attachments = [], paths) {
   return { images, notes };
 }
 
+//
+// Tool-output budgets for model context. Older tool outputs only need to be
+// recognisable, so they are cut hard; the most recent few still matter for the
+// ongoing turn, so they get a much larger budget — but never unbounded, because
+// one giant file dump, docker log, or git diff can blow the whole context window
+// in a single message. Pure and unit-tested.
+const OLDER_TOOL_TRIM_ABOVE = 2400;
+const OLDER_TOOL_KEEP_HEAD = 2200;
+const RECENT_TOOL_TRIM_ABOVE = 12000;
+const RECENT_TOOL_KEEP_HEAD = 8000;
+const RECENT_TOOL_KEEP_TAIL = 2000;
+
+/// Cap one tool output to the budget for its recency. Recent outputs keep their
+/// head *and* tail (results usually sit at the end); older ones keep only a head.
+/// Pure and unit-tested.
+export function capToolOutput(rawContent, isRecent) {
+  const content = String(rawContent || '');
+  if (isRecent) {
+    if (content.length <= RECENT_TOOL_TRIM_ABOVE) return content;
+    const omitted = content.length - RECENT_TOOL_KEEP_HEAD - RECENT_TOOL_KEEP_TAIL;
+    return `${content.slice(0, RECENT_TOOL_KEEP_HEAD)}\n... [tool output truncated: ${omitted} characters omitted for context size] ...\n${content.slice(-RECENT_TOOL_KEEP_TAIL)}`;
+  }
+  if (content.length <= OLDER_TOOL_TRIM_ABOVE) return content;
+  return `${content.slice(0, OLDER_TOOL_KEEP_HEAD)}\n... [earlier tool output truncated for speed]`;
+}
+
 export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ollama') {
   const out = [{ role: 'system', content: systemPrompt }];
   const isAnthropic = provider === 'anthropic';
@@ -152,13 +178,10 @@ export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ol
       flushImages();
       out.push(msg);
     } else {
-      // Trim older giant tool outputs so local models don't bog down on multi-step turns
-      const isOlderTool = idx < totalCount - 4;
-      const rawContent = String(msg.content || '');
-      const trimmedContent =
-        isOlderTool && rawContent.length > 2400
-          ? `${rawContent.slice(0, 2200)}\n... [earlier tool output truncated for speed]`
-          : rawContent;
+      // Cap tool outputs before they reach the model: older ones aggressively (they only
+      // need to stay recognisable), the most recent few generously but still bounded.
+      const isRecentTool = idx >= totalCount - 4;
+      const trimmedContent = capToolOutput(msg.content, isRecentTool);
       const toolMsg = { ...msg, content: trimmedContent };
       if (Array.isArray(msg.images) && msg.images.length > 0) {
         pendingToolImages.push(...msg.images);
