@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  formatDuration,
   friendlyAppName,
   formatGb,
   renderMemoryDonut,
@@ -130,4 +131,17 @@ test('formatGb renders accurate units across the scale', () => {
   assert.equal(formatGb(2048), '2 KB');
   assert.equal(formatGb(5 * 1024 ** 2), '5 MB');
   assert.equal(formatGb(4.1 * 1024 ** 3), '4.1 GB');
+});
+
+test('formatDuration renders compact human-readable durations across the scale', () => {
+  assert.equal(formatDuration(0), '0s');
+  assert.equal(formatDuration(45), '45s');
+  assert.equal(formatDuration(60), '1m 0s');
+  assert.equal(formatDuration(90), '1m 30s');
+  assert.equal(formatDuration(3600), '1h 0m');
+  assert.equal(formatDuration(3661), '1h 1m');
+  assert.equal(formatDuration(86400), '1d 0h');
+  assert.equal(formatDuration(90061), '1d 1h');
+  assert.equal(formatDuration(-5), '0s');
+  assert.equal(formatDuration(NaN), '0s');
 });

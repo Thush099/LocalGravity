@@ -820,6 +820,18 @@ button, input, textarea, select {
 
 .context-bar span.danger {
   background: var(--signal-red);
+  animation: context-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes context-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-bar span.danger {
+    animation: none;
+  }
 }
 
 .context-savings {

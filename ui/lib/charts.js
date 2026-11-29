@@ -27,6 +27,21 @@ export function formatGb(bytes) {
 }
 
 /**
+ * Format a duration in seconds as a compact human-readable string.
+ * 0 → "0s", 90 → "1m 30s", 3661 → "1h 1m", 86400 → "1d 0h".
+ */
+export function formatDuration(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  const d = Math.floor(h / 24);
+  return `${d}d ${h % 24}h`;
+}
+
+/**
  * Render a compact, crisp SVG sparkline (with smooth gradient fill) for KPI cards.
  */
 export function renderSparkline(
