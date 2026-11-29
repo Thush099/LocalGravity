@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { escapeClosePlan, modelMatchesFilter, nextFocusIndex, POPOVERS } from '../ui/lib/popovers.js';
+import { enterPickOffset, escapeClosePlan, modelMatchesFilter, nextFocusIndex, POPOVERS } from '../ui/lib/popovers.js';
 
 /**
  * Guards the popover keyboard/screen-reader contract: every popover surface in the
@@ -76,10 +76,47 @@ test('arrow navigation leaves the index alone for empty menus and unknown keys',
   assert.equal(nextFocusIndex(1, 3, 'Enter'), 1);
 });
 
+test('Home and End jump straight to the first and last popover item', () => {
+  assert.equal(nextFocusIndex(2, 5, 'Home'), 0);
+  assert.equal(nextFocusIndex(0, 5, 'End'), 4);
+  assert.equal(nextFocusIndex(-1, 5, 'Home'), 0, 'Home lands on the first item when nothing is focused');
+  assert.equal(nextFocusIndex(-1, 5, 'End'), 4, 'End lands on the last item when nothing is focused');
+  assert.equal(nextFocusIndex(1, 0, 'Home'), 1, 'an empty menu leaves the index alone');
+  assert.equal(nextFocusIndex(1, 0, 'End'), 1, 'an empty menu leaves the index alone');
+});
+
+test('Enter with a blank filter confirms the selected row, never a different one', () => {
+  assert.equal(enterPickOffset(3, 1, ''), 1);
+  assert.equal(enterPickOffset(3, 1, '   '), 1, 'whitespace-only queries count as blank');
+});
+
+test('Enter after typing picks the top match', () => {
+  assert.equal(enterPickOffset(3, 1, 'qwen'), 0);
+  assert.equal(enterPickOffset(3, -1, 'qwen'), 0);
+});
+
+test('Enter with no visible row picks nothing', () => {
+  assert.equal(enterPickOffset(0, 0, ''), -1);
+  assert.equal(enterPickOffset(0, -1, 'qwen'), -1);
+});
+
+test('Enter with a blank filter and no selected row falls back to the top row', () => {
+  assert.equal(enterPickOffset(3, -1, ''), 0);
+  assert.equal(enterPickOffset(3, 99, ''), 0, 'an out-of-range selection cannot hijack the pick');
+});
+
 test('model filter keeps every row for a blank query and matches by name', () => {
   assert.equal(modelMatchesFilter('qwen3.5:9b', ''), true);
   assert.equal(modelMatchesFilter('qwen3.5:9b', '   '), true);
   assert.equal(modelMatchesFilter('qwen3.5:9b', 'QWEN'), true, 'match is case-insensitive');
   assert.equal(modelMatchesFilter('qwen3.5:9b', '3.5'), true);
   assert.equal(modelMatchesFilter('qwen3.5:9b', 'llama'), false);
+});
+
+test('the model popover renders its keyboard legend and the legend is styled', async () => {
+  const app = await fs.readFile(new URL('../ui/app.js', import.meta.url), 'utf8');
+  const css = await fs.readFile(new URL('../ui/styles.css', import.meta.url), 'utf8');
+  assert.match(app, /popover-hint/, 'renderModelPopover renders the keyboard legend');
+  assert.match(app, /Home\/End jump/, 'the legend teaches the keys the popover actually handles');
+  assert.match(css, /\.popover-hint\b/, 'the legend has styles of its own');
 });

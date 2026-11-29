@@ -28,14 +28,17 @@ export function escapeClosePlan(openIds = []) {
 }
 
 /**
- * The index to move focus to when an arrow key is pressed in a popover of `count` items
- * while on `current`. Down/Right moves forward and Up/Left moves back, both wrapping so a
- * keyboard user can reach every item without leaving the menu. With nothing focused yet
- * (`current` < 0) Down lands on the first item and Up on the last. An unknown key or an
- * empty menu leaves the index unchanged.
+ * The index to move focus to when a navigation key is pressed in a popover of `count`
+ * items while on `current`. Down/Right moves forward and Up/Left moves back, both
+ * wrapping so a keyboard user can reach every item without leaving the menu; Home and
+ * End jump straight to the first and last item. With nothing focused yet (`current` < 0)
+ * Down lands on the first item and Up on the last. An unknown key or an empty menu
+ * leaves the index unchanged.
  */
 export function nextFocusIndex(current, count, key) {
   if (count <= 0) return current;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
   const forward = key === 'ArrowDown' || key === 'ArrowRight';
   const back = key === 'ArrowUp' || key === 'ArrowLeft';
   if (!forward && !back) return current;
@@ -54,4 +57,18 @@ export function modelMatchesFilter(name, query) {
   const q = String(query ?? '').trim().toLowerCase();
   if (!q) return true;
   return String(name ?? '').toLowerCase().includes(q);
+}
+
+/**
+ * Which visible row Enter should activate while a popover's filter box has focus, as an
+ * offset into the visible rows (-1 when none are visible). A blank filter confirms the
+ * row that is already selected, so Enter can never switch models by accident; once the
+ * user has typed, Enter picks the top match — the "type, then ↵" flow.
+ */
+export function enterPickOffset(visibleCount, selectedOffset, query) {
+  if (visibleCount <= 0) return -1;
+  const q = String(query ?? '').trim();
+  const hasSelected = Number.isInteger(selectedOffset) && selectedOffset >= 0 && selectedOffset < visibleCount;
+  if (!q && hasSelected) return selectedOffset;
+  return 0;
 }

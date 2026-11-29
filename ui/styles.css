@@ -876,6 +876,15 @@ button, input, textarea, select {
   color: var(--text-muted);
 }
 
+/* Keyboard legend pinned after the rows — the menu's own discoverability pass. */
+.popover-hint {
+  padding: 6px 10px 2px;
+  margin-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--text-muted) 20%, transparent);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 .popover-item {
   width: 100%;
   border: none;

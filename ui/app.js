@@ -14,7 +14,7 @@ import {
   resolveBindings,
   sanitizeOverrides,
 } from './lib/shortcuts.js';
-import { escapeClosePlan, modelMatchesFilter, nextFocusIndex, POPOVERS } from './lib/popovers.js';
+import { enterPickOffset, escapeClosePlan, modelMatchesFilter, nextFocusIndex, POPOVERS } from './lib/popovers.js';
 import { debounce } from './lib/utils.js';
 import {
   addWorkspaceTab,
@@ -3002,7 +3002,8 @@ function renderModelPopover() {
 
   pop.innerHTML = `<input type="text" class="popover-filter" placeholder="Filter models…" aria-label="Filter models">
     <div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}
-    <div class="popover-no-match" hidden>No models match.</div>`;
+    <div class="popover-no-match" hidden>No models match.</div>
+    <div class="popover-hint">↑↓ navigate · Home/End jump · ↵ select · Esc close</div>`;
 
   // Filter-as-you-type over the model list: a blank box keeps every row, typing hides the
   // models whose name doesn't include the query.
@@ -3017,6 +3018,18 @@ function renderModelPopover() {
     const anyVisible = [...pop.querySelectorAll('.popover-item')].some((b) => !b.hidden);
     const noMatch = pop.querySelector('.popover-no-match');
     if (noMatch) noMatch.hidden = anyVisible || !q.trim();
+  });
+
+  // ↵ in the filter box picks the row a keyboard user expects: the current model while
+  // the box is still blank (confirming, never switching by accident), the top match
+  // once they have typed. Row buttons keep their native Enter/Space activation.
+  filterInput?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const rows = [...pop.querySelectorAll('.popover-item:not([hidden])')];
+    const selectedOffset = rows.findIndex((btn) => btn.classList.contains('selected'));
+    const pick = enterPickOffset(rows.length, selectedOffset, filterInput.value);
+    if (pick >= 0) rows[pick].click();
   });
 
   pop.querySelectorAll('.popover-item').forEach((btn) => {
@@ -4859,6 +4872,12 @@ function wireEvents() {
     const wasHidden = pop.classList.contains('hidden');
     if (wasHidden) renderModelPopover();
     setPopoverOpen('model-popover', wasHidden);
+    if (wasHidden) {
+      // Keyboard-first opening: focus the filter so typing narrows the list immediately,
+      // and bring the current model into view so arrows continue from where the user is.
+      pop.querySelector('.popover-filter')?.focus();
+      pop.querySelector('.popover-item.selected')?.scrollIntoView({ block: 'nearest' });
+    }
   });
   $('#verify-history-btn').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -5406,7 +5425,12 @@ function wireEvents() {
         const el = document.getElementById(id);
         return el && !el.classList.contains('hidden');
       });
-      if (openPopover && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      if (openPopover && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        // Home/End belong to a text field (the model filter moves the caret there) —
+        // only once focus is on a row do they jump to the ends of the list.
+        const active = document.activeElement;
+        const inTextField = active?.tagName === 'INPUT' || active?.tagName === 'TEXTAREA';
+        if (inTextField && (e.key === 'Home' || e.key === 'End')) return;
         // Only walk the rows still visible — the model filter hides rows with [hidden], and
         // arrow keys should never land on a filtered-out model.
         const items = Array.from(document.getElementById(openPopover).querySelectorAll('.popover-item:not([hidden])'));
