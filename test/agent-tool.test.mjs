@@ -10,6 +10,7 @@ import {
   recordVerdictHistory,
   priorVerdictsFor,
   formatPriorVerdicts,
+  verdictTrend,
   buildVerificationReport,
 } from '../backend/tools/agent-tool.mjs';
 import { TOOL_DEFINITIONS } from '../backend/tools/registry.mjs';
@@ -168,6 +169,26 @@ test('formatPriorVerdicts renders each earlier run with its verdict, tally, and 
   assert.match(lines[0], /answer: "Yes, 2\+2 is 4\."/);
 });
 
+test('verdictTrend reads the direction of travel from the earliest prior verdict', () => {
+  assert.equal(verdictTrend([{ overall: 'refuted' }], 'confirmed'), 'improving');
+  assert.equal(verdictTrend([{ overall: 'uncertain' }], 'confirmed'), 'improving');
+  assert.equal(verdictTrend([{ overall: 'confirmed' }], 'refuted'), 'regressing');
+  assert.equal(verdictTrend([{ overall: 'confirmed' }], 'uncertain'), 'regressing');
+  assert.equal(verdictTrend([{ overall: 'uncertain' }], 'uncertain'), 'stable');
+  assert.equal(verdictTrend([{ overall: 'confirmed' }], 'confirmed'), 'stable');
+  assert.equal(verdictTrend([{ overall: 'disputed' }], 'confirmed'), 'improving', 'a split verdict sits at the middle rank');
+  assert.equal(verdictTrend([{ overall: 'disputed' }], 'refuted'), 'regressing');
+  assert.equal(verdictTrend([{ overall: 'refuted' }], 'disputed'), 'improving');
+  assert.equal(verdictTrend([{ overall: 'nonsense' }], 'uncertain'), 'stable', 'an unknown verdict reads as the middle rank');
+  assert.equal(verdictTrend([], 'confirmed'), null, 'no priors means no trend to report');
+  assert.equal(verdictTrend(undefined, 'confirmed'), null);
+});
+
+test('verdictTrend compares against the earliest prior, not the most recent', () => {
+  const priors = [{ overall: 'confirmed' }, { overall: 'refuted' }];
+  assert.equal(verdictTrend(priors, 'confirmed'), 'stable', 'the call started confirmed and is confirmed again');
+});
+
 test('buildVerificationReport shows prior verdicts on a repeat check, none on the first', () => {
   const results = [{ index: 0, verdict: 'confirmed', text: 'Checks out.\nVERDICT: CONFIRMED' }];
   const summary = { overall: 'confirmed', counts: { confirmed: 1, refuted: 0, uncertain: 0 }, total: 1 };
@@ -180,7 +201,7 @@ test('buildVerificationReport shows prior verdicts on a repeat check, none on th
     elapsedMs: 1200,
     priors: [{ overall: 'refuted', counts: { confirmed: 0, refuted: 1, uncertain: 0 }, at: 'earlier', answerExcerpt: 'old' }],
   });
-  assert.match(repeat, /Prior verdicts for this task in this session \(1\):/);
+  assert.match(repeat, /Prior verdicts for this task in this session \(1\) — improving:/, 'the header states the trend versus the earliest prior');
   assert.match(repeat, /REFUTED/);
 });
 
@@ -210,7 +231,7 @@ test('verifyTaskTool records verdict history on the session and shows it on a re
     { session },
     { runVerifiers: fakeRunVerifiers }
   );
-  assert.match(second.output, /Prior verdicts for this task in this session \(1\):/);
+  assert.match(second.output, /Prior verdicts for this task in this session \(1\) — improving:/);
   assert.match(second.output, /REFUTED/, 'the earlier refutation is visible on the repeat check');
   assert.equal(session.verifyTaskHistory.length, 2);
   assert.equal(session.verifyTaskHistory[1].overall, 'confirmed');

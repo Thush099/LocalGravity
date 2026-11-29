@@ -96,9 +96,27 @@ export function formatPriorVerdicts(priors = []) {
 }
 
 /**
+ * How a repeat check's verdict is moving versus the earliest prior verdict in the session:
+ * "improving" (rank rose), "regressing" (rank fell), or "stable" (same rank). Verdicts rank
+ * refuted < uncertain < confirmed; a disputed verdict (verifiers split) counts as the middle
+ * rank. Null when there is no earlier verdict to compare against. Pure and unit-tested.
+ */
+export function verdictTrend(priors = [], currentOverall) {
+  const ranks = { refuted: 0, uncertain: 1, disputed: 1, confirmed: 2 };
+  const earliest = Array.isArray(priors) ? priors[0] : undefined;
+  if (!earliest) return null;
+  const before = ranks[earliest.overall] ?? 1;
+  const now = ranks[currentOverall] ?? 1;
+  if (now > before) return 'improving';
+  if (now < before) return 'regressing';
+  return 'stable';
+}
+
+/**
  * The human-readable report for one verification run: the per-verifier lines, the overall
  * verdict with its honest tally, and — when this task was verified before in the same
- * session — the earlier verdicts. Pure and unit-tested.
+ * session — the earlier verdicts, headed by the trend versus the earliest one. Pure and
+ * unit-tested.
  */
 export function buildVerificationReport({ results = [], summary, elapsedMs = 0, priors = [] }) {
   const lines = results.map((result, i) => {
@@ -115,7 +133,9 @@ export function buildVerificationReport({ results = [], summary, elapsedMs = 0, 
     `Overall verdict: ${summary.overall.toUpperCase()} ${tally}`,
   ];
   if (priors.length > 0) {
-    report.push('', `Prior verdicts for this task in this session (${priors.length}):`, ...formatPriorVerdicts(priors));
+    const trend = verdictTrend(priors, summary.overall);
+    const trendLabel = trend ? ` — ${trend}` : '';
+    report.push('', `Prior verdicts for this task in this session (${priors.length})${trendLabel}:`, ...formatPriorVerdicts(priors));
   }
   return report.join('\n');
 }
