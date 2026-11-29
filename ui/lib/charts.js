@@ -14,12 +14,16 @@ function clampPct(value, min = 0, max = 100) {
   return Math.max(min, Math.min(max, n));
 }
 
-function formatGb(bytes) {
+export function formatGb(bytes) {
   const b = Number(bytes);
-  if (!Number.isFinite(b) || b <= 0) return '0.0 GB';
+  if (!Number.isFinite(b) || b <= 0) return '0 B';
   const gb = b / 1024 ** 3;
   if (gb >= 1) return `${gb.toFixed(1)} GB`;
-  return `${Math.round(b / 1024 ** 2)} MB`;
+  const mb = b / 1024 ** 2;
+  if (mb >= 1) return `${Math.round(mb)} MB`;
+  const kb = b / 1024;
+  if (kb >= 1) return `${Math.round(kb)} KB`;
+  return `${Math.round(b)} B`;
 }
 
 /**

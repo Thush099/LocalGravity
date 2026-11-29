@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   friendlyAppName,
+  formatGb,
   renderMemoryDonut,
   renderMultiSeriesChart,
   renderNetworkDonut,
@@ -121,4 +122,12 @@ test('network legend shows the short name but keeps the full name in the tooltip
   // the visible label span is exactly the short form (raw name only lives in the tooltip)
   assert.match(legendHtml, /<span class="donut-legend-label">Google Chrome<\/span>/);
   assert.match(legendHtml, /<span class="donut-legend-label">WebKit<\/span>/);
+});
+
+test('formatGb renders accurate units across the scale', () => {
+  assert.equal(formatGb(0), '0 B');
+  assert.equal(formatGb(512), '512 B');
+  assert.equal(formatGb(2048), '2 KB');
+  assert.equal(formatGb(5 * 1024 ** 2), '5 MB');
+  assert.equal(formatGb(4.1 * 1024 ** 3), '4.1 GB');
 });
