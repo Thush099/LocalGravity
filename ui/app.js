@@ -23,6 +23,7 @@ import {
   workspaceTabLabel,
 } from './lib/workspace-tabs.js';
 import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
+import { verdictHistoryChip, verifyHistoryPanelHtml } from './lib/verify-history.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
 import {
   renderMemoryDonut,
@@ -1480,6 +1481,29 @@ function syncSessionToolbar() {
     modeSelect.value = state.activeSession?.mode || 'auto';
   }
   renderWorkspaceTabs();
+  renderVerifyHistoryChip();
+}
+
+/**
+ * The verdict-history chip: one tappable pill for a session that has recorded verify_task
+ * verdicts (session.verifyTaskHistory, persisted with the session), opening the per-run
+ * list with each run's verdict, tally, and trend. Hidden when a session has no verdicts,
+ * so the header stays quiet until verification actually happened.
+ */
+function renderVerifyHistoryChip() {
+  const btn = $('#verify-history-btn');
+  const pop = $('#verify-history-popover');
+  if (!btn || !pop) return;
+  const chip = verdictHistoryChip(state.activeSession?.verifyTaskHistory);
+  if (!chip) {
+    btn.classList.add('hidden');
+    pop.classList.add('hidden');
+    pop.innerHTML = '';
+    return;
+  }
+  btn.classList.remove('hidden');
+  btn.textContent = `Verifications · ${chip.total}`;
+  pop.innerHTML = verifyHistoryPanelHtml(chip);
 }
 
 /**
@@ -4821,9 +4845,16 @@ function wireEvents() {
       pop.classList.add('hidden');
     }
   });
+  $('#verify-history-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    $('#verify-history-popover').classList.toggle('hidden');
+  });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#model-popover') && !e.target.closest('#model-picker-btn')) {
       $('#model-popover').classList.add('hidden');
+    }
+    if (!e.target.closest('#verify-history-popover') && !e.target.closest('#verify-history-btn')) {
+      $('#verify-history-popover')?.classList.add('hidden');
     }
   });
 
