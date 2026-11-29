@@ -129,6 +129,20 @@ test('formatRelativeTime reads a sub-minute timestamp as "now", never "0m"', asy
   assert.equal(formatRelativeTime(Date.now() - 3 * 3600 * 1000), '3h');
 });
 
+test('estimateTokens tolerates malformed message lists instead of throwing', async () => {
+  const app = await readAppSource();
+  const block = extractBlock(app, 'function estimateTokens(', 'function updateContextMeter');
+  const estimateTokens = new Function(`${block}\nreturn estimateTokens;`)();
+  // A null / non-array / empty list estimates zero rather than crashing.
+  assert.equal(estimateTokens(null), 0);
+  assert.equal(estimateTokens(undefined), 0);
+  assert.equal(estimateTokens('nope'), 0);
+  assert.equal(estimateTokens([]), 0);
+  // A normal message counts its content; malformed entries are skipped safely.
+  assert.equal(estimateTokens([{ content: 'abcd' }]), 8 + Math.ceil(4 / 3.5));
+  assert.equal(estimateTokens([null, 'junk', { content: 'ab' }]), 8 + Math.ceil(2 / 3.5));
+});
+
 async function readIndexSource() {
   return fs.readFile(new URL('../ui/index.html', import.meta.url), 'utf8');
 }

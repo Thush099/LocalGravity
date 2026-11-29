@@ -511,7 +511,10 @@ function toggleSidebar() {
 
 function estimateTokens(messages = []) {
   let total = 0;
-  for (const msg of messages) {
+  // Tolerate a null/non-array message list (e.g. malformed session data) instead of throwing.
+  const list = Array.isArray(messages) ? messages : [];
+  for (const msg of list) {
+    if (!msg || typeof msg !== 'object') continue;
     total += 8;
     if (typeof msg.content === 'string') total += Math.ceil(msg.content.length / 3.5);
     if (typeof msg.thinking === 'string') total += Math.ceil(msg.thinking.length / 3.5);
