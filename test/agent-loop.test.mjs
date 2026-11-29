@@ -351,6 +351,103 @@ test('compactConversation summarizes older turns when exceeding 70% of numCtx', 
   assert.ok(!toolCompacted.messages.some((m, i) => m.role === 'tool' && toolCompacted.messages[i - 1]?.isCompactionSummary));
 });
 
+test('compactConversation keeps compacting until the conversation fits the budget', async () => {
+  const big = 'word '.repeat(1200); // ~1,700 tokens per message
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: 'final answer' },
+  ];
+  let summarizeCalls = 0;
+  const compacted = await compactConversation(messages, {
+    numCtx: 6000, // threshold 4200 — the tail of 4 alone is still over budget
+    summarizeFn: async () => {
+      summarizeCalls += 1;
+      return 'Earlier turns folded.';
+    },
+  });
+  assert.equal(compacted.compacted, true);
+  assert.equal(compacted.passes, 2);
+  assert.equal(summarizeCalls, 2);
+  assert.ok(compacted.tokensAfter <= 4200, `still over budget: ${compacted.tokensAfter}`);
+  assert.ok(compacted.tokensAfter < compacted.tokensBefore);
+  assert.equal(compacted.messages.filter((m) => m.isCompactionSummary).length, 1);
+  assert.equal(compacted.messages.at(-1).content, 'final answer');
+  assert.equal(compacted.messages.at(-2).content, 'word '.repeat(1200));
+  const summaryIdx = compacted.messages.findIndex((m) => m.isCompactionSummary);
+  assert.equal(compacted.messages[summaryIdx + 1].role, 'user');
+});
+
+test('compactConversation falls back to an excerpt when the summarizer inflates the context', async () => {
+  const big = 'word '.repeat(1200);
+  const messages = [
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: 'third question now' },
+    { role: 'assistant', content: 'third answer' },
+    { role: 'user', content: 'latest ask' },
+    { role: 'assistant', content: 'latest reply' },
+  ];
+  const compacted = await compactConversation(messages, {
+    numCtx: 500, // threshold 350 — forces compaction; the 50K "summary" must not be used
+    summarizeFn: async () => 'x'.repeat(50_000),
+  });
+  assert.equal(compacted.compacted, true);
+  assert.ok(compacted.summary.length > 0 && compacted.summary.length < 5000);
+  assert.ok(compacted.tokensAfter < compacted.tokensBefore);
+  assert.ok(compacted.tokensAfter <= 350, `still over budget: ${compacted.tokensAfter}`);
+  assert.equal(compacted.messages.at(-1).content, 'latest reply');
+});
+
+test('compactConversation leaves a tiny conversation alone instead of inflating it', async () => {
+  // Folding two tiny turns into a summary message (which carries its own prefix) would
+  // make the context bigger, so no pass is accepted and the conversation is left as-is.
+  const messages = [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'ok' },
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'ok' },
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'ok' },
+  ];
+  const compacted = await compactConversation(messages, {
+    numCtx: 60, // threshold 42 — over budget, but nothing here can shrink
+    summarizeFn: async () => 'tiny summary',
+  });
+  assert.equal(compacted.compacted, false);
+  assert.equal(compacted.passes, 0);
+  assert.equal(compacted.tokensAfter, compacted.tokensBefore);
+});
+
+test('compactConversation force compacts once under budget without looping', async () => {
+  const big = 'word '.repeat(1200);
+  const messages = [
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: 'latest ask' },
+    { role: 'assistant', content: 'latest reply' },
+  ];
+  const compacted = await compactConversation(messages, {
+    numCtx: 16384, // under budget — only `force` compacts
+    force: true,
+    summarizeFn: async () => 'Forced summary.',
+  });
+  assert.equal(compacted.compacted, true);
+  assert.equal(compacted.passes, 1);
+  assert.equal(compacted.summary, 'Forced summary.');
+  assert.equal(compacted.messages.at(-1).content, 'latest reply');
+});
+
 test('runAgentTurn executes tools, injects inspect_media images, enforces approvals, and respects headless audit', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-loop-'));
   const paths = getRuntimePaths(tmpRoot);

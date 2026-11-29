@@ -403,6 +403,7 @@ export async function runAgentTurn({
           type: 'compacted',
           tokensBefore: compacted.tokensBefore,
           tokensAfter: compacted.tokensAfter,
+          passes: compacted.passes,
         });
       }
 

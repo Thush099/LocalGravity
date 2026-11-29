@@ -30,32 +30,22 @@ export function estimateToolsTokens(tools = []) {
 }
 
 /**
- * Compact older conversation turns into a crisp summary when approaching the context budget.
+ * One compaction pass: fold every turn before the tail of `keep` most recent messages into
+ * a single summary message. The split lands on a user message (never on a compaction
+ * summary), so the retained tail always starts a fresh turn and at most one summary message
+ * exists at a time. A pass whose summary would not strictly shrink the conversation is
+ * discarded (null) — compaction must never inflate the context it is fixing.
  */
-export async function compactConversation(
-  messages,
-  { numCtx = 16384, force = false, summarizeFn, overheadTokens = 0 } = {}
-) {
-  const threshold = Math.floor((Number(numCtx) || 16384) * 0.7);
-  const currentTokens = estimateMessagesTokens(messages) + Math.max(0, Number(overheadTokens) || 0);
-
-  if (!force && currentTokens <= threshold) {
-    return { messages, compacted: false, tokensBefore: currentTokens, tokensAfter: currentTokens };
-  }
-
+async function compactPass(messages, keep, summarizeFn) {
   const systemMessages = messages.filter((m) => m.role === 'system');
   const nonSystem = messages.filter((m) => m.role !== 'system');
-  if (nonSystem.length <= 4) {
-    return { messages, compacted: false, tokensBefore: currentTokens, tokensAfter: currentTokens };
-  }
+  if (nonSystem.length <= keep) return null;
 
-  let splitIdx = Math.max(0, nonSystem.length - 4);
+  let splitIdx = Math.max(0, nonSystem.length - keep);
   while (splitIdx > 0 && (nonSystem[splitIdx].role !== 'user' || nonSystem[splitIdx].isCompactionSummary)) {
     splitIdx--;
   }
-  if (splitIdx === 0) {
-    return { messages, compacted: false, tokensBefore: currentTokens, tokensAfter: currentTokens };
-  }
+  if (splitIdx === 0) return null;
 
   const older = nonSystem.slice(0, splitIdx);
   const recent = nonSystem.slice(splitIdx);
@@ -63,6 +53,16 @@ export async function compactConversation(
   const transcript = older
     .map((m) => `[${m.role}${m.toolName ? `:${m.toolName}` : ''}] ${String(m.content || '').slice(0, 600)}`)
     .join('\n');
+
+  const build = (summary) => [
+    ...systemMessages,
+    {
+      role: 'user',
+      content: `[Compacted earlier conversation context]\n${summary}`,
+      isCompactionSummary: true,
+    },
+    ...recent,
+  ];
 
   let summary = '';
   if (typeof summarizeFn === 'function') {
@@ -72,26 +72,67 @@ export async function compactConversation(
       summary = '';
     }
   }
-  if (!summary) {
-    summary = older
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .slice(-6)
-      .map((m) => `${m.role}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 180)}`)
-      .join('\n');
+  if (summary) {
+    const compactedMessages = build(summary);
+    if (estimateMessagesTokens(compactedMessages) < estimateMessagesTokens(messages)) {
+      return { messages: compactedMessages, summary };
+    }
   }
 
-  const summaryMessage = {
-    role: 'user',
-    content: `[Compacted earlier conversation context]\n${summary}`,
-    isCompactionSummary: true,
-  };
+  // The summarizer failed or its summary would not shrink the context — fall back to a
+  // bounded excerpt of the folded turns; if even that cannot shrink, skip the pass.
+  const excerpt = older
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .slice(-6)
+    .map((m) => `${m.role}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 180)}`)
+    .join('\n');
+  const compactedMessages = build(excerpt);
+  if (estimateMessagesTokens(compactedMessages) < estimateMessagesTokens(messages)) {
+    return { messages: compactedMessages, summary: excerpt };
+  }
+  return null;
+}
 
-  const compactedMessages = [...systemMessages, summaryMessage, ...recent];
+/**
+ * Compact older conversation turns into a crisp summary when approaching the context
+ * budget, repeating until the result fits (compact-until-under-budget): the first pass
+ * keeps the last 4 messages, a second pass folds that tail into the summary too and keeps
+ * just the freshest exchange. Each pass must strictly shrink the conversation and the last
+ * exchange always survives untouched, so a huge tool output mid-tail can never leave the
+ * context over budget and compaction can never eat the open task.
+ */
+export async function compactConversation(
+  messages,
+  { numCtx = 16384, force = false, summarizeFn, overheadTokens = 0 } = {}
+) {
+  const threshold = Math.floor((Number(numCtx) || 16384) * 0.7);
+  const overhead = Math.max(0, Number(overheadTokens) || 0);
+  const tokensBefore = estimateMessagesTokens(messages) + overhead;
+
+  if (!force && tokensBefore <= threshold) {
+    return { messages, compacted: false, passes: 0, tokensBefore, tokensAfter: tokensBefore };
+  }
+
+  let current = messages;
+  let currentTokens = tokensBefore;
+  let summary = '';
+  let passes = 0;
+  for (const keep of [4, 2]) {
+    if (passes > 0 && currentTokens <= threshold) break;
+    const pass = await compactPass(current, keep, summarizeFn);
+    if (!pass) break;
+    current = pass.messages;
+    currentTokens = estimateMessagesTokens(current) + overhead;
+    summary = pass.summary;
+    passes += 1;
+  }
+
   return {
-    messages: compactedMessages,
-    compacted: true,
-    summary,
-    tokensBefore: currentTokens,
-    tokensAfter: estimateMessagesTokens(compactedMessages) + Math.max(0, Number(overheadTokens) || 0),
+    messages: current,
+    compacted: passes > 0,
+    summary: passes > 0 ? summary : '',
+    passes,
+    tokensBefore,
+    tokensAfter: currentTokens,
   };
 }
