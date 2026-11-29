@@ -773,7 +773,7 @@ export const TOOL_DEFINITIONS = [
     function: {
       name: 'verify_task',
       description:
-        'Verify a proposed answer with 2-3 independent sub-agents running in parallel, and get one cross-checked verdict (CONFIRMED / REFUTED / DISPUTED / UNCERTAIN). Use after delegate_task or a complex answer you want double-checked.',
+        'Verify a proposed answer with 2-3 independent sub-agents running in parallel, and get one cross-checked verdict (CONFIRMED / REFUTED / DISPUTED / UNCERTAIN). Use after delegate_task or a complex answer you want double-checked. Repeat checks of the same task in one session also report the earlier verdicts for that task.',
       parameters: {
         type: 'object',
         properties: {

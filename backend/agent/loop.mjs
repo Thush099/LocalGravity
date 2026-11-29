@@ -612,6 +612,7 @@ export async function runAgentTurn({
                 {
                   paths,
                   cwd,
+                  session,
                   abortSignal,
                   onEvent,
                   onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: entry.tc.id, stream: 'stdout', text: chunk }),
@@ -740,6 +741,7 @@ export async function runAgentTurn({
           {
             paths,
             cwd,
+            session,
             abortSignal,
             onEvent,
             onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: tc.id, stream: 'stdout', text: chunk }),

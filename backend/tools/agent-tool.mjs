@@ -48,6 +48,78 @@ export function summarizeVerifications(results = []) {
   return { overall, counts, total: results.length };
 }
 
+/** Cap on the verdict history kept per session — enough to see how a claim evolved, small
+ * enough to never bloat the session file it persists with. */
+export const VERIFY_HISTORY_LIMIT = 20;
+
+/**
+ * The matching key for repeat checks: a task compared on its words alone (indentation and
+ * line-wrap differences ignored) so re-asking the same question finds its earlier verdicts.
+ * Pure and unit-tested.
+ */
+export function normalizeTaskKey(task) {
+  return String(task || '').trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Append one run's verdict to a session's verification history, keeping only the most
+ * recent `limit` entries so a long session stays lean. Pure and unit-tested — the history
+ * rides on the session object and persists with it; this never touches storage itself.
+ */
+export function recordVerdictHistory(history, entry, limit = VERIFY_HISTORY_LIMIT) {
+  const entries = Array.isArray(history) ? history : [];
+  return [...entries, entry].slice(-Math.max(1, limit));
+}
+
+/**
+ * The earlier verdicts for the same task within one session's history — everything checked
+ * before this run, matched on the task's words. Pure and unit-tested.
+ */
+export function priorVerdictsFor(history, task) {
+  const key = normalizeTaskKey(task);
+  return (Array.isArray(history) ? history : []).filter((entry) => normalizeTaskKey(entry?.task) === key);
+}
+
+/**
+ * The prior-verdict lines for a verification report: one dated line per earlier run with
+ * its verdict, tally, and answer excerpt, so a repeat check shows how the call has moved
+ * instead of starting from a blank slate. Pure and unit-tested.
+ */
+export function formatPriorVerdicts(priors = []) {
+  return priors.map((prior) => {
+    const tally = prior.counts
+      ? ` (${prior.counts.confirmed} confirmed, ${prior.counts.refuted} refuted, ${prior.counts.uncertain} uncertain)`
+      : '';
+    const excerpt = prior.answerExcerpt ? ` — answer: "${prior.answerExcerpt}"` : '';
+    return `- ${prior.at || 'earlier'}: ${String(prior.overall || 'uncertain').toUpperCase()}${tally}${excerpt}`;
+  });
+}
+
+/**
+ * The human-readable report for one verification run: the per-verifier lines, the overall
+ * verdict with its honest tally, and — when this task was verified before in the same
+ * session — the earlier verdicts. Pure and unit-tested.
+ */
+export function buildVerificationReport({ results = [], summary, elapsedMs = 0, priors = [] }) {
+  const lines = results.map((result, i) => {
+    const note = result.error ? ` (error: ${result.error})` : '';
+    const reasoning = String(result.text || '').replace(/\s+/g, ' ').slice(0, 200).trim();
+    return `- Verifier ${i + 1}: ${result.verdict.toUpperCase()}${note}${reasoning ? ` — ${reasoning}` : ''}`;
+  });
+  const tally = `(${summary.counts.confirmed} confirmed, ${summary.counts.refuted} refuted, ${summary.counts.uncertain} uncertain)`;
+  const report = [
+    `Parallel verification complete — ${summary.total} verifiers, ${(elapsedMs / 1000).toFixed(1)}s.`,
+    '',
+    ...lines,
+    '',
+    `Overall verdict: ${summary.overall.toUpperCase()} ${tally}`,
+  ];
+  if (priors.length > 0) {
+    report.push('', `Prior verdicts for this task in this session (${priors.length}):`, ...formatPriorVerdicts(priors));
+  }
+  return report.join('\n');
+}
+
 /**
  * Run `count` verifiers over the same task and answer in parallel, each with its own
  * fresh sub-session, then aggregate their verdicts. `runTurn` is injectable so the
@@ -141,11 +213,14 @@ export async function delegateTaskTool(args, context) {
  * Tool for multi-agent parallel verification. The same question goes to 2–3 fresh
  * sub-agents at once (plan #6's verification half — `delegate_task` covers delegation),
  * and their independent verdicts are cross-checked into one overall call instead of
- * trusting a single model answer.
+ * trusting a single model answer. Each run's verdict is recorded on the session, so a
+ * repeat check of the same task also reports the earlier verdicts. `deps.runVerifiers` is
+ * injectable so the history behaviour is testable without a live model.
  */
-export async function verifyTaskTool(args, context) {
+export async function verifyTaskTool(args, context, deps = {}) {
   const { task, answer, verifiers = 2, provider, model, cwd } = args;
   const { paths } = context;
+  const runVerifierSuite = deps.runVerifiers || runVerifiers;
 
   if (!task) {
     return { ok: false, error: 'task is required' };
@@ -189,28 +264,28 @@ export async function verifyTaskTool(args, context) {
   };
 
   try {
-    const { results, summary, elapsedMs } = await runVerifiers({
+    const history = Array.isArray(context.session?.verifyTaskHistory) ? context.session.verifyTaskHistory : [];
+    const priors = priorVerdictsFor(history, task);
+    const { results, summary, elapsedMs } = await runVerifierSuite({
       task,
       answer,
       count: verifiers,
       runTurn,
     });
-    const lines = results.map((result, i) => {
-      const note = result.error ? ` (error: ${result.error})` : '';
-      const reasoning = result.text.replace(/\s+/g, ' ').slice(0, 200).trim();
-      return `- Verifier ${i + 1}: ${result.verdict.toUpperCase()}${note}${reasoning ? ` — ${reasoning}` : ''}`;
-    });
-    const tally = `(${summary.counts.confirmed} confirmed, ${summary.counts.refuted} refuted, ${summary.counts.uncertain} uncertain)`;
+    if (context.session) {
+      context.session.verifyTaskHistory = recordVerdictHistory(history, {
+        task,
+        answerExcerpt: String(answer).replace(/\s+/g, ' ').slice(0, 120).trim(),
+        overall: summary.overall,
+        counts: summary.counts,
+        at: new Date().toISOString(),
+      });
+    }
     return {
       ok: true,
-      output: [
-        `Parallel verification complete — ${summary.total} verifiers, ${(elapsedMs / 1000).toFixed(1)}s.`,
-        '',
-        ...lines,
-        '',
-        `Overall verdict: ${summary.overall.toUpperCase()} ${tally}`,
-      ].join('\n'),
+      output: buildVerificationReport({ results, summary, elapsedMs, priors }),
       summary,
+      priorVerdicts: priors,
     };
   } catch (err) {
     return { ok: false, error: `Verification failed: ${err.message}` };

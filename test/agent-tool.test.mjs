@@ -6,6 +6,11 @@ import {
   summarizeVerifications,
   runVerifiers,
   verifyTaskTool,
+  normalizeTaskKey,
+  recordVerdictHistory,
+  priorVerdictsFor,
+  formatPriorVerdicts,
+  buildVerificationReport,
 } from '../backend/tools/agent-tool.mjs';
 import { TOOL_DEFINITIONS } from '../backend/tools/registry.mjs';
 
@@ -115,6 +120,111 @@ test('verifyTaskTool rejects an incomplete request before spawning any verifier'
   const noAnswer = await verifyTaskTool({ task: 'x' }, {});
   assert.equal(noAnswer.ok, false);
   assert.match(noAnswer.error, /answer is required/);
+});
+
+test('normalizeTaskKey matches the same task across whitespace differences', () => {
+  assert.equal(normalizeTaskKey('  Is   2+2  4?\n'), 'Is 2+2 4?');
+  assert.equal(normalizeTaskKey('Is 2+2 4?'), normalizeTaskKey('Is  2+2\n4?'));
+  assert.notEqual(normalizeTaskKey('Is 2+2 4?'), normalizeTaskKey('Is 2+2 5?'));
+});
+
+test('recordVerdictHistory appends runs and keeps only the most recent entries', () => {
+  let history = [];
+  for (let i = 0; i < 5; i += 1) {
+    history = recordVerdictHistory(history, { task: `t${i}`, overall: 'confirmed' }, 3);
+  }
+  assert.equal(history.length, 3, 'old entries fall off the end');
+  assert.deepEqual(history.map((h) => h.task), ['t2', 't3', 't4'], 'most recent survive in order');
+  assert.deepEqual(recordVerdictHistory(undefined, { task: 't' }, 3).length, 1, 'a missing history starts fresh');
+});
+
+test('priorVerdictsFor finds earlier verdicts for the same task only', () => {
+  const history = [
+    { task: 'Is 2+2 4?', overall: 'refuted' },
+    { task: 'Is 2+2 5?', overall: 'confirmed' },
+    { task: 'Is  2+2  4?', overall: 'confirmed' },
+  ];
+  const priors = priorVerdictsFor(history, 'Is 2+2 4?');
+  assert.equal(priors.length, 2, 'whitespace-insensitive match');
+  assert.deepEqual(priors.map((p) => p.overall), ['refuted', 'confirmed']);
+  assert.equal(priorVerdictsFor(history, 'something else').length, 0);
+  assert.equal(priorVerdictsFor([], 'Is 2+2 4?').length, 0);
+});
+
+test('formatPriorVerdicts renders each earlier run with its verdict, tally, and answer', () => {
+  const lines = formatPriorVerdicts([
+    {
+      task: 't',
+      overall: 'refuted',
+      counts: { confirmed: 0, refuted: 2, uncertain: 0 },
+      answerExcerpt: 'Yes, 2+2 is 4.',
+      at: '2026-11-28T10:00:00.000Z',
+    },
+  ]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /2026-11-28T10:00:00\.000Z/);
+  assert.match(lines[0], /REFUTED/);
+  assert.match(lines[0], /0 confirmed, 2 refuted, 0 uncertain/);
+  assert.match(lines[0], /answer: "Yes, 2\+2 is 4\."/);
+});
+
+test('buildVerificationReport shows prior verdicts on a repeat check, none on the first', () => {
+  const results = [{ index: 0, verdict: 'confirmed', text: 'Checks out.\nVERDICT: CONFIRMED' }];
+  const summary = { overall: 'confirmed', counts: { confirmed: 1, refuted: 0, uncertain: 0 }, total: 1 };
+  const first = buildVerificationReport({ results, summary, elapsedMs: 1200, priors: [] });
+  assert.match(first, /Overall verdict: CONFIRMED \(1 confirmed, 0 refuted, 0 uncertain\)/);
+  assert.ok(!first.includes('Prior verdicts'), 'a first check has no history to show');
+  const repeat = buildVerificationReport({
+    results,
+    summary,
+    elapsedMs: 1200,
+    priors: [{ overall: 'refuted', counts: { confirmed: 0, refuted: 1, uncertain: 0 }, at: 'earlier', answerExcerpt: 'old' }],
+  });
+  assert.match(repeat, /Prior verdicts for this task in this session \(1\):/);
+  assert.match(repeat, /REFUTED/);
+});
+
+test('verifyTaskTool records verdict history on the session and shows it on a repeat check', async () => {
+  const session = { id: 's1', messages: [] };
+  let runCount = 0;
+  const fakeRunVerifiers = async () => {
+    runCount += 1;
+    const overall = runCount === 1 ? 'refuted' : 'confirmed';
+    return {
+      results: [{ index: 0, verdict: overall, text: `VERDICT: ${overall.toUpperCase()}` }],
+      summary: {
+        overall,
+        counts: { confirmed: overall === 'confirmed' ? 1 : 0, refuted: overall === 'refuted' ? 1 : 0, uncertain: 0 },
+        total: 1,
+      },
+      elapsedMs: 5,
+    };
+  };
+  const first = await verifyTaskTool({ task: 'Is 2+2 4?', answer: 'Yes.' }, { session }, { runVerifiers: fakeRunVerifiers });
+  assert.equal(first.ok, true);
+  assert.ok(!first.output.includes('Prior verdicts'), 'the first check starts from a blank slate');
+  assert.equal(session.verifyTaskHistory.length, 1, 'the run is recorded on the session');
+  assert.equal(session.verifyTaskHistory[0].overall, 'refuted');
+  const second = await verifyTaskTool(
+    { task: 'Is   2+2  4?', answer: 'Yes, re-checked.' },
+    { session },
+    { runVerifiers: fakeRunVerifiers }
+  );
+  assert.match(second.output, /Prior verdicts for this task in this session \(1\):/);
+  assert.match(second.output, /REFUTED/, 'the earlier refutation is visible on the repeat check');
+  assert.equal(session.verifyTaskHistory.length, 2);
+  assert.equal(session.verifyTaskHistory[1].overall, 'confirmed');
+});
+
+test('verifyTaskTool without a session verifies but keeps no history', async () => {
+  const fakeRunVerifiers = async () => ({
+    results: [],
+    summary: { overall: 'uncertain', counts: { confirmed: 0, refuted: 0, uncertain: 0 }, total: 0 },
+    elapsedMs: 1,
+  });
+  const result = await verifyTaskTool({ task: 't', answer: 'a' }, {}, { runVerifiers: fakeRunVerifiers });
+  assert.equal(result.ok, true);
+  assert.ok(!result.output.includes('Prior verdicts'));
 });
 
 test('registry exposes verify_task with the task/answer contract', () => {
