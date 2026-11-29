@@ -98,6 +98,22 @@ test('compactionDetail exposes the raw breakdown behind the savings summary', as
   assert.equal(compactionDetail(undefined, 5000, 4000), 'Compacted 1× · 5000 → 4000 tokens');
 });
 
+test('formatBytes reads every unit so small byte counts are not shown as 0 MB', async () => {
+  const app = await readAppSource();
+  const block = extractBlock(app, 'function formatBytes(', 'function formatRelativeTime');
+  const formatBytes = new Function(`${block}\nreturn formatBytes;`)();
+  // Large sizes keep their familiar MB/GB rendering.
+  assert.equal(formatBytes(2684354560), '2.5 GB');
+  assert.equal(formatBytes(5242880), '5 MB');
+  // Small byte counts (e.g. a fresh restart's network counters) must not round to "0 MB".
+  assert.equal(formatBytes(1536), '2 KB');
+  assert.equal(formatBytes(500), '500 B');
+  // Zero, negative, and invalid input render as "0 B" instead of "-0 MB" or "NaN".
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(-5), '0 B');
+  assert.equal(formatBytes(NaN), '0 B');
+});
+
 async function readIndexSource() {
   return fs.readFile(new URL('../ui/index.html', import.meta.url), 'utf8');
 }

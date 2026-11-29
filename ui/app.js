@@ -319,10 +319,14 @@ function showToast(msg) {
 }
 
 function formatBytes(bytes) {
-  if (!bytes) return '0 B';
-  const gb = bytes / 1024 ** 3;
-  if (gb >= 1) return `${gb.toFixed(1)} GB`;
-  return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
+  // Handle every unit (B/KB/MB/GB) so small values — e.g. a fresh restart's network
+  // counters — read as "500 B" / "2 KB" instead of a misleading "0 MB"; clamp negatives.
+  // Mirrors ui/lib/charts.js's formatBytes so both read identically.
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`;
+  if (b >= 1024 ** 2) return `${(b / 1024 ** 2).toFixed(0)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${b} B`;
 }
 
 function formatRelativeTime(value) {
