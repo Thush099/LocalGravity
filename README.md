@@ -12,7 +12,7 @@
 
 </div>
 
-LocalGravity combines a compiled Swift `WKWebView` macOS shell with a dependency-free Node.js agent runtime. Run privately offline with [Ollama](https://ollama.com) or connect OpenRouter, Groq, Google Gemini, Anthropic Claude, OpenAI, or any OpenAI-compatible API. Beyond multi-turn coding and file work, it gives you a live Apple Silicon telemetry dashboard with SVG graphs, **48 native Mac and web tools** (Spotlight search, screen capture, Apple Notes, live web search, shell, ffmpeg/ImageMagick media inspection, timetable CRUD), **30 starter skills**, persistent memory, and scheduled `launchd` background jobs.
+LocalGravity combines a compiled Swift `WKWebView` macOS shell with a dependency-free Node.js agent runtime. Run privately offline with [Ollama](https://ollama.com) or connect OpenRouter, Groq, Google Gemini, Anthropic Claude, OpenAI, or any OpenAI-compatible API. Beyond multi-turn coding and file work, it gives you a live Apple Silicon telemetry dashboard with SVG graphs, **49 native Mac and web tools** (Spotlight search, screen capture, Apple Notes, live web search, shell, ffmpeg/ImageMagick media inspection, timetable CRUD), **30 starter skills**, persistent memory, and scheduled `launchd` background jobs.
 
 <p align="center">
   <img src="docs/screenshots/dashboard.png" alt="LocalGravity Everyday Dashboard with live CPU/Memory/GPU sparklines and one-click capabilities" width="100%" />
@@ -28,7 +28,7 @@ Most AI tools force a compromise: browser chats are siloed from your Mac and cha
 | --- | --- | --- | --- |
 | **Zero-subscription local models** | No | Sometimes | **Yes** (Ollama tuned for 16 GB Apple Silicon + 1-click RAM unload) |
 | **Live split-pane Artifact Canvas** | Cloud-only | None | **Side-by-side HTML/SVG preview in an isolated sandbox + Save/Copy** |
-| **Native Mac control (48 tools)** | None | Shell only | **Per-chat project folders, Spotlight, Notes, Clipboard, Screenshots, Shortcuts, Web** |
+| **Native Mac control (49 tools)** | None | Shell only | **Per-chat project folders, Spotlight, Notes, Clipboard, Screenshots, Shortcuts, Web** |
 | **Full conversation control & modes** | Varies | Rare | **Inline Edit & re-run, Branch, Pin/Rename, Engineer/Researcher/Writer/Mac Ops modes** |
 | **Live hardware & schedule visibility** | None | None | **Real-time SVG CPU/RAM/GPU graphs, Memory donut & Timetable** |
 | **Voice, LaTeX & persistent skills** | Paid / online | Flags only | **Offline macOS Read Aloud, zero-dep LaTeX math, callouts, 30+ `SKILL.md` & `LEARNED_FIXES.md`** |
@@ -127,6 +127,7 @@ Cloud provider keys can be added in **Models & Settings** (`⌘K` -> Settings) a
 - **Workspace Tabs:** Every folder you pick is remembered as a tab under the workspace header — click one to retarget the current chat's project folder in a single click instead of walking the folder picker again, and the active folder stays highlighted. Tabs persist across launches (up to eight, most recent first) and closing a tab only forgets the shortcut, never the folder.
 - **Agent Modes, Scientific Markdown, Dictation & Offline Voice:** Tailor behavior per chat (`Auto`, `Engineer`, `Researcher`, `Writer`, `Mac Ops`); render `$$...$$` display math, inline `$...$` formulas (without misfiring on prices like `$149.00`), and GitHub `[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]` callouts; dictate prompts from the microphone; or listen to replies offline via macOS `say` (`Read aloud` / `Stop reading`).
 - **Chain-of-Thought Debug Tree Explorer:** Every completed turn can be opened as an expandable tree — plan steps, reasoning, each tool call with its arguments, result, diff, and approval state, then the answer — via the `Debug tree` action in chat, with status badges and bounded excerpts at every node. `Explore in canvas` mirrors the same tree into the isolated Artifact Canvas full-screen for debugging long multi-step runs.
+- **Multi-agent delegation & parallel verification:** `delegate_task` offloads a sub-task to a fresh sub-agent with its own context, and `verify_task` cross-checks a proposed answer with 2–3 independent verifier sub-agents running **in parallel**. Each verifier must end with a machine-readable verdict, and the tool aggregates them into one honest overall call — CONFIRMED only on unanimous agreement, DISPUTED when verifiers contradict each other — with the per-verifier tally shown instead of trusting a single model answer.
 - **36 Built-In Mac & Web Tools:** Files (`list_dir`, `read_file`, `write_file`, `edit_file`, `move_file`, `undo_file_moves`, `search_files`, `spotlight_search`, `run_command` — file moves are journaled and reversible, with a read-only `organize_plan` preview first that sorts loose files by filename and content into folders like Screenshots, Installers, Fonts, and Logs — not just by extension), web & knowledge (`search_web`, `fetch_url`, `open_url`, `MEMORY.md` & Knowledge CRUD), media & screen (`take_screenshot`, `inspect_media`), and macOS automation (`manage_notes`, clipboard, notifications, apps, Shortcuts, AppleScript, reminders, calculator, plan updates, system stats, and timetable CRUD).
 
 ### Security & Runtime Hardening
@@ -181,7 +182,7 @@ combo per action, with macOS-style stealing when it collides, and Reset to defau
 │  ├── backend/agent/              (ReAct loop, tool-selector,     │
 │  │                                prompt builder, compactor)     │
 │  ├── backend/providers/          (Ollama stream, OpenAI, Claude) │
-│  ├── backend/tools/              (48 tools + safety policies)    │
+│  ├── backend/tools/              (49 tools + safety policies)    │
 │  ├── backend/skills-engine.mjs   (30 starter SKILL.md + imports) │
 │  └── backend/knowledge-engine.mjs(MEMORY.md + docs search)       │
 └───────────────────────────────┬──────────────────────────────────┘

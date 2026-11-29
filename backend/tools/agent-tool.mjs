@@ -3,6 +3,74 @@ import { loadSession, saveSession } from '../state/storage.mjs';
 import crypto from 'node:crypto';
 
 /**
+ * Build one verifier's prompt: independently check the proposed answer against the task
+ * and end with a machine-readable verdict line. Read-only by instruction — a verifier
+ * inspects and reasons, it never edits files.
+ */
+export function buildVerifierPrompt(task, answer) {
+  return [
+    'You are one independent verifier in a multi-agent review. Check the proposed answer below against the task.',
+    'Do not modify any files or run destructive commands — verify by inspection and reasoning only.',
+    'Do not assume the answer is correct; look for concrete mistakes.',
+    `Task: ${task}`,
+    `Proposed answer: ${answer}`,
+    'End your reply with exactly one final line: "VERDICT: CONFIRMED", "VERDICT: REFUTED", or "VERDICT: UNCERTAIN".',
+  ].join('\n');
+}
+
+/**
+ * The verdict from one verifier's reply (confirmed / refuted / uncertain). The last
+ * "VERDICT: …" line wins so a verifier that reconsiders mid-reply ends on its final call;
+ * a reply without a verdict counts as uncertain rather than guessed.
+ */
+export function parseVerifierVerdict(text) {
+  const matches = [...String(text || '').matchAll(/VERDICT:\s*(CONFIRMED|REFUTED|UNCERTAIN)/gi)];
+  if (matches.length === 0) return 'uncertain';
+  return matches[matches.length - 1][1].toLowerCase();
+}
+
+/**
+ * Aggregate independent verifier verdicts into one honest overall call. The answer is
+ * only "confirmed" on a unanimous confirmation and only "refuted" on a unanimous
+ * refutation; verifiers that contradict each other are "disputed", and anything short
+ * of agreement stays "uncertain". The counts travel along so the surface never hides a
+ * split behind a single word.
+ */
+export function summarizeVerifications(results = []) {
+  const counts = { confirmed: 0, refuted: 0, uncertain: 0 };
+  for (const result of results) {
+    counts[result.verdict] = (counts[result.verdict] || 0) + 1;
+  }
+  let overall = 'uncertain';
+  if (results.length > 0 && counts.confirmed === results.length) overall = 'confirmed';
+  else if (results.length > 0 && counts.refuted === results.length) overall = 'refuted';
+  else if (counts.confirmed > 0 && counts.refuted > 0) overall = 'disputed';
+  return { overall, counts, total: results.length };
+}
+
+/**
+ * Run `count` verifiers over the same task and answer in parallel, each with its own
+ * fresh sub-session, then aggregate their verdicts. `runTurn` is injectable so the
+ * parallelism and aggregation are testable without a live model; a verifier that errors
+ * out counts as uncertain instead of dragging the whole review down.
+ */
+export async function runVerifiers({ task, answer, count = 2, runTurn }) {
+  const clamped = Math.min(Math.max(Number(count) || 2, 2), 3);
+  const started = Date.now();
+  const results = await Promise.all(
+    Array.from({ length: clamped }, async (_unused, index) => {
+      try {
+        const text = await runTurn({ task, answer, index });
+        return { index, verdict: parseVerifierVerdict(text), text: String(text || '') };
+      } catch (err) {
+        return { index, verdict: 'uncertain', text: '', error: err.message };
+      }
+    })
+  );
+  return { results, summary: summarizeVerifications(results), elapsedMs: Date.now() - started };
+}
+
+/**
  * Tool for delegating a sub-task to a fresh agent instance.
  * This enables multi-agent collaboration by allowing the primary agent to
  * offload specific problems (e.g. "research this API", "write tests for this module")
@@ -66,5 +134,85 @@ export async function delegateTaskTool(args, context) {
     };
   } catch (err) {
     return { ok: false, error: `Delegation failed: ${err.message}` };
+  }
+}
+
+/**
+ * Tool for multi-agent parallel verification. The same question goes to 2–3 fresh
+ * sub-agents at once (plan #6's verification half — `delegate_task` covers delegation),
+ * and their independent verdicts are cross-checked into one overall call instead of
+ * trusting a single model answer.
+ */
+export async function verifyTaskTool(args, context) {
+  const { task, answer, verifiers = 2, provider, model, cwd } = args;
+  const { paths } = context;
+
+  if (!task) {
+    return { ok: false, error: 'task is required' };
+  }
+  if (!answer) {
+    return { ok: false, error: 'answer is required (the claim to verify)' };
+  }
+
+  const runTurn = async ({ task: subTask, answer: subAnswer, index }) => {
+    const subSession = {
+      id: `verify-${crypto.randomBytes(4).toString('hex')}`,
+      title: `Verification #${index + 1}: ${subTask.slice(0, 40)}...`,
+      source: 'delegated',
+      provider: provider || context.providerConfig?.provider,
+      model: model || context.providerConfig?.model,
+      cwd: cwd || context.cwd || '',
+      mode: 'auto',
+      messages: [],
+      parentSessionId: context.sessionId,
+    };
+    let resultText = '';
+    await runAgentTurn({
+      session: subSession,
+      userMessage: buildVerifierPrompt(subTask, subAnswer),
+      attachments: [],
+      paths,
+      providerConfig: {
+        ...context.providerConfig,
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+      },
+      mode: 'auto',
+      cwd: subSession.cwd,
+      onEvent: (event) => {
+        if (event.type === 'text_delta') resultText += event.text;
+      },
+      abortSignal: context.abortSignal,
+      requestApproval: context.requestApproval, // Verifiers still respect user approval.
+    });
+    return resultText;
+  };
+
+  try {
+    const { results, summary, elapsedMs } = await runVerifiers({
+      task,
+      answer,
+      count: verifiers,
+      runTurn,
+    });
+    const lines = results.map((result, i) => {
+      const note = result.error ? ` (error: ${result.error})` : '';
+      const reasoning = result.text.replace(/\s+/g, ' ').slice(0, 200).trim();
+      return `- Verifier ${i + 1}: ${result.verdict.toUpperCase()}${note}${reasoning ? ` — ${reasoning}` : ''}`;
+    });
+    const tally = `(${summary.counts.confirmed} confirmed, ${summary.counts.refuted} refuted, ${summary.counts.uncertain} uncertain)`;
+    return {
+      ok: true,
+      output: [
+        `Parallel verification complete — ${summary.total} verifiers, ${(elapsedMs / 1000).toFixed(1)}s.`,
+        '',
+        ...lines,
+        '',
+        `Overall verdict: ${summary.overall.toUpperCase()} ${tally}`,
+      ].join('\n'),
+      summary,
+    };
+  } catch (err) {
+    return { ok: false, error: `Verification failed: ${err.message}` };
   }
 }

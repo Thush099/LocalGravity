@@ -108,6 +108,12 @@ const DOMAIN_TOOL_GROUPS = [
       /\b(?:plan|roadmap|checklist|break\s+down|multi[- ]step|then\s+(?:run|check|verify|fix|edit|test))\b|\b(?:organize|clean\s+up|sort|tidy|declutter|reorganiz\w*|rename)\b.{0,60}\b(?:all|every|batch|bulk|multiple|entire|files?|folders?|photos?|videos?|downloads?|desktop|documents?|inbox|everything)\b/i,
   },
   {
+    // Verification is its own intent — "double-check this answer before I ship it".
+    tools: ['verify_task'],
+    pattern:
+      /\b(?:verify|double[- ]?check|sanity[- ]?check|cross[- ]?check|fact[- ]?check|independently\s+check|second\s+opinion)\b/i,
+  },
+  {
     tools: ['system_stats'],
     pattern:
       /\b(?:system\s+stats|system\s+monitor|cpu|memory\s+usage|ram|gpu|disk\s+space|top\s+processes|slow\s+mac|activity\s+monitor)\b|\b(?:battery|power|charge|charging|uptime|storage|free\s+(?:space|memory|ram)|slow|sluggish|overheat\w*|fans?|(?:cpu|gpu|core|system)\s+temperature)\b|\b(?:how(?:'s| is)\s+(?:my|the)|my|the|this)\s+(?:mac|computer|machine|laptop|system|pc)\b/i,

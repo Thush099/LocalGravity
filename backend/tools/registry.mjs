@@ -36,7 +36,7 @@ import {
 import { gitTool } from './git-tool.mjs';
 import { sqliteTool } from './sqlite-tool.mjs';
 import { dockerTool } from './docker-tool.mjs';
-import { delegateTaskTool } from './agent-tool.mjs';
+import { delegateTaskTool, verifyTaskTool } from './agent-tool.mjs';
 import { collectSystemMetrics, summarizeSystemMetrics } from '../system-monitor.mjs';
 
 export const TOOL_DEFINITIONS = [
@@ -771,6 +771,26 @@ export const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'verify_task',
+      description:
+        'Verify a proposed answer with 2-3 independent sub-agents running in parallel, and get one cross-checked verdict (CONFIRMED / REFUTED / DISPUTED / UNCERTAIN). Use after delegate_task or a complex answer you want double-checked.',
+      parameters: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: 'The question or task the answer should satisfy.' },
+          answer: { type: 'string', description: 'The proposed answer to verify.' },
+          verifiers: { type: 'number', description: 'How many independent verifiers to run in parallel (2-3, default 2).' },
+          provider: { type: 'string' },
+          model: { type: 'string' },
+          cwd: { type: 'string' },
+        },
+        required: ['task', 'answer'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'open_url',
       description: 'Open an http or https URL in the default macOS web browser.',
       parameters: {
@@ -1136,6 +1156,8 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return await dockerTool(args);
       case 'delegate_task':
         return await delegateTaskTool(args, context);
+      case 'verify_task':
+        return await verifyTaskTool(args, context);
       case 'search_web':
         return await searchWebTool(args, { fetchFn: context.fetchFn || globalThis.fetch });
       case 'inspect_media':

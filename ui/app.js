@@ -199,6 +199,7 @@ const HUMAN_TOOL_META = {
   sqlite_query: { label: 'SQLite Query', summarize: (a) => a.db_path ? String(a.db_path).split('/').pop() : '' },
   docker_op: { label: 'Docker Monitor', summarize: (a) => `${a.action || 'ps'}${a.container_id ? ` · ${a.container_id.slice(0, 8)}` : ''}` },
   delegate_task: { label: 'Delegate Sub-task', summarize: (a) => a.task.slice(0, 50) },
+  verify_task: { label: 'Parallel Verification', summarize: (a) => `${String(a.task || '').slice(0, 40)} · ${a.verifiers || 2} verifiers` },
   open_url: { label: 'Open URL', summarize: (a) => a.url || '' },
   copy_to_clipboard: { label: 'Copy to Clipboard', summarize: (a) => `${String(a.text || '').length} chars` },
   paste_from_clipboard: { label: 'Read Clipboard', summarize: () => 'pbpaste' },
