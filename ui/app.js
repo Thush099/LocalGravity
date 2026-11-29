@@ -3001,7 +3001,8 @@ function renderModelPopover() {
     .join('');
 
   pop.innerHTML = `<input type="text" class="popover-filter" placeholder="Filter models…" aria-label="Filter models">
-    <div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}`;
+    <div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}
+    <div class="popover-no-match" hidden>No models match.</div>`;
 
   // Filter-as-you-type over the model list: a blank box keeps every row, typing hides the
   // models whose name doesn't include the query.
@@ -3012,6 +3013,10 @@ function renderModelPopover() {
       const name = btn.querySelector('span')?.textContent ?? '';
       btn.hidden = !modelMatchesFilter(name, q);
     });
+    // Surface an empty result so a dead-end filter is obvious, not a blank list.
+    const anyVisible = [...pop.querySelectorAll('.popover-item')].some((b) => !b.hidden);
+    const noMatch = pop.querySelector('.popover-no-match');
+    if (noMatch) noMatch.hidden = anyVisible || !q.trim();
   });
 
   pop.querySelectorAll('.popover-item').forEach((btn) => {
