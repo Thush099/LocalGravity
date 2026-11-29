@@ -154,7 +154,7 @@ Cloud provider keys can be added in **Models & Settings** (`⌘K` -> Settings) a
 | `⌘⇧E` | Export current conversation to Markdown via native Save dialog |
 | `/` (in composer) | Open interactive Slash Command & Skill autocomplete menu |
 | `⌘/` | Show keyboard shortcuts sheet |
-| `Esc` | Close active slash menu, Artifact Canvas, dialog, palette, or overlay |
+| `Esc` | Close active slash menu, popover (theme / model / verifications), Artifact Canvas, dialog, palette, or overlay — closing a popover returns focus to the button that opened it |
 
 Every shortcut above the fixed Esc / palette-navigation keys can be rebound from
 **Customize Keyboard Shortcuts** (in the `⌘/` sheet or the command palette) — record a new

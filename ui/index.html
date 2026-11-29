@@ -149,7 +149,7 @@
                   <path d="M9 4v16" stroke="currentColor" stroke-width="1.8" />
                 </svg>
               </button>
-              <button id="model-picker-btn" class="pill-btn model-pill" type="button">
+              <button id="model-picker-btn" class="pill-btn model-pill" type="button" aria-haspopup="dialog" aria-expanded="false">
                 <span class="pill-dot"></span>
                 <span id="active-model-label">Local model</span>
                 <span class="chevron">▾</span>
@@ -193,7 +193,7 @@
                 <div id="context-savings" class="context-savings"></div>
               </div>
               <div class="verify-history-wrap">
-                <button id="verify-history-btn" class="pill-btn hidden" type="button" title="Verdict history from parallel verification in this session (click to open)" aria-haspopup="dialog">
+                <button id="verify-history-btn" class="pill-btn hidden" type="button" title="Verdict history from parallel verification in this session (click to open)" aria-haspopup="dialog" aria-expanded="false">
                   Verifications
                 </button>
                 <div id="verify-history-popover" class="popover verify-history-popover hidden" role="dialog" aria-label="Session verdict history"></div>

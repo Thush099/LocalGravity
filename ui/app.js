@@ -14,6 +14,7 @@ import {
   resolveBindings,
   sanitizeOverrides,
 } from './lib/shortcuts.js';
+import { escapeClosePlan, POPOVERS } from './lib/popovers.js';
 import { debounce } from './lib/utils.js';
 import {
   addWorkspaceTab,
@@ -382,6 +383,19 @@ function cycleTheme() {
   showToast(`Theme: ${labels[next] || next}`);
 }
 
+/**
+ * Open or close one popover surface and keep its trigger's aria-expanded honest, so
+ * screen readers hear the state the mouse sees. The shared open/close rules live in
+ * ui/lib/popovers.js; Escape decides focus via escapeClosePlan.
+ */
+function setPopoverOpen(popoverId, open) {
+  const entry = POPOVERS.find((item) => item.popover === popoverId);
+  const pop = document.getElementById(popoverId);
+  if (!entry || !pop) return;
+  pop.classList.toggle('hidden', !open);
+  document.getElementById(entry.trigger)?.setAttribute('aria-expanded', String(open));
+}
+
 function renderThemePopover() {
   const pop = $('#theme-popover');
   if (!pop) return;
@@ -394,8 +408,7 @@ function renderThemePopover() {
   ).join('');
   pop.querySelectorAll('[data-theme-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      pop.classList.add('hidden');
-      $('#theme-toggle-btn')?.setAttribute('aria-expanded', 'false');
+      setPopoverOpen('theme-popover', false);
       applyTheme(btn.dataset.themeId, true);
     });
   });
@@ -1497,7 +1510,7 @@ function renderVerifyHistoryChip() {
   const chip = verdictHistoryChip(state.activeSession?.verifyTaskHistory);
   if (!chip) {
     btn.classList.add('hidden');
-    pop.classList.add('hidden');
+    setPopoverOpen('verify-history-popover', false);
     pop.innerHTML = '';
     return;
   }
@@ -2993,7 +3006,7 @@ function renderModelPopover() {
     btn.addEventListener('click', async () => {
       const prov = btn.dataset.provider;
       const model = btn.dataset.model;
-      pop.classList.add('hidden');
+      setPopoverOpen('model-popover', false);
       if (prov !== 'ollama' && prov !== 'custom' && !state.configuredKeys?.[prov]) {
         switchView('settings');
         showToast(`Add your ${prov} API key in Settings first`);
@@ -4312,19 +4325,8 @@ function wireEvents() {
     const pop = $('#theme-popover');
     if (!pop) return;
     const wasHidden = pop.classList.contains('hidden');
-    if (wasHidden) {
-      renderThemePopover();
-      pop.classList.remove('hidden');
-    } else {
-      pop.classList.add('hidden');
-    }
-    $('#theme-toggle-btn')?.setAttribute('aria-expanded', String(wasHidden));
-  });
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('#theme-popover') && !e.target.closest('#theme-toggle-btn')) {
-      $('#theme-popover')?.classList.add('hidden');
-      $('#theme-toggle-btn')?.setAttribute('aria-expanded', 'false');
-    }
+    if (wasHidden) renderThemePopover();
+    setPopoverOpen('theme-popover', wasHidden);
   });
   $('#dash-storage-alert')?.addEventListener('click', (e) => {
     if (e.target.closest('[data-clean-downloads]')) runCapability(getCleanDownloadsPrompt(), true);
@@ -4838,23 +4840,23 @@ function wireEvents() {
     e.stopPropagation();
     const pop = $('#model-popover');
     const wasHidden = pop.classList.contains('hidden');
-    if (wasHidden) {
-      renderModelPopover();
-      pop.classList.remove('hidden');
-    } else {
-      pop.classList.add('hidden');
-    }
+    if (wasHidden) renderModelPopover();
+    setPopoverOpen('model-popover', wasHidden);
   });
   $('#verify-history-btn').addEventListener('click', (e) => {
     e.stopPropagation();
-    $('#verify-history-popover').classList.toggle('hidden');
+    const pop = $('#verify-history-popover');
+    setPopoverOpen('verify-history-popover', pop?.classList.contains('hidden') !== false);
   });
+  // Clicking outside any popover closes it — one registry-driven handler for every
+  // surface, so a new popover can never forget the behaviour.
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#model-popover') && !e.target.closest('#model-picker-btn')) {
-      $('#model-popover').classList.add('hidden');
-    }
-    if (!e.target.closest('#verify-history-popover') && !e.target.closest('#verify-history-btn')) {
-      $('#verify-history-popover')?.classList.add('hidden');
+    for (const entry of POPOVERS) {
+      const pop = document.getElementById(entry.popover);
+      if (!pop || pop.classList.contains('hidden')) continue;
+      if (!e.target.closest(`#${entry.popover}`) && !e.target.closest(`#${entry.trigger}`)) {
+        setPopoverOpen(entry.popover, false);
+      }
     }
   });
 
@@ -5360,6 +5362,18 @@ function wireEvents() {
       if (!$('#modal-backdrop').classList.contains('hidden')) {
         e.preventDefault();
         closeModal();
+        return;
+      }
+      // An open popover is the topmost light surface: Escape closes it and returns
+      // focus to the button that opened it.
+      const popoverPlan = escapeClosePlan(
+        POPOVERS.filter((entry) => !document.getElementById(entry.popover)?.classList.contains('hidden'))
+          .map((entry) => entry.popover)
+      );
+      if (popoverPlan.close.length > 0) {
+        e.preventDefault();
+        for (const id of popoverPlan.close) setPopoverOpen(id, false);
+        document.getElementById(popoverPlan.focusTrigger)?.focus();
         return;
       }
       if (state.artifactDrawerOpen) {
