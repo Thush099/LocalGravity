@@ -43,3 +43,15 @@ export function nextFocusIndex(current, count, key) {
   const delta = forward ? 1 : -1;
   return (current + delta + count) % count;
 }
+
+/**
+ * Pure model-list filter: whether a model row should show for a filter query. Blank
+ * queries show everything (the list stays intact until the user types); otherwise the
+ * query matches case-insensitively as a substring of the model name. Kept pure so the
+ * popover filtering is unit-testable.
+ */
+export function modelMatchesFilter(name, query) {
+  const q = String(query ?? '').trim().toLowerCase();
+  if (!q) return true;
+  return String(name ?? '').toLowerCase().includes(q);
+}

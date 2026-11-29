@@ -858,6 +858,18 @@ button, input, textarea, select {
   padding: 8px 8px 4px;
 }
 
+.popover-filter {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--text-muted) 30%, transparent);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
 .popover-item {
   width: 100%;
   border: none;

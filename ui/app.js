@@ -14,7 +14,7 @@ import {
   resolveBindings,
   sanitizeOverrides,
 } from './lib/shortcuts.js';
-import { escapeClosePlan, nextFocusIndex, POPOVERS } from './lib/popovers.js';
+import { escapeClosePlan, modelMatchesFilter, nextFocusIndex, POPOVERS } from './lib/popovers.js';
 import { debounce } from './lib/utils.js';
 import {
   addWorkspaceTab,
@@ -3000,7 +3000,19 @@ function renderModelPopover() {
     })
     .join('');
 
-  pop.innerHTML = `<div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}`;
+  pop.innerHTML = `<input type="text" class="popover-filter" placeholder="Filter models…" aria-label="Filter models">
+    <div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}`;
+
+  // Filter-as-you-type over the model list: a blank box keeps every row, typing hides the
+  // models whose name doesn't include the query.
+  const filterInput = pop.querySelector('.popover-filter');
+  filterInput?.addEventListener('input', () => {
+    const q = filterInput.value;
+    pop.querySelectorAll('.popover-item').forEach((btn) => {
+      const name = btn.querySelector('span')?.textContent ?? '';
+      btn.hidden = !modelMatchesFilter(name, q);
+    });
+  });
 
   pop.querySelectorAll('.popover-item').forEach((btn) => {
     btn.addEventListener('click', async () => {

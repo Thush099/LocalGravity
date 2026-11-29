@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { escapeClosePlan, nextFocusIndex, POPOVERS } from '../ui/lib/popovers.js';
+import { escapeClosePlan, modelMatchesFilter, nextFocusIndex, POPOVERS } from '../ui/lib/popovers.js';
 
 /**
  * Guards the popover keyboard/screen-reader contract: every popover surface in the
@@ -74,4 +74,12 @@ test('arrow keys land on an edge item when nothing is focused yet', () => {
 test('arrow navigation leaves the index alone for empty menus and unknown keys', () => {
   assert.equal(nextFocusIndex(1, 0, 'ArrowDown'), 1);
   assert.equal(nextFocusIndex(1, 3, 'Enter'), 1);
+});
+
+test('model filter keeps every row for a blank query and matches by name', () => {
+  assert.equal(modelMatchesFilter('qwen3.5:9b', ''), true);
+  assert.equal(modelMatchesFilter('qwen3.5:9b', '   '), true);
+  assert.equal(modelMatchesFilter('qwen3.5:9b', 'QWEN'), true, 'match is case-insensitive');
+  assert.equal(modelMatchesFilter('qwen3.5:9b', '3.5'), true);
+  assert.equal(modelMatchesFilter('qwen3.5:9b', 'llama'), false);
 });
