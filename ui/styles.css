@@ -908,6 +908,12 @@ button, input, textarea, select {
   color: var(--accent);
 }
 
+/* A checkmark on the active row — prepended to the name so the space-between layout is intact. */
+.popover-item.selected span::before {
+  content: "✓ ";
+  font-weight: 700;
+}
+
 .popover-item small {
   color: var(--text-muted);
   font-size: 11px;
