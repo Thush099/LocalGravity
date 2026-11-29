@@ -114,6 +114,21 @@ test('formatBytes reads every unit so small byte counts are not shown as 0 MB', 
   assert.equal(formatBytes(NaN), '0 B');
 });
 
+test('formatRelativeTime reads a sub-minute timestamp as "now", never "0m"', async () => {
+  const app = await readAppSource();
+  const block = extractBlock(app, 'function formatRelativeTime(', 'function applyTheme');
+  const formatRelativeTime = new Function(`${block}\nreturn formatRelativeTime;`)();
+  // Missing/invalid input renders as blank.
+  assert.equal(formatRelativeTime(null), '');
+  assert.equal(formatRelativeTime('not-a-date'), '');
+  // Anything under a minute — including the old 45–59s "0m" window — reads as "now".
+  assert.equal(formatRelativeTime(Date.now() - 50000), 'now');
+  assert.equal(formatRelativeTime(Date.now() - 10000), 'now');
+  // Larger gaps fall through to the familiar compact units.
+  assert.equal(formatRelativeTime(Date.now() - 120000), '2m');
+  assert.equal(formatRelativeTime(Date.now() - 3 * 3600 * 1000), '3h');
+});
+
 async function readIndexSource() {
   return fs.readFile(new URL('../ui/index.html', import.meta.url), 'utf8');
 }
