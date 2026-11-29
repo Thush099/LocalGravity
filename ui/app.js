@@ -3036,8 +3036,10 @@ function renderModelPopover() {
     })
     .join('');
 
+  const anyModelRows = Boolean(localItems || cloudItems);
   pop.innerHTML = `<input type="text" class="popover-filter" placeholder="Filter models…" aria-label="Filter models">
     <div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}
+    ${anyModelRows ? '' : '<div class="popover-empty">No models yet — start Ollama or add a cloud provider in Settings.</div>'}
     <div class="popover-no-match" hidden>No models match.</div>
     <div class="popover-hint">↑↓ navigate · Home/End jump · ↵ select · Esc close</div>`;
 
