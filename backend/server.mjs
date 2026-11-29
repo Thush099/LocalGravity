@@ -1094,7 +1094,14 @@ export function createAgentServer({
             session.messages = result.messages;
             await saveSession(session, paths);
           }
-          return sendJson(res, 200, { ok: true, compacted: result.compacted, session });
+          return sendJson(res, 200, {
+            ok: true,
+            compacted: result.compacted,
+            passes: result.passes,
+            tokensBefore: result.tokensBefore,
+            tokensAfter: result.tokensAfter,
+            session,
+          });
         }
 
         if (action === 'run' && req.method === 'POST') {

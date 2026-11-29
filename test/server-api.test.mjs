@@ -572,3 +572,47 @@ test('POST /api/sessions validates field types, ids, and title bounds', async ()
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('POST /api/sessions/:id/compact reports passes and token savings for the UI context stats', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-compact-stats-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'compact-stats-token';
+  const srv = createAgentServer({
+    authToken,
+    paths,
+    agendaNotifications: false,
+    runAgentTurnFn: async () => {},
+  });
+  try {
+    const { port } = await srv.start();
+    const base = `http://127.0.0.1:${port}`;
+    await fs.mkdir(paths.sessionsDir, { recursive: true });
+    // Seed a session long enough that a forced compaction pass folds older turns.
+    const longText = 'context token filler '.repeat(120);
+    const messages = [];
+    for (let i = 0; i < 6; i += 1) {
+      messages.push({ role: 'user', content: `${longText} turn ${i}` });
+      messages.push({ role: 'assistant', content: `${longText} reply ${i}` });
+    }
+    const { saveSession } = await import('../backend/state/storage.mjs');
+    await saveSession({ id: 'compact-stats', title: 'Compaction stats', messages }, paths);
+
+    const res = await fetch(`${base}/api/sessions/compact-stats/compact`, {
+      method: 'POST',
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.compacted, true);
+    // The UI's savings surface is fed entirely from these three fields.
+    assert.equal(typeof data.passes, 'number');
+    assert.ok(data.passes >= 1, 'a real compaction reports at least one pass');
+    assert.equal(typeof data.tokensBefore, 'number');
+    assert.equal(typeof data.tokensAfter, 'number');
+    assert.ok(data.tokensAfter < data.tokensBefore, 'compaction strictly shrinks the context');
+  } finally {
+    await srv.stop().catch(() => {});
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

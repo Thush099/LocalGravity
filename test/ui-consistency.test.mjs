@@ -67,6 +67,23 @@ test('friendlyError turns raw model failures into actionable messages', async ()
   );
 });
 
+test('formatCompactionSavings reports passes and token savings, hiding no-op compactions', async () => {
+  const app = await readAppSource();
+  const block = extractBlock(app, 'function formatCompactionSavings(', 'function updateContextSavings');
+  const formatCompactionSavings = new Function(`${block}\nreturn formatCompactionSavings;`)();
+  // A real compaction reports how many passes ran and how many tokens it freed.
+  assert.equal(formatCompactionSavings(2, 5000, 1900), 'compacted 2×, saved 3.1k tokens');
+  assert.equal(formatCompactionSavings(1, 800, 500), 'compacted 1×, saved 300 tokens');
+  // A compaction that frees nothing must never brag about savings.
+  assert.equal(formatCompactionSavings(1, 1000, 1000), '');
+  assert.equal(formatCompactionSavings(1, 500, 800), '');
+  // Missing/invalid passes fall back to a single pass rather than a NaN or zero-times label.
+  assert.equal(formatCompactionSavings(undefined, 5000, 4000), 'compacted 1×, saved 1.0k tokens');
+  // The savings surface is wired into the context meter markup.
+  const index = await readIndexSource();
+  assert.match(index, /id="context-savings"/, 'index.html exposes the compaction-savings element');
+});
+
 async function readIndexSource() {
   return fs.readFile(new URL('../ui/index.html', import.meta.url), 'utf8');
 }

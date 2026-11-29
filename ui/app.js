@@ -274,6 +274,9 @@ const state = {
   debugTreeOpen: new Set(),
   pendingApprovals: new Map(),
   contextTokens: 0,
+  compactionPasses: 0,
+  compactionTokensBefore: 0,
+  compactionTokensAfter: 0,
   paletteOpen: false,
   paletteItems: [],
   paletteIndex: 0,
@@ -517,6 +520,43 @@ function updateContextMeter(tokens, numCtx) {
     meter.setAttribute('aria-valuenow', String(pct));
     meter.title = `${pct}% of ${limit.toLocaleString()} token context used (estimated)`;
   }
+}
+
+/**
+ * Human phrasing for what compaction freed — e.g. "compacted 2×, saved 3.1k tokens" —
+ * built only from the `compacted` event's passes/tokensBefore/tokensAfter. Returns '' when
+ * nothing was actually saved so the meter never brags about a no-op. Pure and unit-tested.
+ */
+function formatCompactionSavings(passes, tokensBefore, tokensAfter) {
+  const before = Number(tokensBefore);
+  const after = Number(tokensAfter);
+  const saved = before - after;
+  if (!(saved > 0)) return '';
+  const count = Math.max(1, Number(passes) || 1);
+  const savedText = saved >= 1000 ? `${(saved / 1000).toFixed(1)}k` : String(saved);
+  return `compacted ${count}×, saved ${savedText} tokens`;
+}
+
+/**
+ * Render the cumulative compaction savings (passes + tokens freed) under the context meter.
+ * Empty until a compaction actually saves tokens, so the surface stays honest.
+ */
+function updateContextSavings() {
+  const el = $('#context-savings');
+  if (!el) return;
+  el.textContent = formatCompactionSavings(
+    state.compactionPasses,
+    state.compactionTokensBefore,
+    state.compactionTokensAfter,
+  );
+}
+
+/** Reset the cumulative compaction savings when the user switches or starts a session. */
+function resetContextSavings() {
+  state.compactionPasses = 0;
+  state.compactionTokensBefore = 0;
+  state.compactionTokensAfter = 0;
+  updateContextSavings();
 }
 
 function formatThinkingHtml(thinkingText, isOpen = false) {
@@ -2445,6 +2485,7 @@ async function openSession(id) {
   state.activeSession = res.session;
   state.contextTokens = estimateTokens(state.activeSession.messages || []);
   updateContextMeter(state.contextTokens, state.config?.numCtx);
+  resetContextSavings();
   syncSessionToolbar();
   switchView('agent');
   await loadSessions();
@@ -2470,6 +2511,7 @@ async function createNewTask() {
   if (!state.isRunning) state.liveAssistantMsg = null;
   state.contextTokens = 0;
   updateContextMeter(0, state.config?.numCtx);
+  resetContextSavings();
   syncSessionToolbar();
   await loadSessions();
   switchView('agent');
@@ -2801,6 +2843,10 @@ async function sendPrompt(overridePayload = null) {
           }
           return;
         } else if (evt.type === 'compacted') {
+          if (Number.isFinite(evt.passes)) state.compactionPasses += evt.passes;
+          if (Number.isFinite(evt.tokensBefore)) state.compactionTokensBefore += evt.tokensBefore;
+          if (Number.isFinite(evt.tokensAfter)) state.compactionTokensAfter += evt.tokensAfter;
+          updateContextSavings();
           if (state.activeSession?.id === runSessionId && Number.isFinite(evt.tokensAfter)) {
             state.contextTokens = evt.tokensAfter;
             updateContextMeter(state.contextTokens, state.config?.numCtx);
@@ -4808,6 +4854,12 @@ function wireEvents() {
     state.activeSession = res.session;
     state.contextTokens = estimateTokens(state.activeSession.messages || []);
     updateContextMeter(state.contextTokens, state.config?.numCtx);
+    if (res.compacted) {
+      if (Number.isFinite(res.passes)) state.compactionPasses += res.passes;
+      if (Number.isFinite(res.tokensBefore)) state.compactionTokensBefore += res.tokensBefore;
+      if (Number.isFinite(res.tokensAfter)) state.compactionTokensAfter += res.tokensAfter;
+      updateContextSavings();
+    }
     renderMessages();
     showToast(res.compacted ? 'Conversation compacted' : 'Context is already compact');
   });
