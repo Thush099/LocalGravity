@@ -5407,7 +5407,9 @@ function wireEvents() {
         return el && !el.classList.contains('hidden');
       });
       if (openPopover && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-        const items = Array.from(document.getElementById(openPopover).querySelectorAll('.popover-item'));
+        // Only walk the rows still visible — the model filter hides rows with [hidden], and
+        // arrow keys should never land on a filtered-out model.
+        const items = Array.from(document.getElementById(openPopover).querySelectorAll('.popover-item:not([hidden])'));
         if (items.length > 0) {
           e.preventDefault();
           const next = nextFocusIndex(items.indexOf(document.activeElement), items.length, e.key);
