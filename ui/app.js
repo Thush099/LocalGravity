@@ -552,6 +552,20 @@ function formatCompactionSavings(passes, tokensBefore, tokensAfter) {
 }
 
 /**
+ * Hover detail behind the compaction savings summary — the raw breakdown (how many
+ * passes and the token count before → after). Empty when nothing was freed, so the
+ * tooltip never contradicts the summary line.
+ */
+function compactionDetail(passes, tokensBefore, tokensAfter) {
+  const before = Number(tokensBefore);
+  const after = Number(tokensAfter);
+  const saved = before - after;
+  if (!(saved > 0)) return '';
+  const count = Math.max(1, Number(passes) || 1);
+  return `Compacted ${count}× · ${before} → ${after} tokens`;
+}
+
+/**
  * Render the cumulative compaction savings (passes + tokens freed) under the context meter.
  * Empty until a compaction actually saves tokens, so the surface stays honest.
  */
@@ -559,6 +573,12 @@ function updateContextSavings() {
   const el = $('#context-savings');
   if (!el) return;
   el.textContent = formatCompactionSavings(
+    state.compactionPasses,
+    state.compactionTokensBefore,
+    state.compactionTokensAfter,
+  );
+  // Reveal the raw breakdown (passes, tokens before → after) behind the summary on hover.
+  el.title = compactionDetail(
     state.compactionPasses,
     state.compactionTokensBefore,
     state.compactionTokensAfter,

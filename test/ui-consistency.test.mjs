@@ -84,6 +84,20 @@ test('formatCompactionSavings reports passes and token savings, hiding no-op com
   assert.match(index, /id="context-savings"/, 'index.html exposes the compaction-savings element');
 });
 
+test('compactionDetail exposes the raw breakdown behind the savings summary', async () => {
+  const app = await readAppSource();
+  const block = extractBlock(app, 'function compactionDetail(', 'function updateContextSavings');
+  const compactionDetail = new Function(`${block}\nreturn compactionDetail;`)();
+  // A real compaction shows passes and the token count before → after.
+  assert.equal(compactionDetail(2, 5000, 1900), 'Compacted 2× · 5000 → 1900 tokens');
+  assert.equal(compactionDetail(1, 800, 500), 'Compacted 1× · 800 → 500 tokens');
+  // No savings → no tooltip, matching the empty summary.
+  assert.equal(compactionDetail(1, 1000, 1000), '');
+  assert.equal(compactionDetail(1, 500, 800), '');
+  // Missing/invalid passes fall back to a single pass.
+  assert.equal(compactionDetail(undefined, 5000, 4000), 'Compacted 1× · 5000 → 4000 tokens');
+});
+
 async function readIndexSource() {
   return fs.readFile(new URL('../ui/index.html', import.meta.url), 'utf8');
 }
