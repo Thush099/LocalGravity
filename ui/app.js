@@ -15,6 +15,13 @@ import {
   sanitizeOverrides,
 } from './lib/shortcuts.js';
 import { debounce } from './lib/utils.js';
+import {
+  addWorkspaceTab,
+  normalizeTabPath,
+  parseWorkspaceTabs,
+  removeWorkspaceTab,
+  workspaceTabLabel,
+} from './lib/workspace-tabs.js';
 import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
 import {
@@ -40,6 +47,7 @@ import {
 const SIDEBAR_STORAGE_KEY = 'lg-sidebar-collapsed';
 const THEME_STORAGE_KEY = 'lg-theme';
 const SHORTCUT_STORAGE_KEY = 'lg-shortcut-overrides';
+const WORKSPACE_TABS_KEY = 'lg-workspace-tabs';
 
 const TASK_STARTERS = [
   {
@@ -246,6 +254,7 @@ const state = {
   sessions: [],
   sessionSearchQuery: '',
   activeSession: null,
+  workspaceTabs: [],
   skills: [],
   knowledge: [],
   automations: [],
@@ -532,6 +541,7 @@ window.__lgFileSaved = (savedPath) => {
 window.__lgFolderPicked = async (folderPath) => {
   if (folderPath) {
     await setSessionWorkspaceCwd(folderPath).catch((err) => showToast(err.message));
+    rememberWorkspaceTab(folderPath);
   }
 };
 window.__lgMenuAction = (action) => {
@@ -1428,6 +1438,51 @@ function syncSessionToolbar() {
   if (modeSelect) {
     modeSelect.value = state.activeSession?.mode || 'auto';
   }
+  renderWorkspaceTabs();
+}
+
+/**
+ * The workspace tab strip: one pill per remembered project folder, so hopping
+ * between repositories is a click instead of a folder-picker round trip. Tabs
+ * appear as folders are picked; clicking one retargets the chat's workspace,
+ * and the little × forgets the folder.
+ */
+function renderWorkspaceTabs() {
+  const strip = $('#workspace-tabs');
+  if (!strip) return;
+  const tabs = state.workspaceTabs;
+  strip.classList.toggle('hidden', tabs.length === 0);
+  if (tabs.length === 0) {
+    strip.innerHTML = '';
+    return;
+  }
+  const activePath = normalizeTabPath(state.activeSession?.cwd || '');
+  strip.innerHTML = tabs
+    .map((tab) => {
+      const label = workspaceTabLabel(tab);
+      const isActive = tab === activePath;
+      return `<div class="workspace-tab${isActive ? ' active' : ''}" title="${escapeHtml(tab)}">
+        <button type="button" class="workspace-tab-btn" data-tab-path="${escapeHtml(tab)}" role="tab" aria-selected="${isActive}">${escapeHtml(label)}</button>
+        <button type="button" class="workspace-tab-close" data-tab-remove="${escapeHtml(tab)}" aria-label="Close ${escapeHtml(label)} workspace tab">×</button>
+      </div>`;
+    })
+    .join('');
+}
+
+/** Remember a picked folder as a workspace tab (most recent first). */
+function rememberWorkspaceTab(path) {
+  const next = addWorkspaceTab(state.workspaceTabs, path);
+  if (next.join('\n') === state.workspaceTabs.join('\n')) return;
+  state.workspaceTabs = next;
+  localStorage.setItem(WORKSPACE_TABS_KEY, JSON.stringify(next));
+  renderWorkspaceTabs();
+}
+
+/** Forget a workspace tab; closing a tab never touches the folder itself. */
+function forgetWorkspaceTab(path) {
+  state.workspaceTabs = removeWorkspaceTab(state.workspaceTabs, path);
+  localStorage.setItem(WORKSPACE_TABS_KEY, JSON.stringify(state.workspaceTabs));
+  renderWorkspaceTabs();
 }
 
 async function ensureActiveSession(defaultTitle = 'New Task') {
@@ -1487,6 +1542,7 @@ function pickWorkspaceFolder() {
     try {
       const nextCwd = ($('#m-cwd-input')?.value || '').trim();
       await setSessionWorkspaceCwd(nextCwd);
+      if (nextCwd) rememberWorkspaceTab(nextCwd);
       closeModal();
     } catch (err) {
       showToast(err.message);
@@ -4859,6 +4915,17 @@ function wireEvents() {
 
   $('#send-btn').addEventListener('click', () => sendPrompt());
   $('#workspace-cwd-btn')?.addEventListener('click', pickWorkspaceFolder);
+  $('#workspace-tabs')?.addEventListener('click', async (e) => {
+    const removeBtn = e.target.closest('[data-tab-remove]');
+    if (removeBtn) {
+      forgetWorkspaceTab(removeBtn.getAttribute('data-tab-remove'));
+      return;
+    }
+    const tabBtn = e.target.closest('[data-tab-path]');
+    if (tabBtn) {
+      await setSessionWorkspaceCwd(tabBtn.getAttribute('data-tab-path')).catch((err) => showToast(err.message));
+    }
+  });
   $('#workspace-reveal-btn')?.addEventListener('click', () => {
     const cwd = state.activeSession?.cwd;
     if (cwd && hasSwiftBridge()) postSwiftAction('revealInFinder', { path: cwd });
@@ -5270,6 +5337,8 @@ function wireAppFocusReporting() {
 async function init() {
   try {
     loadShortcutOverrides();
+    state.workspaceTabs = parseWorkspaceTabs(localStorage.getItem(WORKSPACE_TABS_KEY));
+    renderWorkspaceTabs();
     setSidebarCollapsed(localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1', false);
     applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || 'auto', false);
   } catch {

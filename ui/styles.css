@@ -714,6 +714,72 @@ button, input, textarea, select {
   background: var(--signal-green);
 }
 
+/* Workspace folder tabs: remembered project folders, one click to retarget the chat. */
+.workspace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.workspace-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  max-width: 190px;
+}
+
+.workspace-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.workspace-tab.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
+}
+
+.workspace-tab-btn {
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 4px 4px 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-tab-close {
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 4px 9px 4px 3px;
+  opacity: 0.65;
+}
+
+.workspace-tab-close:hover {
+  opacity: 1;
+}
+
 .context-meter {
   display: flex;
   flex-direction: column;
