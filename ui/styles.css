@@ -538,6 +538,14 @@ button, input, textarea, select {
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   opacity: 0.8;
+  background: var(--bg-hover);
+  padding: 1px 5px;
+  border-radius: 999px;
+  transition: opacity 150ms ease;
+}
+
+.session-item:hover .session-time {
+  opacity: 1;
 }
 
 .session-item:hover .session-del-btn {
