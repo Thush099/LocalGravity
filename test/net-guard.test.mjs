@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   assertPublicHttpUrl,
   assertHostResolvesPublic,
+  readCappedText,
   safePublicFetch,
 } from '../backend/net-guard.mjs';
 import { executeToolCall } from '../backend/tools/registry.mjs';
@@ -174,4 +175,70 @@ test('fetch_url tool enforces SSRF guard on private and loopback URLs', async ()
   assert.equal(res.ok, false);
   assert.equal(called, false);
   assert.match(res.output, /local|private/i);
+});
+
+test('readCappedText refuses oversized bodies and decodes capped streams safely', async () => {
+  // Declared Content-Length over the cap: rejected before the body is read.
+  let cancelled = false;
+  let textRead = false;
+  const oversized = {
+    headers: new Headers({ 'content-length': String(9 * 1024 * 1024) }),
+    body: { cancel: async () => { cancelled = true; } },
+    text: async () => { textRead = true; return 'x'; },
+  };
+  await assert.rejects(() => readCappedText(oversized, 512 * 1024, 'Page'), /larger than the 512 KB limit/);
+  assert.equal(cancelled, true);
+  assert.equal(textRead, false);
+
+  // Chunked body without a (truthful) header: the stream cap stops it mid-flight.
+  const stream = new ReadableStream({
+    start(controller) {
+      const chunk = new Uint8Array(64 * 1024).fill(0x61);
+      for (let i = 0; i < 20; i++) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    () => readCappedText(new Response(stream, { headers: { 'content-type': 'text/plain' } }), 512 * 1024),
+    /larger than the 512 KB limit/
+  );
+
+  // Multi-byte characters split across chunk boundaries survive the reassembly.
+  const bytes = new TextEncoder().encode('héllo — wörld');
+  const split = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, 3));
+      controller.enqueue(bytes.slice(3));
+      controller.close();
+    },
+  });
+  assert.equal(await readCappedText(new Response(split), 1024, 'Page'), 'héllo — wörld');
+
+  // Mocked responses without a stream still fall back to text(), cap included.
+  const plain = { headers: new Headers({}), body: null, text: async () => 'fine' };
+  assert.equal(await readCappedText(plain, 1024, 'Page'), 'fine');
+  const heavyText = 'x'.repeat(2000);
+  const plainHeavy = { headers: new Headers({}), body: null, text: async () => heavyText };
+  await assert.rejects(() => readCappedText(plainHeavy, 1024, 'Page'), /larger than the 1 KB limit/);
+});
+
+test('fetch_url refuses an oversized response instead of buffering it whole', async () => {
+  const res = await executeToolCall(
+    { name: 'fetch_url', args: { url: 'https://example.com/huge' } },
+    {
+      lookup: async () => [{ address: '93.184.216.34' }],
+      fetchFn: async () => {
+        const stream = new ReadableStream({
+          start(controller) {
+            const chunk = new Uint8Array(256 * 1024).fill(0x41);
+            for (let i = 0; i < 8; i++) controller.enqueue(chunk);
+            controller.close();
+          },
+        });
+        return new Response(stream, { headers: { 'content-type': 'text/html' } });
+      },
+    }
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.output, /larger than the 512 KB limit/);
 });

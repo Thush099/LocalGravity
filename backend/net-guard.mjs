@@ -187,3 +187,68 @@ export async function safePublicFetch(
 
   throw new Error('Too many HTTP redirects.');
 }
+
+/**
+ * Read a response body as text without ever buffering more than `maxBytes`.
+ * A model-reachable URL can point at a huge or endlessly chunked response, and
+ * `res.text()` would load all of it into memory before the caller slices it
+ * down. Content-Length rejects oversized answers up front; the stream cap
+ * handles lying or absent headers, cancelling the body as soon as the budget
+ * is spent. Bodies without a readable stream (e.g. mocked responses) fall
+ * back to a plain `text()` check.
+ */
+export async function readCappedText(res, maxBytes, label = 'Response') {
+  const tooLarge = () => {
+    const err = new Error(`${label} is larger than the ${Math.floor(maxBytes / 1024)} KB limit.`);
+    err.statusCode = 413;
+    return err;
+  };
+  const declared = Number(res.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Body may already be consumed or locked
+    }
+    throw tooLarge();
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).length > maxBytes) throw tooLarge();
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength ?? value.length ?? 0;
+        chunks.push(value);
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Stream may already be closed
+          }
+          throw tooLarge();
+        }
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released by cancel()
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength ?? chunk.length ?? 0;
+  }
+  return new TextDecoder().decode(merged);
+}

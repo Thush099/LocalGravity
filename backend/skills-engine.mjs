@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { assertPublicHttpUrl, safePublicFetch } from './net-guard.mjs';
+import { assertPublicHttpUrl, readCappedText, safePublicFetch } from './net-guard.mjs';
 import { getRuntimePaths, getStarterSkillsDir } from './state/paths.mjs';
 
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -511,10 +511,7 @@ export async function importSkillFromUrl(
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} fetching ${url}`);
   }
-  const raw = (await response.text()).replace(/^\uFEFF/, '');
-  if (raw.length > 512 * 1024) {
-    throw new Error('Skill file is larger than the 512 KB import limit.');
-  }
+  const raw = (await readCappedText(response, 512 * 1024, 'Skill file')).replace(/^\uFEFF/, '');
 
   const parsed = parseFrontmatter(raw);
   const fallbackName = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || '').replace(

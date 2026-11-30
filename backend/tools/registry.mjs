@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { LEARNED_FIXES_DOC, normalizeToolCall } from '../agent/self-improver.mjs';
 import { invalidateKnowledgeCache, listKnowledge, readKnowledge, saveKnowledge, searchKnowledge } from '../knowledge-engine.mjs';
-import { safePublicFetch } from '../net-guard.mjs';
+import { readCappedText, safePublicFetch } from '../net-guard.mjs';
 import { invalidateSkillsCache, listSkills, readSkill, saveSkill } from '../skills-engine.mjs';
 import { getRuntimePaths } from '../state/paths.mjs';
 import { recordFileMove, undoFileMoves } from '../state/file-journal.mjs';
@@ -1329,7 +1329,9 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         if (!res.ok) {
           return { ok: false, output: `HTTP ${res.status} fetching ${args.url}` };
         }
-        const raw = await res.text();
+        // Capped so a model-reachable URL cannot stream an unbounded body into memory
+        // just to have all but 12 KB of it discarded.
+        const raw = await readCappedText(res, 512 * 1024, 'Page');
         const cleaned = raw
           .replace(/<script[\s\S]*?<\/script>/gi, ' ')
           .replace(/<style[\s\S]*?<\/style>/gi, ' ')
