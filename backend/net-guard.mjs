@@ -1,6 +1,14 @@
 import net from 'node:net';
+import nodeDns from 'node:dns/promises';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const PRIVATE_HOST_MESSAGE = 'Refusing to fetch from local or private network hosts.';
+
+function privateHostError() {
+  const err = new Error(PRIVATE_HOST_MESSAGE);
+  err.statusCode = 400;
+  return err;
+}
 
 function isPrivateIpv4(ip) {
   const parts = ip.split('.').map(Number);
@@ -74,6 +82,41 @@ function isBlockedHost(hostname) {
 }
 
 /**
+ * Second half of the SSRF guard: a public-looking *name* can still resolve to a private
+ * address — wildcard DNS such as `127.0.0.1.nip.io` / `localtest.me`, or a hostile rebind.
+ * Resolve the name first and refuse when any answer is local or private, so `fetch` never
+ * connects to the user's own machine or a cloud metadata endpoint.
+ *
+ * A resolution failure is not a bypass: `fetch` cannot connect without an address either, so
+ * the lookup error is left for `fetch` to report instead of being disguised as a guard
+ * rejection. The residual TOCTOU window (the name re-resolving between this check and the
+ * connection) is documented rather than papered over; this closes the wildcard-DNS case.
+ */
+export async function assertHostResolvesPublic(hostname, { lookup = nodeDns.lookup } = {}) {
+  const bare = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  // IP literals were already vetted synchronously; there is nothing to resolve.
+  if (!bare || net.isIP(bare)) return;
+
+  let records;
+  try {
+    records = await lookup(bare, { all: true, verbatim: true });
+  } catch {
+    return;
+  }
+  const answers = (Array.isArray(records) ? records : [records])
+    .map((record) => String(record?.address || ''))
+    .filter(Boolean);
+  if (answers.length === 0) return;
+  if (answers.some((address) => isBlockedHost(address))) {
+    throw privateHostError();
+  }
+}
+
+/**
  * Validate that a URL is an http/https target pointing to a public host (blocks SSRF to
  * loopback, link-local metadata endpoints, RFC1918, CGNAT, and private IPv6 ranges).
  */
@@ -98,9 +141,7 @@ export function assertPublicHttpUrl(rawUrl, label = 'URL') {
     throw err;
   }
   if (isBlockedHost(parsed.hostname)) {
-    const err = new Error('Refusing to fetch from local or private network hosts.');
-    err.statusCode = 400;
-    throw err;
+    throw privateHostError();
   }
   return parsed;
 }
@@ -111,12 +152,14 @@ export function assertPublicHttpUrl(rawUrl, label = 'URL') {
  */
 export async function safePublicFetch(
   rawUrl,
-  { fetchFn = globalThis.fetch, timeoutMs = 15000, maxRedirects = 5, headers } = {}
+  { fetchFn = globalThis.fetch, timeoutMs = 15000, maxRedirects = 5, headers, lookup = nodeDns.lookup } = {}
 ) {
   let current = assertPublicHttpUrl(rawUrl).toString();
   const signal = AbortSignal.timeout(timeoutMs);
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    // Every hop is re-checked: a name that resolves privately is refused before connecting.
+    await assertHostResolvesPublic(new URL(current).hostname, { lookup });
     const res = await fetchFn(current, {
       redirect: 'manual',
       signal,

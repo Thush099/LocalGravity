@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertPublicHttpUrl, safePublicFetch } from '../backend/net-guard.mjs';
+import {
+  assertPublicHttpUrl,
+  assertHostResolvesPublic,
+  safePublicFetch,
+} from '../backend/net-guard.mjs';
 import { executeToolCall } from '../backend/tools/registry.mjs';
+
+const PUBLIC_ADDRESS = [{ address: '93.184.216.34', family: 4 }];
+const publicLookup = async () => PUBLIC_ADDRESS;
+const loopbackLookup = async () => [{ address: '127.0.0.1', family: 4 }];
 
 test('assertPublicHttpUrl allows public http/https URLs and blocks private/loopback/IPv6/non-http hosts', () => {
   assert.equal(assertPublicHttpUrl('https://example.com/docs/SKILL.md').hostname, 'example.com');
@@ -56,11 +64,18 @@ test('safePublicFetch blocks redirects to private hosts and allows safe public r
   };
 
   await assert.rejects(
-    () => safePublicFetch('https://example.com/redirect-private', { fetchFn: fakeFetch }),
+    () =>
+      safePublicFetch('https://example.com/redirect-private', {
+        fetchFn: fakeFetch,
+        lookup: publicLookup,
+      }),
     /local|private/i
   );
 
-  const okRes = await safePublicFetch('https://example.com/redirect-ok', { fetchFn: fakeFetch });
+  const okRes = await safePublicFetch('https://example.com/redirect-ok', {
+    fetchFn: fakeFetch,
+    lookup: publicLookup,
+  });
   assert.equal(okRes.status, 200);
   assert.equal(await okRes.text(), 'public ok');
   assert.deepEqual(seen, [
@@ -68,6 +83,81 @@ test('safePublicFetch blocks redirects to private hosts and allows safe public r
     'https://example.com/redirect-ok',
     'https://example.com/final.txt',
   ]);
+});
+
+test('assertHostResolvesPublic refuses a name that resolves into a private range', async () => {
+  await assert.rejects(
+    () => assertHostResolvesPublic('127.0.0.1.nip.io', { lookup: loopbackLookup }),
+    /local|private/i
+  );
+  // One bad answer among several is enough: a rebind only needs one.
+  await assert.rejects(
+    () =>
+      assertHostResolvesPublic('mixed.example.com', {
+        lookup: async () => [
+          { address: '93.184.216.34', family: 4 },
+          { address: '169.254.169.254', family: 4 },
+        ],
+      }),
+    /local|private/i
+  );
+  await assert.rejects(
+    () =>
+      assertHostResolvesPublic('v6.example.com', {
+        lookup: async () => [{ address: 'fd12:3456::1', family: 6 }],
+      }),
+    /local|private/i
+  );
+});
+
+test('assertHostResolvesPublic allows public answers and never resolves IP literals', async () => {
+  await assertHostResolvesPublic('example.com', { lookup: publicLookup });
+  await assertHostResolvesPublic('93.184.216.34', {
+    lookup: async () => {
+      throw new Error('literals must not be resolved');
+    },
+  });
+  // A resolver failure is left for fetch to report rather than called a guard rejection.
+  await assertHostResolvesPublic('unresolvable.example', {
+    lookup: async () => {
+      throw new Error('ENOTFOUND');
+    },
+  });
+});
+
+test('safePublicFetch refuses a public-looking name that resolves to loopback before connecting', async () => {
+  let called = false;
+  await assert.rejects(
+    () =>
+      safePublicFetch('http://localtest.me/secret', {
+        fetchFn: async () => {
+          called = true;
+          return new Response('should never run');
+        },
+        lookup: loopbackLookup,
+      }),
+    /local|private/i
+  );
+  assert.equal(called, false);
+});
+
+test('safePublicFetch re-checks the name on each redirect hop', async () => {
+  const lookup = async (host) =>
+    host === 'rebind.example.com' ? [{ address: '127.0.0.1', family: 4 }] : PUBLIC_ADDRESS;
+  const seen = [];
+  const fakeFetch = async (url) => {
+    seen.push(url);
+    return new Response('', {
+      status: 302,
+      headers: { location: 'http://rebind.example.com/admin' },
+    });
+  };
+
+  await assert.rejects(
+    () => safePublicFetch('https://example.com/start', { fetchFn: fakeFetch, lookup }),
+    /local|private/i
+  );
+  assert.deepEqual(seen, ['https://example.com/start']);
 });
 
 test('fetch_url tool enforces SSRF guard on private and loopback URLs', async () => {

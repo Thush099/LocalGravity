@@ -105,7 +105,7 @@ test('registry tools perform fs ops, shell execution, skill/knowledge management
   try {
     const fetched = await executeToolCall(
       { name: 'fetch_url', args: { url: 'https://example.com/docs' } },
-      ctx
+      { ...ctx, lookup: async () => [{ address: '93.184.216.34', family: 4 }] }
     );
     assert.equal(fetched.ok, true);
     assert.match(fetched.output, /Docs Title/);

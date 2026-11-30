@@ -502,9 +502,12 @@ export function slugifySkillName(name) {
 /**
  * Download a SKILL.md from GitHub or any public raw URL and install it as a LocalGravity skill.
  */
-export async function importSkillFromUrl(rawUrl, { fetchFn = globalThis.fetch, paths = getRuntimePaths() } = {}) {
+export async function importSkillFromUrl(
+  rawUrl,
+  { fetchFn = globalThis.fetch, paths = getRuntimePaths(), lookup } = {}
+) {
   const url = normalizeSkillUrl(rawUrl);
-  const response = await safePublicFetch(url, { fetchFn, timeoutMs: 15000 });
+  const response = await safePublicFetch(url, { fetchFn, timeoutMs: 15000, lookup });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} fetching ${url}`);
   }
@@ -549,12 +552,15 @@ export async function importSkillFromUrl(rawUrl, { fetchFn = globalThis.fetch, p
 /**
  * Re-download an imported skill from the source URL stored in its frontmatter.
  */
-export async function refreshSkillFromUrl(name, { fetchFn = globalThis.fetch, paths = getRuntimePaths() } = {}) {
+export async function refreshSkillFromUrl(
+  name,
+  { fetchFn = globalThis.fetch, paths = getRuntimePaths(), lookup } = {}
+) {
   const slug = sanitizeSkillSlug(name);
   const existing = await readSkill(slug, paths);
   if (!existing) throw new Error(`Skill "${slug}" not found.`);
   if (!existing.meta.source) {
     throw new Error(`Skill "${slug}" has no stored source URL to refresh from.`);
   }
-  return importSkillFromUrl(existing.meta.source, { fetchFn, paths });
+  return importSkillFromUrl(existing.meta.source, { fetchFn, paths, lookup });
 }

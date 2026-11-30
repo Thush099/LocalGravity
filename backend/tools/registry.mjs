@@ -1323,6 +1323,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'fetch_url': {
         const res = await safePublicFetch(String(args.url || ''), {
           fetchFn: context.fetchFn || globalThis.fetch,
+          lookup: context.lookup,
           timeoutMs: 12000,
         });
         if (!res.ok) {

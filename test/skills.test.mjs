@@ -91,6 +91,7 @@ test('skills engine syncs starters without clobbering edits, rejects path traver
   const remote = await importSkillFromUrl('https://github.com/owner/repo/blob/main/skills/remote/SKILL.md', {
     fetchFn: remoteFetch,
     paths,
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
   });
   assert.equal(remote.slug, 'remote-skill');
   assert.equal(remote.description, 'Imported from a URL');
@@ -103,7 +104,11 @@ test('skills engine syncs starters without clobbering edits, rejects path traver
 
   // Refreshing re-downloads from the stored source URL and updates the instructions
   remoteVersion = 2;
-  const refreshed = await refreshSkillFromUrl('remote-skill', { fetchFn: remoteFetch, paths });
+  const refreshed = await refreshSkillFromUrl('remote-skill', {
+    fetchFn: remoteFetch,
+    paths,
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  });
   assert.equal(refreshed.slug, 'remote-skill');
   assert.match((await readSkill('remote-skill', paths)).content, /Do the new thing/);
   assert.equal(await deleteSkill('remote-skill', paths), true);
