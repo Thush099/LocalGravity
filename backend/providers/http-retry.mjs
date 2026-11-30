@@ -3,12 +3,27 @@ const DEFAULT_MAX_RETRIES = 1;
 const DEFAULT_BASE_DELAY_MS = 400;
 const MAX_DELAY_MS = 4000;
 
-function retryDelayMs(response, attempt, baseDelayMs) {
+/**
+ * How long to wait before the next attempt, in ms. `Retry-After` arrives either as
+ * delta-seconds or as an HTTP-date (RFC 9110); both are honoured, capped at MAX_DELAY_MS.
+ * A date already in the past means "retry now" (0). Malformed or empty values are ignored
+ * and the standard backoff applies. `now` is injectable so the date branch is unit-testable.
+ */
+export function retryDelayMs(response, attempt, baseDelayMs, now = Date.now()) {
   const retryAfter = response?.headers?.get?.('retry-after');
-  if (retryAfter !== null && retryAfter !== undefined) {
-    const seconds = Number(String(retryAfter).trim());
+  const header = retryAfter === null || retryAfter === undefined ? '' : String(retryAfter).trim();
+  if (header !== '') {
+    const seconds = Number(header);
     if (Number.isFinite(seconds) && seconds >= 0) {
       return Math.min(seconds * 1000, MAX_DELAY_MS);
+    }
+    // Only strings with letters can be an HTTP-date; this keeps odd values like '13:45:00'
+    // from being guessed at by Date.parse and is itself capped like the seconds form.
+    if (/[a-zA-Z]/.test(header)) {
+      const timestamp = Date.parse(header);
+      if (!Number.isNaN(timestamp)) {
+        return Math.min(Math.max(timestamp - now, 0), MAX_DELAY_MS);
+      }
     }
   }
   return Math.min(baseDelayMs * (attempt + 1), MAX_DELAY_MS);
