@@ -75,7 +75,7 @@ import {
   takeScreenshotTool,
 } from './tools/macos-tool.mjs';
 import { startAgendaNotifier } from './agenda-notifier.mjs';
-import { assertPublicHttpUrl, safePublicFetch } from './net-guard.mjs';
+import { assertPublicHttpUrl, readCappedText, safePublicFetch } from './net-guard.mjs';
 import { expandUserPath } from './tools/safety.mjs';
 import { collectSystemMetrics } from './system-monitor.mjs';
 
@@ -1383,7 +1383,8 @@ export function createAgentServer({
         if (!fetched.ok) {
           return sendJson(res, 502, { ok: false, error: `HTTP ${fetched.status} fetching ${parsed}` });
         }
-        const text = htmlToText(await fetched.text()).slice(0, 200000);
+        // Capped before buffering: the whole body used to be read just to slice down to 200 K chars.
+        const text = htmlToText(await readCappedText(fetched, 8 * 1024 * 1024, 'Page')).slice(0, 200000);
         if (!text) {
           return sendJson(res, 422, { ok: false, error: 'The page contained no readable text.' });
         }

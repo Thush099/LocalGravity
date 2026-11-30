@@ -144,7 +144,18 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
   const srv = createAgentServer({
     authToken,
     paths,
-    fetchFn: async () => new Response(remoteSkillMarkdown),
+    fetchFn: async (url) =>
+      String(url).includes('/huge-knowledge')
+        ? new Response(
+            new ReadableStream({
+              start(controller) {
+                const chunk = new Uint8Array(256 * 1024).fill(0x61);
+                for (let i = 0; i < 40; i++) controller.enqueue(chunk); // 10 MB, over the 8 MB cap
+                controller.close();
+              },
+            })
+          )
+        : new Response(remoteSkillMarkdown),
     skillHomeDir: tmpHome,
   });
   const { EventEmitter } = await import('node:events');
@@ -396,6 +407,16 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
       body: JSON.stringify({ url: 'http://127.0.0.1:9/private' }),
     });
     assert.equal(blockedKnowRes.status, 400);
+
+    // Oversized knowledge imports are refused by size instead of buffered whole
+    const hugeKnowRes = await fetch(`${base}/api/knowledge/import-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ url: 'https://example.com/huge-knowledge' }),
+    });
+    assert.equal(hugeKnowRes.status, 413);
+    const hugeKnowData = await hugeKnowRes.json();
+    assert.match(hugeKnowData.error, /larger than the .* limit/);
 
     // Automations CRUD & plist builder
     const createAutoRes = await fetch(`${base}/api/automations`, {
