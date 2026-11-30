@@ -27,6 +27,7 @@ import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
 import { verdictHistoryChip, verifyHistoryPanelHtml } from './lib/verify-history.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
 import {
+  formatDuration,
   renderMemoryDonut,
   renderNetworkDonut,
   renderNetworkHistoryChart,
@@ -2140,7 +2141,7 @@ function buildToolsHtml(tools = []) {
               : 'Running';
       const durationHtml =
         Number.isFinite(t.durationMs) && t.durationMs > 0
-          ? `<span class="tool-duration">${(t.durationMs / 1000).toFixed(1)}s</span>`
+          ? `<span class="tool-duration">${formatDuration(Math.round(t.durationMs / 1000))}</span>`
           : '';
       const thumbs =
         Array.isArray(t.images) && t.images.length > 0

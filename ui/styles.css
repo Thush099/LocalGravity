@@ -2884,6 +2884,10 @@ button, input, textarea, select {
   font-size: 10.5px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  background: var(--bg-hover);
+  padding: 1px 6px;
+  border-radius: 999px;
+  transition: background 150ms ease;
 }
 
 .tool-details summary {
