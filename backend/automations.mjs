@@ -139,6 +139,39 @@ export async function updateAutomationRecord(id, patchFn, paths = getRuntimePath
   });
 }
 
+const FREQUENCIES = new Set(['hourly', 'custom', 'daily']);
+
+/**
+ * Normalize a schedule PATCH from untrusted callers into launchd-safe values.
+ * `allowAutoRun` is carried over when absent — PATCHing only the trigger time must not
+ * silently revoke auto-run (the disable branch already keeps that contract). Hours and
+ * minutes floor to integers, because launchd rejects `<integer>7.5</integer>` and a
+ * failed load leaves the automation never firing. An unknown frequency falls back to
+ * daily instead of being stored and displayed under a label the plist does not honour.
+ * Pure and unit-tested.
+ */
+export function normalizeScheduleConfig(raw = {}, existing = null) {
+  const cfg = raw && typeof raw === 'object' ? raw : {};
+  const time = (value, fallback, max) => {
+    const n = Math.floor(Number(value ?? fallback));
+    return Number.isFinite(n) ? Math.min(max, Math.max(0, n)) : fallback;
+  };
+  let intervalSeconds;
+  if (cfg.intervalSeconds) {
+    const n = Math.floor(Number(cfg.intervalSeconds));
+    if (Number.isFinite(n) && n > 0) intervalSeconds = Math.max(300, n);
+  }
+  return {
+    enabled: Boolean(cfg.enabled),
+    frequency: FREQUENCIES.has(cfg.frequency) ? cfg.frequency : 'daily',
+    hour: time(cfg.hour, 9, 23),
+    minute: time(cfg.minute, 0, 59),
+    intervalSeconds,
+    allowAutoRun:
+      cfg.allowAutoRun === undefined ? Boolean(existing?.allowAutoRun) : Boolean(cfg.allowAutoRun),
+  };
+}
+
 export async function setAutomationSchedule(id, scheduleConfig, paths = getRuntimePaths()) {
   const initialList = await loadAutomations(paths);
   const existing = initialList.find((a) => a.id === id);
@@ -169,13 +202,7 @@ export async function setAutomationSchedule(id, scheduleConfig, paths = getRunti
   await fs.mkdir(paths.launchAgentsDir, { recursive: true });
   await fs.mkdir(logDir, { recursive: true });
 
-  const schedulePayload = {
-    enabled: true,
-    frequency: scheduleConfig.frequency || 'daily',
-    hour: Math.min(23, Math.max(0, Number(scheduleConfig.hour ?? 9) || 0)),
-    minute: Math.min(59, Math.max(0, Number(scheduleConfig.minute ?? 0) || 0)),
-    intervalSeconds: scheduleConfig.intervalSeconds ? Number(scheduleConfig.intervalSeconds) : undefined,
-  };
+  const schedulePayload = normalizeScheduleConfig(scheduleConfig, existing);
 
   const plist = buildLaunchAgentPlist({
     id,
@@ -196,7 +223,7 @@ export async function setAutomationSchedule(id, scheduleConfig, paths = getRunti
     (cur) => ({
       ...cur,
       schedule: schedulePayload,
-      allowAutoRun: Boolean(scheduleConfig.allowAutoRun),
+      allowAutoRun: schedulePayload.allowAutoRun,
       plistPath,
     }),
     paths
