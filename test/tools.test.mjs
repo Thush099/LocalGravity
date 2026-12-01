@@ -385,6 +385,18 @@ test('read_document extracts plain text and documents and fails cleanly on missi
     assert.equal(dir.ok, false);
     assert.match(dir.output, /folder, not a document/);
 
+    // No path argument at all: an honest "needs a file path", not the old fall-through
+    // that resolved to the cwd and misreported it as "a folder, not a document".
+    const argless = await executeToolCall({ name: 'read_document', args: {} }, ctx);
+    assert.equal(argless.ok, false);
+    assert.match(argless.output, /needs a file path/);
+
+    // read_file-style aliases reach read_document too: {file, limit} is what models emit.
+    const aliased = await executeToolCall({ name: 'read_document', args: { file: 'note.md', limit: 120 } }, ctx);
+    assert.equal(aliased.ok, true);
+    assert.match(aliased.output, /Line one/);
+    assert.match(aliased.output, /truncated/);
+
     // Round-trip a real RTF through macOS textutil when available.
     if (process.platform === 'darwin') {
       await execFileAsync('textutil', ['-convert', 'rtf', '-output', path.join(tmpRoot, 'doc.rtf'), path.join(tmpRoot, 'note.md')]);

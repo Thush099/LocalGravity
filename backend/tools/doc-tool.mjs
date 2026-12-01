@@ -28,6 +28,9 @@ async function runTextutil(file) {
  * text, so this fills the gap for binary/word-processor documents.
  */
 export async function readDocumentTool({ path: docPath, max_chars = 12000 }, opts = {}) {
+  if (!String(docPath || '').trim()) {
+    return { ok: false, output: 'read_document needs a file path. Retry with {path: "/absolute/path/to/file"}.' };
+  }
   const resolved = expandUserPath(String(docPath || ''), opts.cwd);
 
   let st;

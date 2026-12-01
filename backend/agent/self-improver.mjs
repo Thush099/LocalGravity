@@ -249,6 +249,13 @@ export function normalizeToolCall(rawCall = {}) {
       aliasKey('path', ['file_path', 'filepath', 'file', 'filename', 'target_file', 'target']);
       aliasKey('content', ['text', 'body', 'code', 'data', 'contents']);
       break;
+    case 'read_document':
+      // Models reach for the read_file vocabulary when the task says "document"; without
+      // these aliases the empty path fell through to the cwd and the tool answered
+      // "That path is a folder" — a wrong diagnosis for a missing argument.
+      aliasKey('path', ['file_path', 'filepath', 'file', 'filename', 'target_file', 'document', 'doc', 'target']);
+      aliasKey('max_chars', ['maxChars', 'max_length', 'maxLength', 'limit', 'chars']);
+      break;
     case 'edit_file':
       aliasKey('path', ['file_path', 'filepath', 'file', 'filename', 'target_file']);
       aliasKey('target', ['old_text', 'old_str', 'old_string', 'search', 'find', 'original', 'before']);

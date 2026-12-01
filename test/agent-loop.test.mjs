@@ -698,6 +698,12 @@ test('normalizeToolCall maps sql, start, title, and folder aliases for the newer
 
   const calc = normalizeToolCall({ name: 'calculate', arguments: { expr: '2 + 3 * 4', math: 'ignored' } });
   assert.equal(calc.arguments.expression, '2 + 3 * 4');
+
+  const doc = normalizeToolCall({ name: 'read_document', arguments: { file: '/tmp/a.pdf', limit: 8000 } });
+  assert.equal(doc.arguments.path, '/tmp/a.pdf');
+  assert.equal(doc.arguments.max_chars, 8000);
+  assert.equal(doc.arguments.file, undefined);
+  assert.equal(doc.arguments.limit, undefined);
 });
 
 test('normalizeToolCall converts read_file line-count aliases into absolute end_line', () => {
