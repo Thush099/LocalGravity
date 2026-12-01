@@ -12,6 +12,7 @@ import { buildSystemPrompt } from '../backend/agent/prompt.mjs';
 import { compactConversation, estimateMessagesTokens } from '../backend/agent/compactor.mjs';
 import { runAgentTurn } from '../backend/agent/loop.mjs';
 import { AUTO_LEARNED_SKILL, LEARNED_FIXES_DOC, diagnoseToolFailure, normalizeToolCall, TurnStruggleTracker } from '../backend/agent/self-improver.mjs';
+import { readFileTool } from '../backend/tools/fs-tools.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -697,6 +698,40 @@ test('normalizeToolCall maps sql, start, title, and folder aliases for the newer
 
   const calc = normalizeToolCall({ name: 'calculate', arguments: { expr: '2 + 3 * 4', math: 'ignored' } });
   assert.equal(calc.arguments.expression, '2 + 3 * 4');
+});
+
+test('normalizeToolCall converts read_file line-count aliases into absolute end_line', () => {
+  const mid = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', start_line: 100, limit: 40 } });
+  assert.equal(mid.arguments.end_line, 139, 'a 40-line window from line 100 ends at 139, not 40');
+  assert.equal(mid.arguments.limit, undefined);
+  assert.equal(mid.repaired, true);
+
+  const head = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', max_lines: 25 } });
+  assert.equal(head.arguments.end_line, 25);
+
+  const explicit = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', start_line: 5, end_line: 9, limit: 40 } });
+  assert.equal(explicit.arguments.end_line, 9, 'an explicit end_line wins over the count alias');
+
+  const junk = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', limit: 'soon' } });
+  assert.equal(junk.arguments.end_line, undefined);
+  assert.equal(junk.arguments.limit, undefined);
+});
+
+test('a read_file call with a limit alias actually returns the requested window', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-readfile-'));
+  try {
+    const file = path.join(dir, 'lines.txt');
+    await fs.writeFile(file, Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n'));
+    const norm = normalizeToolCall({ name: 'read_file', arguments: { path: file, start_line: 100, limit: 40 } });
+    const result = await readFileTool(norm.arguments);
+    // Before the conversion, {start_line: 100, end_line: 40} sliced (99, 40) and "succeeded"
+    // with an empty body — the agent read that as "file is empty".
+    assert.match(result.output, /100: line 100/);
+    assert.match(result.output, /139: line 139/);
+    assert.doesNotMatch(result.output, /140: line 140/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('normalizeToolCall maps common model tool-name aliases to registered tools', () => {

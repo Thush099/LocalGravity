@@ -214,6 +214,13 @@ export function normalizeToolCall(rawCall = {}) {
     }
   };
 
+  const countToLine = (count, fallback) => {
+    const n = Number(count);
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    const start = Number.isFinite(Number(rawArgs.start_line)) && Number(rawArgs.start_line) >= 1 ? Number(rawArgs.start_line) : 1;
+    return start + Math.floor(n) - 1;
+  };
+
   switch (normalizedName) {
     case 'list_dir':
       aliasKey('path', ['dir', 'directory', 'folder', 'dir_path', 'directory_path', 'file_path', 'filepath', 'root', 'target']);
@@ -222,7 +229,21 @@ export function normalizeToolCall(rawCall = {}) {
     case 'read_file':
       aliasKey('path', ['file_path', 'filepath', 'file', 'filename', 'target_file', 'target']);
       aliasKey('start_line', ['startLine', 'from_line', 'line_start', 'offset']);
-      aliasKey('end_line', ['endLine', 'to_line', 'line_end', 'limit']);
+      aliasKey('end_line', ['endLine', 'to_line', 'line_end']);
+      // `limit` is a COUNT, not an end line: copying it verbatim made {start_line: 100,
+      // limit: 40} slice (99, 40) and "succeed" with empty output, so the agent concluded
+      // the file was empty. Convert relative to start_line instead.
+      if (rawArgs.end_line === undefined || rawArgs.end_line === '') {
+        const converted = rawArgs.limit !== undefined && rawArgs.limit !== ''
+          ? countToLine(rawArgs.limit, null)
+          : (rawArgs.max_lines !== undefined && rawArgs.max_lines !== '' ? countToLine(rawArgs.max_lines, null) : null);
+        if (converted !== null) {
+          rawArgs.end_line = converted;
+          repairs.push(`converted line count to absolute "end_line" on read_file`);
+        }
+      }
+      delete rawArgs.limit;
+      delete rawArgs.max_lines;
       break;
     case 'write_file':
       aliasKey('path', ['file_path', 'filepath', 'file', 'filename', 'target_file', 'target']);
