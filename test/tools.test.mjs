@@ -422,3 +422,24 @@ test('search_files searches a file root instead of reporting no matches', async 
 
   await fs.rm(tmpRoot, { recursive: true, force: true });
 });
+
+test('read_file explains bad ranges instead of returning an empty success', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-readrange-'));
+  const file = path.join(tmpRoot, 'a.txt');
+  await fs.writeFile(file, 'one\ntwo\nthree\n');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const pastEnd = await executeToolCall({ name: 'read_file', args: { path: file, start_line: 99 } }, ctx);
+  assert.equal(pastEnd.ok, false);
+  assert.match(pastEnd.output, /past the end/);
+
+  const reversed = await executeToolCall({ name: 'read_file', args: { path: file, start_line: 3, end_line: 1 } }, ctx);
+  assert.equal(reversed.ok, false);
+  assert.match(reversed.output, /before start_line/);
+
+  const dirArg = await executeToolCall({ name: 'read_file', args: { path: tmpRoot } }, ctx);
+  assert.equal(dirArg.ok, false);
+  assert.match(dirArg.output, /is a directory/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});

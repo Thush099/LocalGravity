@@ -74,11 +74,30 @@ export async function listDir({ path: dirPath, recursive = false, max_entries = 
 
 export async function readFileTool({ path: filePath, start_line = 1, end_line }, opts = {}) {
   const resolved = expandUserPath(filePath, opts.cwd);
-  const raw = await fs.readFile(resolved, 'utf8');
+  let raw;
+  try {
+    raw = await fs.readFile(resolved, 'utf8');
+  } catch (error) {
+    if (error?.code === 'EISDIR') {
+      return { ok: false, output: `${resolved} is a directory. Use list_dir to see what it contains.` };
+    }
+    throw error;
+  }
   const lines = raw.split(/\r?\n/);
+  const total = lines.length;
   const start = Math.max(1, Number(start_line) || 1);
+  const requestedEnd = end_line === undefined || end_line === null || end_line === '' ? null : Number(end_line);
+  if (requestedEnd !== null && !Number.isFinite(requestedEnd)) {
+    return { ok: false, output: `end_line must be a number (got "${end_line}").` };
+  }
+  if (requestedEnd !== null && requestedEnd < start) {
+    return { ok: false, output: `end_line (${requestedEnd}) is before start_line (${start}); read a forward range.` };
+  }
+  if (start > total) {
+    return { ok: false, output: `start_line ${start} is past the end of ${resolved} (${total} lines).` };
+  }
   const maxLines = 250;
-  const end = Math.min(lines.length, end_line ? Number(end_line) : start + maxLines - 1);
+  const end = Math.min(total, requestedEnd ?? start + maxLines - 1);
   const slice = lines.slice(start - 1, end).map((l, idx) => `${start + idx}: ${l}`);
   const truncatedNote = end < lines.length ? `\n... (${lines.length - end} more lines)` : '';
   return {
