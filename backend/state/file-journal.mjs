@@ -45,7 +45,8 @@ export async function recentFileMoves(paths, count = 10) {
  * recent move operation — one file, or every file in the last batch. With a `count`,
  * reverses exactly that many recent moves. A move is skipped (never clobbered) when its
  * target has already been moved away or its original path is occupied again. Reversed
- * entries are dropped from the journal so a later undo advances to earlier moves.
+ * entries are dropped from the journal, as are moves whose target is gone for good, so a
+ * later undo advances to earlier moves instead of wedging on a stale entry.
  */
 export async function undoFileMoves(paths, count = null) {
   const entries = await readJournal(paths);
@@ -71,12 +72,16 @@ export async function undoFileMoves(paths, count = null) {
   const undone = [];
   const skipped = [];
   const undoneRefs = new Set();
+  const droppedRefs = new Set();
 
   for (const entry of [...toUndo].reverse()) {
     const targetExists = await fs.stat(entry.to).then(() => true).catch(() => false);
     const originFree = await fs.stat(entry.from).then(() => false).catch(() => true);
     if (!targetExists) {
       skipped.push({ from: entry.from, to: entry.to, reason: 'already undone or moved away' });
+      // This entry can never be reversed, so keep it out of the journal. Otherwise every
+      // later undo reports the same stale skip and never reaches earlier moves.
+      droppedRefs.add(entry);
       continue;
     }
     if (!originFree) {
@@ -97,8 +102,8 @@ export async function undoFileMoves(paths, count = null) {
     }
   }
 
-  if (undoneRefs.size > 0) {
-    await writeJournal(paths, entries.filter((e) => !undoneRefs.has(e)));
+  if (undoneRefs.size > 0 || droppedRefs.size > 0) {
+    await writeJournal(paths, entries.filter((e) => !undoneRefs.has(e) && !droppedRefs.has(e)));
   }
 
   return { undone, skipped };

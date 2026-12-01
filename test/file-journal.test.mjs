@@ -168,4 +168,29 @@ test('undo_file_moves is treated as a mutating action for approval purposes', ()
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: false }).decision, 'ask');
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: true, allowAutoRun: false }).decision, 'block');
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: true, allowAutoRun: true }).decision, 'allow');
+
+test('undo_file_moves drops a stale entry so the next undo reaches earlier moves', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const first = path.join(home, 'first.txt');
+  const firstMoved = path.join(home, 'first-moved.txt');
+  await fs.writeFile(first, 'first');
+  await executeToolCall({ name: 'move_file', args: { source: first, destination: firstMoved } }, { paths });
+
+  const stale = path.join(home, 'stale.txt');
+  const staleMoved = path.join(home, 'stale-moved.txt');
+  await fs.writeFile(stale, 'stale');
+  await executeToolCall({ name: 'move_file', args: { source: stale, destination: staleMoved } }, { paths });
+  await fs.rm(staleMoved);
+
+  // The newest entry cannot be reversed; it must not wedge every later undo.
+  const firstUndo = await executeToolCall({ name: 'undo_file_moves', args: {} }, { paths });
+  assert.match(firstUndo.output, /skipped/);
+  assert.equal(await exists(first), false);
+
+  const secondUndo = await executeToolCall({ name: 'undo_file_moves', args: {} }, { paths });
+  assert.match(secondUndo.output, /Undid 1 move/);
+  assert.equal(await exists(first), true);
+  assert.equal(await exists(firstMoved), false);
+});
 });
