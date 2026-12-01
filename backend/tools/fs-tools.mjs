@@ -273,7 +273,18 @@ export async function editFileTool({ path: filePath, target, replacement, replac
   // Coerce explicitly: a model may send "false" as a string, which is truthy in JS.
   const replaceAll = replace_all === true || replace_all === 'true' || replace_all === 1 || replace_all === '1';
   const resolved = expandUserPath(filePath, opts.cwd);
-  const original = await fs.readFile(resolved, 'utf8');
+  if (String(target ?? '') === String(replacement ?? '')) {
+    return { ok: false, output: `Replacement is identical to the target; ${resolved} would not change.` };
+  }
+  let original;
+  try {
+    original = await fs.readFile(resolved, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { ok: false, output: `File not found: ${resolved}. Use write_file to create it.` };
+    }
+    throw error;
+  }
   const needle = String(target || '');
 
   if (!needle) {

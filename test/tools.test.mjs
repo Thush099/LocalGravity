@@ -464,3 +464,24 @@ test('list_dir distinguishes a missing path from a file and clamps max_entries',
 
   await fs.rm(tmpRoot, { recursive: true, force: true });
 });
+
+test('edit_file reports no-op and missing targets instead of claiming success', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-edit-'));
+  const file = path.join(tmpRoot, 'a.txt');
+  await fs.writeFile(file, 'alpha\nbeta\n');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const noop = await executeToolCall({ name: 'edit_file', args: { path: file, target: 'beta', replacement: 'beta' } }, ctx);
+  assert.equal(noop.ok, false);
+  assert.match(noop.output, /identical to the target/);
+
+  const missing = await executeToolCall(
+    { name: 'edit_file', args: { path: path.join(tmpRoot, 'zzz.txt'), target: 'x', replacement: 'y' } },
+    ctx
+  );
+  assert.equal(missing.ok, false);
+  assert.match(missing.output, /File not found/);
+  assert.equal(await fs.readFile(file, 'utf8'), 'alpha\nbeta\n');
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
