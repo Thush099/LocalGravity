@@ -13,9 +13,10 @@ export function retryDelayMs(response, attempt, baseDelayMs, now = Date.now()) {
   const retryAfter = response?.headers?.get?.('retry-after');
   const header = retryAfter === null || retryAfter === undefined ? '' : String(retryAfter).trim();
   if (header !== '') {
-    const seconds = Number(header);
-    if (Number.isFinite(seconds) && seconds >= 0) {
-      return Math.min(seconds * 1000, MAX_DELAY_MS);
+    // RFC 9110 delta-seconds is digits only; Number() would also accept '0x10', '1e3'
+    // and '+5', turning a malformed header into a multi-second stall.
+    if (/^\d+(?:\.\d+)?$/.test(header)) {
+      return Math.min(Number(header) * 1000, MAX_DELAY_MS);
     }
     // Only strings with letters can be an HTTP-date; this keeps odd values like '13:45:00'
     // from being guessed at by Date.parse and is itself capped like the seconds form.

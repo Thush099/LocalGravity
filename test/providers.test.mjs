@@ -201,6 +201,7 @@ test('retryDelayMs honours both Retry-After forms and ignores malformed values',
   // delta-seconds, capped at MAX_DELAY_MS as before.
   assert.equal(retryDelayMs(withHeader('2'), 0, 400, now), 2000);
   assert.equal(retryDelayMs(withHeader('9999'), 0, 400, now), 4000);
+  assert.equal(retryDelayMs(withHeader('2.9'), 0, 400, now), 2900);
 
   // HTTP-date: a future wait (capped), and a past date meaning retry now.
   assert.equal(retryDelayMs(withHeader('Wed, 21 Oct 2026 07:28:30 GMT'), 0, 400, now), 4000);
@@ -208,7 +209,7 @@ test('retryDelayMs honours both Retry-After forms and ignores malformed values',
   assert.equal(retryDelayMs(withHeader('Wed, 21 Oct 2026 07:27:00 GMT'), 0, 400, now), 0);
 
   // Malformed or empty values fall back to the standard backoff — never a bogus zero delay.
-  for (const bad of ['', '   ', 'banana', '13:45:00', '-5', 'Infinity']) {
+  for (const bad of ['', '   ', 'banana', '13:45:00', '-5', 'Infinity', '0x10', '1e3', '+5', '.5']) {
     assert.equal(retryDelayMs(withHeader(bad), 0, 400, now), 400, bad);
   }
 });
