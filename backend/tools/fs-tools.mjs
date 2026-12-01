@@ -36,17 +36,28 @@ export function buildCompactDiff(oldText, newText, filePath) {
 
 export async function listDir({ path: dirPath, recursive = false, max_entries = 120 }, opts = {}) {
   const resolved = expandUserPath(dirPath || '.', opts.cwd);
+  const stat = await fs.stat(resolved).catch(() => null);
+  if (!stat) {
+    return {
+      ok: false,
+      output: `Path does not exist: ${resolved}. Use list_dir on its parent or search_files to find it.`,
+    };
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, output: `${resolved} is a file, not a directory. Use read_file to read it.` };
+  }
+  const limit = Math.max(1, Number(max_entries) || 120);
   const results = [];
   const MAX_DEPTH = 12;
 
   async function walk(curDir, relPrefix = '', depth = 0) {
-    if (results.length >= max_entries) return;
+    if (results.length >= limit) return;
     if (depth > MAX_DEPTH) return;
     const entries = await fs.readdir(curDir, { withFileTypes: true });
     entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
 
     for (const entry of entries) {
-      if (results.length >= max_entries) break;
+      if (results.length >= limit) break;
       if (entry.name === '.git' || entry.name === 'node_modules') continue;
       const full = path.join(curDir, entry.name);
       const display = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;

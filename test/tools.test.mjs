@@ -443,3 +443,24 @@ test('read_file explains bad ranges instead of returning an empty success', asyn
 
   await fs.rm(tmpRoot, { recursive: true, force: true });
 });
+
+test('list_dir distinguishes a missing path from a file and clamps max_entries', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-listdir-'));
+  const file = path.join(tmpRoot, 'a.txt');
+  await fs.writeFile(file, 'x');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const missing = await executeToolCall({ name: 'list_dir', args: { path: path.join(tmpRoot, 'nope') } }, ctx);
+  assert.equal(missing.ok, false);
+  assert.match(missing.output, /Path does not exist/);
+
+  const fileArg = await executeToolCall({ name: 'list_dir', args: { path: file } }, ctx);
+  assert.equal(fileArg.ok, false);
+  assert.match(fileArg.output, /is a file, not a directory/);
+
+  const zero = await executeToolCall({ name: 'list_dir', args: { path: tmpRoot, max_entries: 0 } }, ctx);
+  assert.equal(zero.ok, true);
+  assert.match(zero.output, /a\.txt/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
