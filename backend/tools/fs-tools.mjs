@@ -182,13 +182,16 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
   }
 
   const destStat = await fs.stat(resolvedDest).catch(() => null);
-  if (destStat && !overwrite) {
+  // On a case-insensitive volume "A.txt" -> "a.txt" resolves to the same inode.
+  // Treating that as an overwrite deleted the source before renaming it.
+  const sameFile = Boolean(destStat && srcStat.dev === destStat.dev && srcStat.ino === destStat.ino);
+  if (destStat && !sameFile && !overwrite) {
     return { ok: false, output: `Destination already exists and overwrite=false: ${resolvedDest}` };
   }
-  if (destStat && (srcStat.isDirectory() || destStat.isDirectory())) {
+  if (destStat && !sameFile && (srcStat.isDirectory() || destStat.isDirectory())) {
     return { ok: false, output: 'move_file cannot overwrite a directory; move the folder to a new destination instead.' };
   }
-  if (destStat) {
+  if (destStat && !sameFile) {
     await fs.rm(resolvedDest, { force: true });
   }
 

@@ -485,3 +485,28 @@ test('edit_file reports no-op and missing targets instead of claiming success', 
 
   await fs.rm(tmpRoot, { recursive: true, force: true });
 });
+
+test('move_file renames case-only targets instead of deleting the source', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-case-'));
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+  await fs.writeFile(path.join(tmpRoot, 'Alpha.txt'), 'keep-me');
+
+  const renamed = await executeToolCall(
+    { name: 'move_file', args: { source: path.join(tmpRoot, 'Alpha.txt'), destination: path.join(tmpRoot, 'alpha.txt') } },
+    ctx
+  );
+  assert.equal(renamed.ok, true);
+  const kept = (await fs.readdir(tmpRoot)).find((name) => name.toLowerCase() === 'alpha.txt');
+  assert.ok(kept, 'renamed file exists');
+  assert.equal(await fs.readFile(path.join(tmpRoot, kept), 'utf8'), 'keep-me');
+
+  await fs.writeFile(path.join(tmpRoot, 'b.txt'), 'other');
+  const blocked = await executeToolCall(
+    { name: 'move_file', args: { source: path.join(tmpRoot, 'b.txt'), destination: path.join(tmpRoot, kept) } },
+    ctx
+  );
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.output, /Destination already exists/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
