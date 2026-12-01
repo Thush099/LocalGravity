@@ -168,24 +168,46 @@ export async function speedTest({ seconds = 4, streams = 3 } = {}) {
   const timer = setTimeout(() => controller.abort(), seconds * 1000);
   const start = Date.now();
   let bytes = 0;
+  let failure = null;
   const one = async () => {
+    let moved = 0;
     try {
       const res = await fetch(SPEED_URL, { signal: controller.signal });
+      // A refused endpoint (403/500, captive portal) is not a measurement — reporting it
+      // as "0.02 Mbps" made a broken probe indistinguishable from a dead connection.
+      if (!res.ok) {
+        failure = `Speed probe endpoint unavailable (HTTP ${res.status})`;
+        return false;
+      }
       const reader = res.body?.getReader?.();
-      if (!reader) return;
+      if (!reader) return false;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        bytes += value?.byteLength || 0;
+        const n = value?.byteLength || 0;
+        moved += n;
+        bytes += n;
       }
+      return moved > 0;
     } catch {
       // Aborted at the window edge (expected) or a transient network error; whatever
       // bytes arrived still count toward the throughput measurement.
+      return moved > 0;
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, streams) }, one));
+  const settled = await Promise.all(Array.from({ length: Math.max(1, streams) }, one));
   clearTimeout(timer);
   const secs = Math.max((Date.now() - start) / 1000, 0.001);
+  if (!settled.some(Boolean)) {
+    return {
+      ok: false,
+      error: failure || 'Speed test could not download from the probe endpoint.',
+      megabytes: 0,
+      seconds: +secs.toFixed(2),
+      mbps: 0,
+      streams,
+    };
+  }
   return {
     ok: true,
     megabytes: +(bytes / 1e6).toFixed(2),
@@ -387,5 +409,6 @@ export async function networkUsageReport({ include_apps = true, limit = 8 } = {}
 /** Render a one-line speed-test result. */
 export async function speedTestReport({ seconds } = {}) {
   const r = await speedTest({ seconds });
+  if (!r.ok) return `Speed test failed: ${r.error}`;
   return `Internet speed: ${r.mbps} Mbps down — moved ${r.megabytes} MB in ${r.seconds}s across ${r.streams} streams.`;
 }

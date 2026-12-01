@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseNettop, parseNetstat, emptyState, foldUsageSample, perAppUsage, reconcileAppNames } from '../backend/network-monitor.mjs';
+import { parseNettop, parseNetstat, emptyState, foldUsageSample, perAppUsage, reconcileAppNames, speedTest, speedTestReport } from '../backend/network-monitor.mjs';
 
 // These fixtures are the real, unedited output of `nettop -P -L 1 -x -J bytes_in,bytes_out`
 // and `netstat -ib` captured from macOS, so the parsers are pinned to actual formats.
@@ -132,4 +132,58 @@ test('reconcileAppNames folds truncated nettop names into their full-name bucket
   reconcileAppNames(clean, [{ name: 'Safari' }]);
   assert.deepEqual(clean.apps, { Safari: 100 });
   assert.deepEqual(clean.lastApps, { Safari: 9 });
+});
+test('speedTest reports failure instead of a fake near-zero measurement', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // Every stream refused (captive portal, rate limit): ok:false with the reason, and a
+    // report that says the test failed rather than inventing a speed.
+    globalThis.fetch = async () => new Response('blocked', { status: 503 });
+    const refused = await speedTest({ seconds: 0.2, streams: 2 });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /HTTP 503/);
+    const refusedReport = await speedTestReport({ seconds: 0.2 });
+    assert.match(refusedReport, /^Speed test failed:/);
+
+    // Network-level failure (no response at all): still a clean failure.
+    globalThis.fetch = async () => {
+      throw new Error('getaddrinfo ENOTFOUND speed.cloudflare.com');
+    };
+    const dead = await speedTest({ seconds: 0.2 });
+    assert.equal(dead.ok, false);
+    assert.match(dead.error, /could not download/i);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('speedTest measures streams that deliver bytes and survives the window-edge abort', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // Stream that feeds a bounded burst and then goes quiet — like a real download whose
+    // window ends before the file does. The abort listener rejects pending reads exactly
+    // the way undici ties a response body to the request signal.
+    globalThis.fetch = async (url, options = {}) => {
+      let ctrl = null;
+      let enqueued = 0;
+      const stream = new ReadableStream({
+        start(controller) {
+          ctrl = controller;
+        },
+        pull(controller) {
+          if (enqueued++ < 40) controller.enqueue(new Uint8Array(16 * 1024));
+        },
+      });
+      options?.signal?.addEventListener('abort', () => ctrl.error(new Error('aborted')), { once: true });
+      return new Response(stream, { status: 200 });
+    };
+    const r = await speedTest({ seconds: 0.15, streams: 2 });
+    assert.equal(r.ok, true);
+    assert.ok(r.megabytes > 0, 'bytes streamed inside the window must count');
+    assert.ok(r.mbps > 0);
+    const report = await speedTestReport({ seconds: 0.1 });
+    assert.match(report, /^Internet speed: /);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
