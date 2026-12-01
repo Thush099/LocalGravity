@@ -408,3 +408,17 @@ test('read_document extracts plain text and documents and fails cleanly on missi
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('search_files searches a file root instead of reporting no matches', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-'));
+  const file = path.join(tmpRoot, 'package.json');
+  await fs.writeFile(file, '{\n  "name": "localgravity",\n  "version": "1.0.0"\n}\n');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const byContent = await executeToolCall({ name: 'search_files', args: { root: file, query: 'version' } }, ctx);
+  assert.equal(byContent.ok, true);
+  assert.match(byContent.output, /package\.json:3:/);
+  assert.doesNotMatch(byContent.output, /No matches/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});

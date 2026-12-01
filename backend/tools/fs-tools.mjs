@@ -311,9 +311,31 @@ export async function searchFilesTool({ root, query, glob }, opts = {}) {
   const matches = [];
   const extFilter = glob && glob.startsWith('*.') ? glob.slice(1).toLowerCase() : null;
   const MAX_DEPTH = 12;
+  const MAX_MATCHES = 60;
+
+  async function scanFile(full, name) {
+    if (extFilter && !name.toLowerCase().endsWith(extFilter)) return;
+    if (name.toLowerCase().includes(needle)) {
+      matches.push(`${full} (filename match)`);
+    }
+    try {
+      const st = await fs.stat(full);
+      if (st.size > 512 * 1024) return;
+      const text = await fs.readFile(full, 'utf8');
+      if (text.includes('\0')) return;
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length && matches.length < MAX_MATCHES; i++) {
+        if (lines[i].toLowerCase().includes(needle)) {
+          matches.push(`${full}:${i + 1}: ${lines[i].trim().slice(0, 160)}`);
+        }
+      }
+    } catch {
+      // Skip binary/unreadable
+    }
+  }
 
   async function walk(dir, depth = 0) {
-    if (matches.length >= 60) return;
+    if (matches.length >= MAX_MATCHES) return;
     if (depth > MAX_DEPTH) return;
     let entries;
     try {
@@ -322,35 +344,24 @@ export async function searchFilesTool({ root, query, glob }, opts = {}) {
       return;
     }
     for (const entry of entries) {
-      if (matches.length >= 60) break;
+      if (matches.length >= MAX_MATCHES) break;
       if (entry.name === '.git' || entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         await walk(full, depth + 1);
       } else if (entry.isFile()) {
-        if (extFilter && !entry.name.toLowerCase().endsWith(extFilter)) continue;
-        if (entry.name.toLowerCase().includes(needle)) {
-          matches.push(`${full} (filename match)`);
-        }
-        try {
-          const st = await fs.stat(full);
-          if (st.size > 512 * 1024) continue;
-          const text = await fs.readFile(full, 'utf8');
-          if (text.includes('\0')) continue;
-          const lines = text.split(/\r?\n/);
-          for (let i = 0; i < lines.length && matches.length < 60; i++) {
-            if (lines[i].toLowerCase().includes(needle)) {
-              matches.push(`${full}:${i + 1}: ${lines[i].trim().slice(0, 160)}`);
-            }
-          }
-        } catch {
-          // Skip binary/unreadable
-        }
+        await scanFile(full, entry.name);
       }
     }
   }
 
-  await walk(resolvedRoot);
+  // A file is a valid root. Walking it as a directory silently reported "no matches".
+  const rootStat = await fs.stat(resolvedRoot).catch(() => null);
+  if (rootStat?.isFile()) {
+    await scanFile(resolvedRoot, path.basename(resolvedRoot));
+  } else {
+    await walk(resolvedRoot);
+  }
   return {
     ok: true,
     output: matches.length > 0 ? matches.join('\n') : `No matches for "${query}" under ${resolvedRoot}`,
