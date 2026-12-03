@@ -191,10 +191,9 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
   if (destStat && !sameFile && (srcStat.isDirectory() || destStat.isDirectory())) {
     return { ok: false, output: 'move_file cannot overwrite a directory; move the folder to a new destination instead.' };
   }
-  if (destStat && !sameFile) {
-    await fs.rm(resolvedDest, { force: true });
-  }
-
+  // rename(2) replaces an existing destination file atomically. Do not delete it first:
+  // that destroyed the old file even when the rename then failed (a read-only source
+  // folder, for example), losing the destination without performing the move.
   const destDir = path.dirname(resolvedDest);
   const createdDirs = await collectMissingDirs(destDir);
   await fs.mkdir(destDir, { recursive: true });

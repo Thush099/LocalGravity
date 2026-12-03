@@ -274,6 +274,38 @@ test('move_file batch moves many files in one call and reports each result', asy
   assert.equal(await fs.readFile(path.join(dest, 'b.txt'), 'utf8'), 'b');
 });
 
+test('move_file keeps an overwrite destination when the move cannot happen', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-failed-overwrite-'));
+  const lockedSrcDir = path.join(tmpRoot, 'locked-src');
+  t.after(async () => {
+    await fs.chmod(lockedSrcDir, 0o755).catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+  const paths = getRuntimePaths(tmpRoot);
+  const ctx = { paths, cwd: tmpRoot };
+
+  const destDir = path.join(tmpRoot, 'dest');
+  await fs.mkdir(lockedSrcDir);
+  await fs.mkdir(destDir);
+  const src = path.join(lockedSrcDir, 'keep.txt');
+  const dest = path.join(destDir, 'keep.txt');
+  await fs.writeFile(src, 'source survives');
+  await fs.writeFile(dest, 'destination survives');
+
+  // Renaming out of the folder needs write permission on it, so this move fails after the
+  // destination has already been accepted for replacement.
+  await fs.chmod(lockedSrcDir, 0o555);
+  const res = await executeToolCall(
+    { name: 'move_file', args: { source: src, destination: dest, overwrite: true } },
+    ctx
+  );
+  await fs.chmod(lockedSrcDir, 0o755);
+
+  assert.equal(res.ok, false);
+  assert.equal(await fs.readFile(dest, 'utf8'), 'destination survives', 'a failed move must not delete the old destination');
+  assert.equal(await fs.readFile(src, 'utf8'), 'source survives');
+});
+
 test('move_file single move keeps its from/to shape for callers', async (t) => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-moveshape-'));
   t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
