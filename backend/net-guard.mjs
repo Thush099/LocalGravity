@@ -29,17 +29,51 @@ function isPrivateIpv4(ip) {
   return false;
 }
 
-function extractMappedIpv4FromIpv6(ip) {
-  const lower = ip.toLowerCase();
-  // Dotted form: ::ffff:127.0.0.1
-  const dotted = lower.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (dotted) return dotted[1];
-  // Hex form emitted by WHATWG URL parser: ::ffff:7f00:1 or ::ffff:7f00:0001
-  const hex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (hex) {
-    const hi = parseInt(hex[1], 16);
-    const lo = parseInt(hex[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+/**
+ * Expand an IPv6 literal into its eight 16-bit groups, or nil when the text does not parse
+ * as one. An embedded dotted quad (`::ffff:127.0.0.1`) is folded into the final two groups
+ * first, so the transition checks below work on one numeric shape instead of a regex per
+ * notation.
+ */
+function ipv6Groups(rawIp) {
+  let text = rawIp.toLowerCase().split('%')[0];
+  if (text.includes('.')) {
+    const lastColon = text.lastIndexOf(':');
+    const parts = text.slice(lastColon + 1).split('.').map(Number);
+    if (lastColon === -1 || parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    text = `${text.slice(0, lastColon + 1)}${((parts[0] << 8) | parts[1]).toString(16)}:${((parts[2] << 8) | parts[3]).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? head.length !== 8 : missing < 1) return null;
+  const parse = (group) => (/^[0-9a-f]{1,4}$/.test(group) ? parseInt(group, 16) : NaN);
+  const groups = [...head.map(parse), ...new Array(halves.length === 2 ? missing : 0).fill(0), ...tail.map(parse)];
+  return groups.every((group) => Number.isInteger(group) && group >= 0 && group <= 0xffff) ? groups : null;
+}
+
+/**
+ * The IPv4 address an IPv6 transition form tunnels to, or nil for an ordinary address.
+ * IPv4-compatible (`::/96`), IPv4-mapped (`::ffff:0:0/96`), IPv4-translated
+ * (`::ffff:0:0:0/96`), NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) all carry a routable
+ * IPv4 target in their low bits, so a private value there is a private destination.
+ */
+function transitionEmbeddedIpv4(groups) {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+  const low32 = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
+  const firstFourZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0;
+  const firstFiveZero = firstFourZero && g4 === 0;
+  if (firstFourZero && g4 === 0xffff && g5 === 0) return low32; // IPv4-translated
+  if (firstFiveZero && g5 === 0xffff) return low32; // IPv4-mapped
+  if (firstFiveZero && g5 === 0) return g6 === 0 && g7 <= 1 ? null : low32; // IPv4-compatible
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return low32; // NAT64
+  if (g0 === 0x2002) {
+    // 6to4: the IPv4 target is the second and third groups.
+    return `${(g1 >> 8) & 0xff}.${g1 & 0xff}.${(g2 >> 8) & 0xff}.${g2 & 0xff}`;
   }
   return null;
 }
@@ -47,8 +81,11 @@ function extractMappedIpv4FromIpv6(ip) {
 function isPrivateIpv6(rawIp) {
   const ip = rawIp.toLowerCase().split('%')[0];
   if (ip === '::' || ip === '::1') return true;
-  const mappedV4 = extractMappedIpv4FromIpv6(ip);
-  if (mappedV4) return isPrivateIpv4(mappedV4);
+  const parsed = ipv6Groups(ip);
+  if (parsed) {
+    const embeddedV4 = transitionEmbeddedIpv4(parsed);
+    if (embeddedV4) return isPrivateIpv4(embeddedV4);
+  }
   const firstGroup = ip.split(':')[0];
   if (/^f[cd][0-9a-f]{2}$/.test(firstGroup)) return true; // fc00::/7 unique local
   if (/^fe[89ab][0-9a-f]$/.test(firstGroup)) return true; // fe80::/10 link-local

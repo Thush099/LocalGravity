@@ -15,6 +15,9 @@ const loopbackLookup = async () => [{ address: '127.0.0.1', family: 4 }];
 test('assertPublicHttpUrl allows public http/https URLs and blocks private/loopback/IPv6/non-http hosts', () => {
   assert.equal(assertPublicHttpUrl('https://example.com/docs/SKILL.md').hostname, 'example.com');
   assert.equal(assertPublicHttpUrl('http://raw.githubusercontent.com/a/b').hostname, 'raw.githubusercontent.com');
+  // Transition forms that embed a public IPv4 stay allowed: the guard blocks targets, not shapes.
+  assert.equal(assertPublicHttpUrl('http://[64:ff9b::808:808]/').hostname, '[64:ff9b::808:808]');
+  assert.equal(assertPublicHttpUrl('http://[2002:808:808::1]/').hostname, '[2002:808:808::1]');
 
   const blocked = [
     '',
@@ -40,6 +43,11 @@ test('assertPublicHttpUrl allows public http/https URLs and blocks private/loopb
     'http://[fd12:3456::1]/',
     'http://[::ffff:127.0.0.1]/',
     'http://[::ffff:7f00:1]/',
+    // Deprecated and transition IPv6 forms embed an IPv4 target that can route to loopback.
+    'http://[::7f00:1]/',
+    'http://[::ffff:0:7f00:1]/',
+    'http://[64:ff9b::7f00:1]/',
+    'http://[2002:7f00:1::1]/',
     'http://2130706433/',
   ];
 
@@ -106,6 +114,14 @@ test('assertHostResolvesPublic refuses a name that resolves into a private range
     () =>
       assertHostResolvesPublic('v6.example.com', {
         lookup: async () => [{ address: 'fd12:3456::1', family: 6 }],
+      }),
+    /local|private/i
+  );
+  // A DNS answer in a transition form that tunnels to loopback is just as private.
+  await assert.rejects(
+    () =>
+      assertHostResolvesPublic('v6-nat64.example.com', {
+        lookup: async () => [{ address: '64:ff9b::7f00:1', family: 6 }],
       }),
     /local|private/i
   );
