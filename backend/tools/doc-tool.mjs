@@ -22,6 +22,30 @@ async function runTextutil(file) {
   return stdout;
 }
 
+// How far into extracted output we scan for binary markers, and the share of
+// control characters that means "this is not text" rather than "this is noisy text".
+const BINARY_SAMPLE_CHARS = 4096;
+const MAX_CONTROL_RATIO = 0.1;
+
+/**
+ * True when extracted output is really binary data wearing a text costume: an
+ * embedded NUL byte, or more than 10% control characters (tab, newline and CR
+ * excepted). textutil happily "converts" a PNG or a corrupt archive and exits 0
+ * with NUL-filled mojibake, so every extraction path is checked before the model
+ * ever sees the result.
+ */
+export function looksBinary(text) {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  const sample = text.slice(0, BINARY_SAMPLE_CHARS);
+  if (sample.includes('\u0000')) return true;
+  let controls = 0;
+  for (let i = 0; i < sample.length; i += 1) {
+    const code = sample.charCodeAt(i);
+    if (code < 32 && code !== 9 && code !== 10 && code !== 13) controls += 1;
+  }
+  return controls / sample.length > MAX_CONTROL_RATIO;
+}
+
 /**
  * Extract readable text from a document (Word, RTF, ODT, HTML, webarchive, plain
  * text, and PDF when a local extractor is available). read_file only handles UTF-8
@@ -80,6 +104,13 @@ export async function readDocumentTool({ path: docPath, max_chars = 12000 }, opt
         return { ok: false, output: `Unsupported document type ".${ext}". Supported: ${SUPPORTED_LABEL}.` };
       }
     }
+  }
+
+  if (looksBinary(text)) {
+    return {
+      ok: false,
+      output: `That file is not readable text: ${resolved} looks like binary data (or a corrupt document), not a document. Supported: ${SUPPORTED_LABEL}.`,
+    };
   }
 
   const cleaned = String(text || '').replace(/\n{3,}/g, '\n\n').trim();

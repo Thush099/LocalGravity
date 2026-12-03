@@ -417,6 +417,20 @@ test('read_document extracts plain text and documents and fails cleanly on missi
     assert.equal(dir.ok, false);
     assert.match(dir.output, /folder, not a document/);
 
+    // Binary files are not documents: textutil exits 0 on a PNG and hands back NUL
+    // mojibake, which used to be returned as "text" with ok: true.
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+    await fs.writeFile(path.join(tmpRoot, 'image.dat'), pngBytes);
+    const binary = await executeToolCall({ name: 'read_document', args: { path: 'image.dat' } }, ctx);
+    assert.equal(binary.ok, false);
+    assert.match(binary.output, /binary data/);
+
+    // The plain-text fast path is guarded too, not just textutil.
+    await fs.writeFile(path.join(tmpRoot, 'blob.txt'), pngBytes);
+    const binaryText = await executeToolCall({ name: 'read_document', args: { path: 'blob.txt' } }, ctx);
+    assert.equal(binaryText.ok, false);
+    assert.match(binaryText.output, /binary data/);
+
     // No path argument at all: an honest "needs a file path", not the old fall-through
     // that resolved to the cwd and misreported it as "a folder, not a document".
     const argless = await executeToolCall({ name: 'read_document', args: {} }, ctx);
