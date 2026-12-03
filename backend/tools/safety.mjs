@@ -52,6 +52,10 @@ const SAFE_GIT_BRANCH_FLAGS = new Set([
 ]);
 const SAFE_OLLAMA_SUBVERBS = new Set(['list', 'ps', 'show', '--version']);
 const SIPS_READ_FLAGS = new Set(['-g', '--getProperty', '-X', '--xml', '-1', '--oneLine']);
+// Flags that keep `git diff`/`log`/`show` from being read-only: `--output=<file>` writes
+// the patch to disk, and `--ext-diff` / `--textconv` run external helpers named by the
+// repository's own config, so a hostile clone can turn them into code execution.
+const GIT_WRITE_OR_EXEC_FLAGS = /^--(?:output=|output$|ext-diff$|textconv$)/;
 
 const CATASTROPHIC_PATTERNS = [
   { re: /(?:^|[\s;|&`(])sudo\s+[^\n]*rm\b.*(?:\/|\*|~|\$HOME)/i, reason: 'Privileged recursive/broad delete is blocked.' },
@@ -215,6 +219,13 @@ export function classifyCommand(command, extraAllowedVerbs = []) {
 
   if (verb === 'git') {
     if (SAFE_GIT_SUBVERBS.has(sub)) {
+      const writeFlag = tokens.slice(2).find((arg) => GIT_WRITE_OR_EXEC_FLAGS.test(arg));
+      if (writeFlag) {
+        return {
+          level: 'risky',
+          reason: `git ${writeFlag} writes a file or runs an external helper and requires approval.`,
+        };
+      }
       return { level: 'readonly', reason: `Read-only git ${sub}.` };
     }
     if (sub === 'branch') {

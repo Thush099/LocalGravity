@@ -33,6 +33,14 @@ test('safety classifier blocks catastrophic commands and rejects shell-chaining 
   assert.equal(classifyCommand('sips -g pixelWidth -g pixelHeight photo.jpg').level, 'readonly');
   assert.equal(classifyCommand('git branch -D main').level, 'risky');
   assert.equal(classifyCommand('git branch feature-new').level, 'risky');
+  // Read-only git subcommands can still write or execute through these flags.
+  assert.equal(classifyCommand('git log --output=/tmp/log.txt').level, 'risky');
+  assert.equal(classifyCommand('git diff --output /tmp/diff.txt').level, 'risky');
+  assert.equal(classifyCommand('git show --ext-diff').level, 'risky');
+  assert.equal(classifyCommand('git diff --textconv HEAD~1').level, 'risky');
+  // Patch-text formatting options stay read-only.
+  assert.equal(classifyCommand('git log --stat -1').level, 'readonly');
+  assert.equal(classifyCommand('git diff --output-indicator-new=+').level, 'readonly');
   assert.equal(classifyCommand('rm -rf "/"').level, 'catastrophic');
   assert.equal(classifyCommand('rm -rf "$HOME"').level, 'catastrophic');
   assert.equal(classifyCommand('rm -rf ~/*').level, 'catastrophic');
