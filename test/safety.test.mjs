@@ -46,6 +46,16 @@ test('safety classifier blocks catastrophic commands and rejects shell-chaining 
   assert.equal(classifyCommand('rm -rf ~/*').level, 'catastrophic');
   assert.equal(classifyCommand('/bin/rm -rf /').level, 'catastrophic');
   assert.equal(classifyCommand('find ~ -delete').level, 'catastrophic');
+  // Paths that only reach a protected root after resolving `..`, `~`, or `$HOME`
+  // stay catastrophically blocked instead of decaying to merely "risky".
+  assert.equal(classifyCommand('rm -rf /Users/example/../..').level, 'catastrophic');
+  assert.equal(classifyCommand('rm -rf ~/..').level, 'catastrophic');
+  assert.equal(classifyCommand('rm -rf "$HOME/../.."').level, 'catastrophic');
+  assert.equal(classifyCommand('rm -rf /usr/../..').level, 'catastrophic');
+  assert.equal(classifyCommand('find /Users/example/../.. -delete').level, 'catastrophic');
+  // Ordinary scratch deletes are still confirmed rather than blocked.
+  assert.equal(classifyCommand('rm -rf /tmp/lg-scratch').level, 'risky');
+  assert.equal(classifyCommand('rm -rf build/../dist').level, 'risky');
 });
 
 test('evaluateToolSafety enforces ask, auto, and headless allowAutoRun policies', () => {

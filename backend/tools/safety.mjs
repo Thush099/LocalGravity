@@ -67,6 +67,27 @@ const CATASTROPHIC_PATTERNS = [
 
 const DANGEROUS_ROOT_TARGET_RE = /^(?:\/+\*?|\.\.?|~\/*\*?|~\/\.\*|\$HOME\/*\*?|\$\{HOME\}\/*\*?|\/Users(?:\/\*|\/[A-Za-z0-9_.-]+)?\/*\*?|\/System\S*|\/Applications\S*|\/Library\S*)$/;
 
+/**
+ * Resolve a delete target the way the shell would before the danger check. Without
+ * this, `rm -rf /Users/me/../..` (which deletes /Users) or `rm -rf /usr/../..`
+ * only decayed to "risky" and could be approved, while the same root spelled
+ * directly is permanently blocked.
+ */
+function canonicalDeleteTarget(token) {
+  let value = token;
+  if (value === '~' || value.startsWith('~/')) {
+    value = expandUserPath(value);
+  } else if (/^\$\{?HOME\}?(?:\/|$)/.test(value)) {
+    value = expandUserPath('~' + value.replace(/^\$\{?HOME\}?/, ''));
+  }
+  const absolute = path.isAbsolute(value) ? value : path.resolve(process.cwd(), value);
+  return path.resolve(absolute);
+}
+
+function isDangerousDeleteTarget(token) {
+  return DANGEROUS_ROOT_TARGET_RE.test(token) || DANGEROUS_ROOT_TARGET_RE.test(canonicalDeleteTarget(token));
+}
+
 function isCatastrophicTokenized(segmentTokens) {
   if (segmentTokens.length === 0) return null;
   const verb = path.basename(segmentTokens[0]);
@@ -77,7 +98,7 @@ function isCatastrophicTokenized(segmentTokens) {
       (f) => /^-[a-zA-Z]*[rRfF]/.test(f) || f === '--recursive' || f === '--force'
     );
     const targets = segmentTokens.slice(1).filter((t) => !t.startsWith('-'));
-    if (hasRecursiveOrForce && targets.some((t) => DANGEROUS_ROOT_TARGET_RE.test(t))) {
+    if (hasRecursiveOrForce && targets.some(isDangerousDeleteTarget)) {
       return 'Catastrophic recursive deletion target is permanently blocked.';
     }
   }
@@ -85,7 +106,7 @@ function isCatastrophicTokenized(segmentTokens) {
   if (verb === 'find') {
     const hasDelete = segmentTokens.includes('-delete') || /-(?:exec|execdir)\b/.test(segmentTokens.join(' ')) && segmentTokens.includes('rm');
     const targets = segmentTokens.slice(1).filter((t) => !t.startsWith('-') && t !== '!' && t !== '(' && t !== ')');
-    if (hasDelete && targets.some((t) => DANGEROUS_ROOT_TARGET_RE.test(t))) {
+    if (hasDelete && targets.some(isDangerousDeleteTarget)) {
       return 'Catastrophic find deletion on root/home is permanently blocked.';
     }
   }
