@@ -213,7 +213,7 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
   return { ok: true, output: `Moved ${kind} ${resolvedSource} -> ${resolvedDest}`, from: resolvedSource, to: resolvedDest, createdDirs };
 }
 
-function normalizeMoveItem(item = {}, fallbackOverwrite = false) {
+export function normalizeMoveItem(item = {}, fallbackOverwrite = false) {
   return {
     source: item.source ?? item.from ?? item.src ?? item.file ?? item.path,
     destination: item.destination ?? item.to ?? item.dest ?? item.target,

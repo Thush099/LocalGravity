@@ -8,7 +8,7 @@ import { recordFileMove, undoFileMoves } from '../state/file-journal.mjs';
 import { runAppleScriptTool } from './applescript-tool.mjs';
 import { calculateTool } from './calc-tool.mjs';
 import { runCommandTool } from './exec-tool.mjs';
-import { buildCompactDiff, editFileTool, listDir, moveFileTool, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
+import { buildCompactDiff, editFileTool, listDir, moveFileTool, normalizeMoveItem, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
 import { inspectMediaTool } from './media-tool.mjs';
 import { downloadMediaTool } from './download-tool.mjs';
 import { readDocumentTool } from './doc-tool.mjs';
@@ -840,6 +840,12 @@ const HARMLESS_ACTION_TOOLS = new Set([
   'set_reminder',
 ]);
 
+/** The source/destination pairs a move_file call acts on, batch form included. */
+function moveFilePairs(args) {
+  const items = Array.isArray(args.moves) && args.moves.length > 0 ? args.moves : [args];
+  return items.map((item) => normalizeMoveItem(item || {}));
+}
+
 /**
  * Evaluate whether a tool call should auto-run, pause for approval, or be blocked.
  */
@@ -954,10 +960,14 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   if (name === 'move_file') {
-    // A move touches both paths: frictionless only when source and destination are app-managed.
-    const sourceInfo = classifyFileWrite(args.source || '', skillsDir, knowledgeDir);
-    const destInfo = classifyFileWrite(args.destination || '', skillsDir, knowledgeDir);
-    if (sourceInfo.autoAllowInAskMode && destInfo.autoAllowInAskMode) {
+    // A move touches both paths: frictionless only when every source and destination is app-managed.
+    const pairs = moveFilePairs(args);
+    const allManaged = pairs.every(({ source, destination }) => {
+      const sourceInfo = classifyFileWrite(source || '', skillsDir, knowledgeDir);
+      const destInfo = classifyFileWrite(destination || '', skillsDir, knowledgeDir);
+      return sourceInfo.autoAllowInAskMode && destInfo.autoAllowInAskMode;
+    });
+    if (allManaged) {
       return { decision: 'allow' };
     }
     if (isHeadless) {
@@ -965,12 +975,17 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
         ? { decision: 'allow' }
         : { decision: 'block', reason: 'Scheduled audit mode does not allow moving external files.' };
     }
-    return safetyMode === 'auto'
-      ? { decision: 'allow' }
-      : {
-          decision: 'ask',
-          reason: `Move file: ${expandUserPath(args.source || '')} -> ${expandUserPath(args.destination || '')}`,
-        };
+    if (safetyMode === 'auto') {
+      return { decision: 'allow' };
+    }
+    const shown = pairs
+      .slice(0, 5)
+      .map(({ source, destination }) => `${expandUserPath(source || '')} -> ${expandUserPath(destination || '')}`);
+    const suffix = pairs.length > shown.length ? ` (+${pairs.length - shown.length} more)` : '';
+    return {
+      decision: 'ask',
+      reason: pairs.length === 1 ? `Move file: ${shown[0]}` : `Move ${pairs.length} files: ${shown.join('; ')}${suffix}`,
+    };
   }
 
   if (name === 'undo_file_moves') {
@@ -998,7 +1013,9 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} })
 
   if (name === 'run_command') return String(args.command || '');
   if (name === 'move_file') {
-    return `Move ${expandUserPath(args.source || '')} -> ${expandUserPath(args.destination || '')}`;
+    return moveFilePairs(args)
+      .map(({ source, destination }) => `Move ${expandUserPath(source || '')} -> ${expandUserPath(destination || '')}`)
+      .join('\n');
   }
   if (name === 'undo_file_moves') {
     return `Undo ${Math.max(1, Number(args.count) || 1)} recent file move(s), restoring files to their original paths.`;
