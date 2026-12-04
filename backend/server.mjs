@@ -237,15 +237,47 @@ function isSameOriginRequest(req) {
   return parsed.host === host;
 }
 
-function htmlToText(raw) {
-  return String(raw || '')
+const HTML_ENTITIES = Object.freeze({
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  mdash: '\u2014',
+  ndash: '\u2013',
+  hellip: '\u2026',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  middot: '\u00b7',
+  bull: '\u2022',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+});
+
+// One pass, so `&amp;lt;` stays the literal text `&lt;` instead of being decoded twice.
+function decodeHtmlEntities(value) {
+  return String(value).replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{0,31}));/gi, (match, dec, hex, name) => {
+    if (dec || hex) {
+      const codePoint = dec ? Number(dec) : parseInt(hex, 16);
+      if (!Number.isInteger(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) return match;
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) return match;
+      return String.fromCodePoint(codePoint);
+    }
+    const resolved = HTML_ENTITIES[name.toLowerCase()];
+    return resolved === undefined ? match : resolved;
+  });
+}
+
+export function htmlToText(raw) {
+  const stripped = String(raw || '')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+    .replace(/<[^>]+>/g, ' ');
+  return decodeHtmlEntities(stripped)
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

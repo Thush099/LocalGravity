@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getRuntimePaths } from '../backend/state/paths.mjs';
 import { buildLaunchAgentPlist } from '../backend/automations.mjs';
-import { createAgentServer } from '../backend/server.mjs';
+import { createAgentServer, htmlToText } from '../backend/server.mjs';
 
 test('model warm-up endpoint schedules only the configured Ollama model and coalesces concurrent requests', async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-warmup-'));
@@ -636,4 +636,22 @@ test('POST /api/sessions/:id/compact reports passes and token savings for the UI
     await srv.stop().catch(() => {});
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('imported page text decodes character references instead of keeping them literal', async () => {
+  assert.equal(htmlToText('<p>it&#39;s a &quot;quote&quot;</p>'), 'it\'s a "quote"');
+  assert.equal(htmlToText('<p>caf&#233; &#x2014; na&#239;ve</p>'), 'café — naïve');
+  assert.equal(htmlToText('<p>a &amp; b</p>'), 'a & b');
+  assert.equal(htmlToText('<p>&mdash; &rsquo; &nbsp; spaced</p>'), '— ’ spaced');
+  assert.equal(htmlToText('<script>bad()</script><style>x{}</style><p>kept</p>'), 'kept');
+});
+
+test('an escaped entity in page text survives a single decode pass', async () => {
+  // Escaped markup (&amp;lt;) must read as &lt;, not turn back into a tag after decoding.
+  assert.equal(htmlToText('<p>&amp;lt;b&amp;gt; stays literal</p>'), '&lt;b&gt; stays literal');
+  assert.equal(htmlToText('<p>&amp;amp; stays escaped</p>'), '&amp; stays escaped');
+});
+
+test('invalid character references stay literal instead of crashing the import', async () => {
+  assert.equal(htmlToText('<p>&#xD800; &bogus; &#9999999;</p>'), '&#xD800; &bogus; &#9999999;');
 });
