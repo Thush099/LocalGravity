@@ -1177,9 +1177,12 @@ export function createAgentServer({
             Connection: 'keep-alive',
           });
           res.flushHeaders();
+          // A write can land after the client is gone; without a listener the socket
+          // error would reach the process and take the whole server down with it.
+          res.on('error', () => {});
 
           const emitSse = (event) => {
-            if (!res.writableEnded) {
+            if (!res.writableEnded && !res.destroyed) {
               res.write(`data: ${JSON.stringify(event)}\n\n`);
             }
           };
@@ -1222,7 +1225,10 @@ export function createAgentServer({
           const runEntry = { abortController, approvals, donePromise };
           activeRuns.set(sessionId, runEntry);
 
-          req.on('close', () => {
+          // A request's 'close' fires when its body has been read, not when the client
+          // leaves, so it never reports an abandoned stream. The response's own 'close'
+          // is the disconnect signal: abort the run instead of generating for nobody.
+          res.on('close', () => {
             if (!res.writableEnded) {
               abortController.abort();
               resolveRunApprovals(runEntry, 'Client disconnected.');
