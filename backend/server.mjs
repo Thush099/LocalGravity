@@ -390,6 +390,7 @@ export function createAgentServer({
   ensureOllamaFn = ensureOllamaRunning,
   warmModelFn = warmOllamaModel,
   unloadModelsFn = unloadOllamaModels,
+  pullOllamaModelFn = pullOllamaModel,
   runAgentTurnFn = runAgentTurn,
   gatherBriefingFn = null,
 } = {}) {
@@ -1635,15 +1636,29 @@ export function createAgentServer({
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
         });
+        res.flushHeaders();
+        // A quit app, a reloaded window, or a dropped SSE connection leaves nobody
+        // reading the progress, but the pull would otherwise keep downloading
+        // gigabytes in the background with no way to see or stop it. Bind the
+        // download to the client connection instead.
+        const pullAbort = new AbortController();
+        // The response close is the reliable disconnect signal: the request body is already
+        // consumed here, so the request stream's own close event may have fired before
+        // this handler existed.
+        res.on('close', () => {
+          if (!res.writableEnded) pullAbort.abort();
+        });
+        res.on('error', () => {});
+        const emitPull = (payload) => {
+          if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        };
         try {
-          await pullOllamaModel(body.name, (evt) => {
-            if (!res.writableEnded) res.write(`data: ${JSON.stringify(evt)}\n\n`);
-          });
-          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ status: 'success', done: true })}\n\n`);
+          await pullOllamaModelFn(body.name, emitPull, undefined, { signal: pullAbort.signal });
+          emitPull({ status: 'success', done: true });
         } catch (err) {
-          if (!res.writableEnded) res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
+          if (err?.name !== 'AbortError') emitPull({ error: err.message });
         } finally {
-          if (!res.writableEnded) res.end();
+          if (!res.writableEnded && !res.destroyed) res.end();
         }
         return;
       }

@@ -320,16 +320,17 @@ export async function ensureOllamaRunning(baseUrl = DEFAULT_OLLAMA_URL, options 
   throw new Error('Ollama is installed but did not start responding on 127.0.0.1:11434.');
 }
 
-export async function pullOllamaModel(name, onProgress, baseUrl = DEFAULT_OLLAMA_URL) {
+export async function pullOllamaModel(name, onProgress, baseUrl = DEFAULT_OLLAMA_URL, { signal } = {}) {
   const endpoint = `${baseUrl}/api/pull`;
   const bodyStr = JSON.stringify({ name, stream: true });
   const res =
     globalThis.fetch === NATIVE_FETCH && isLocalHttpUrl(endpoint)
-      ? await postLocalHttpStream(endpoint, bodyStr)
+      ? await postLocalHttpStream(endpoint, bodyStr, signal)
       : await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: bodyStr,
+          signal,
         });
   if (!res.ok) {
     const errText = await res.text();

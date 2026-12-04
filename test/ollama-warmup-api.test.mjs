@@ -122,3 +122,72 @@ test('Ollama warm-up status reports pending, failed, and successful model loads'
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('closing the model pull connection stops the download', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-pull-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'pull-test-token';
+  const pullNames = [];
+  let pullSignal;
+  let resolveAborted;
+  const aborted = new Promise((resolve) => {
+    resolveAborted = resolve;
+  });
+  const srv = createAgentServer({
+    authToken,
+    paths,
+    agendaNotifications: false,
+    pullOllamaModelFn: (name, _onProgress, _baseUrl, options) => {
+      pullNames.push(name);
+      pullSignal = options?.signal;
+      // Without a signal the download could never be stopped: never settle, like a real
+      // pull that runs on after the window that started it is gone.
+      if (!pullSignal) return new Promise(() => {});
+      return new Promise((_resolve, reject) => {
+        pullSignal.addEventListener(
+          'abort',
+          () => {
+            resolveAborted();
+            const err = new Error('pull cancelled');
+            err.name = 'AbortError';
+            reject(err);
+          },
+          { once: true }
+        );
+      });
+    },
+  });
+
+  try {
+    const { port } = await srv.start();
+    const base = 'http://127.0.0.1:' + port;
+    const client = new AbortController();
+    const response = await fetch(base + '/api/models/ollama/pull', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ name: 'qwen3.5:9b' }),
+      signal: client.signal,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(pullNames, ['qwen3.5:9b']);
+    assert.equal(pullSignal?.aborted, false);
+
+    // Quitting the app or reloading the window drops the SSE connection mid-pull.
+    client.abort();
+    let timer;
+    try {
+      await Promise.race([
+        aborted,
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('the pull kept running after the client left')), 2000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(pullSignal.aborted, true);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
