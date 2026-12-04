@@ -398,15 +398,31 @@ export async function searchFilesTool({ root, query, glob }, opts = {}) {
     }
   }
 
-  // A file is a valid root. Walking it as a directory silently reported "no matches".
+  // Walking a missing path readdir-failed silently and reported "No matches", which reads
+  // as a completed search over an existing folder. Report the path error instead.
   const rootStat = await fs.stat(resolvedRoot).catch(() => null);
-  if (rootStat?.isFile()) {
-    await scanFile(resolvedRoot, path.basename(resolvedRoot));
-  } else {
-    await walk(resolvedRoot);
+  if (!rootStat) {
+    return {
+      ok: false,
+      output: `Path does not exist: ${resolvedRoot}. Check the root argument, or use list_dir on its parent to find the right path.`,
+    };
   }
-  return {
-    ok: true,
-    output: matches.length > 0 ? matches.join('\n') : `No matches for "${query}" under ${resolvedRoot}`,
-  };
+  if (rootStat.isFile()) {
+    await scanFile(resolvedRoot, path.basename(resolvedRoot));
+  } else if (rootStat.isDirectory()) {
+    await walk(resolvedRoot);
+  } else {
+    return {
+      ok: false,
+      output: `${resolvedRoot} is not a regular file or directory, so there is nothing to search.`,
+    };
+  }
+  if (matches.length === 0) {
+    return { ok: true, output: `No matches for "${query}" under ${resolvedRoot}` };
+  }
+  // The cap truncates silently today, so a query with more hits looks like it has exactly 60.
+  const capped = matches.length >= MAX_MATCHES
+    ? `\n\n(Stopped at the ${MAX_MATCHES}-match cap; results may be incomplete. Narrow the root, query, or glob.)`
+    : '';
+  return { ok: true, output: `${matches.join('\n')}${capped}` };
 }

@@ -478,6 +478,35 @@ test('search_files searches a file root instead of reporting no matches', async 
   await fs.rm(tmpRoot, { recursive: true, force: true });
 });
 
+test('search_files explains a missing root instead of reporting no matches', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-missing-'));
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const missing = await executeToolCall(
+    { name: 'search_files', args: { root: path.join(tmpRoot, 'gone'), query: 'needle' } },
+    ctx,
+  );
+  assert.equal(missing.ok, false);
+  assert.match(missing.output, /Path does not exist/);
+  assert.doesNotMatch(missing.output, /No matches/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
+
+test('search_files says when results hit the match cap', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-cap-'));
+  const body = Array.from({ length: 80 }, (_, i) => `needle ${i + 1}`).join('\n');
+  await fs.writeFile(path.join(tmpRoot, 'many.txt'), `${body}\n`);
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const capped = await executeToolCall({ name: 'search_files', args: { root: tmpRoot, query: 'needle' } }, ctx);
+  assert.equal(capped.ok, true);
+  assert.match(capped.output, /60-match cap/);
+  assert.match(capped.output, /many\.txt:60:/);
+  assert.doesNotMatch(capped.output, /many\.txt:61:/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
 test('read_file explains bad ranges instead of returning an empty success', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-readrange-'));
   const file = path.join(tmpRoot, 'a.txt');
