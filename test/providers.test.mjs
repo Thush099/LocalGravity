@@ -272,6 +272,34 @@ test('fetchWithRetry recovers from transient network failures and never retries 
   assert.equal(abortAttempts, 1);
 });
 
+test('fetchWithRetry stops waiting for the backoff as soon as the caller aborts', async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  const throttled = async () => {
+    attempts += 1;
+    return new Response('busy', { status: 503 });
+  };
+
+  const started = Date.now();
+  const pending = fetchWithRetry(
+    throttled,
+    'http://mock.test',
+    { signal: controller.signal },
+    { maxRetries: 1, baseDelayMs: 1500 }
+  );
+  const aborter = setTimeout(() => controller.abort(), 20);
+
+  try {
+    await assert.rejects(() => pending, (error) => error.name === 'AbortError');
+  } finally {
+    clearTimeout(aborter);
+  }
+
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 500, 'abort should cut the backoff short, took ' + elapsed + 'ms');
+  assert.equal(attempts, 1);
+});
+
 test('openai-compatible adapter recovers from a 429 before streaming', async () => {
   const origFetch = globalThis.fetch;
   let attempts = 0;

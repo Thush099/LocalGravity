@@ -32,11 +32,40 @@ export function retryDelayMs(response, attempt, baseDelayMs, now = Date.now()) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The error a cancelled caller should see, keeping the signal's own reason when it has one. */
+function abortError(signal) {
+  if (signal?.reason instanceof Error) return signal.reason;
+  const error = new Error('The operation was aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+/**
+ * Wait the requested delay, but stop waiting the moment the caller aborts. Without this
+ * a cancel during the backoff — up to MAX_DELAY_MS — went unnoticed until the timer
+ * fired, so a stopped turn kept a provider request pending for seconds after the user
+ * asked it to end.
+ */
+function waitForRetry(ms, signal) {
+  if (!signal || typeof signal.addEventListener !== 'function') return sleep(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 /**
  * Fetch a provider endpoint, retrying on 429/5xx and on transient network failures
  * (reset socket, refused connection, DNS blip) so a hiccup does not surface as a failed
  * agent turn. The request body is a string, so the exact same payload can be replayed
- * safely. The caller's own cancellation (AbortError) is never retried.
+ * safely. The caller's own cancellation (AbortError) is never retried, and an abort
+ * during a backoff ends the call at once instead of waiting the delay out.
  */
 export async function fetchWithRetry(
   fetchImpl,
@@ -55,7 +84,8 @@ export async function fetchWithRetry(
       // same way. An abort is the caller cancelling, so it is rethrown immediately.
       const aborted = options.signal?.aborted || error?.name === 'AbortError';
       if (aborted || attempt >= maxRetries) throw error;
-      await sleep(retryDelayMs(null, attempt, baseDelayMs));
+      await waitForRetry(retryDelayMs(null, attempt, baseDelayMs), options.signal);
+      if (options.signal?.aborted) throw abortError(options.signal);
       continue;
     }
 
@@ -69,10 +99,10 @@ export async function fetchWithRetry(
     }
     const delay = retryDelayMs(response, attempt, baseDelayMs);
     if (delay > 0) {
-      await sleep(delay);
+      await waitForRetry(delay, options.signal);
     }
-    if (options.signal?.aborted) {
-      return response;
-    }
+    // A cancel during the wait ends the call instead of handing back a 429/5xx the
+    // caller would report as a provider failure.
+    if (options.signal?.aborted) throw abortError(options.signal);
   }
 }
