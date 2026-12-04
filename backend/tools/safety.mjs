@@ -65,6 +65,11 @@ const CATASTROPHIC_PATTERNS = [
   { re: /(?:chmod|chown)\s+[^\n]*-R\s+[^\n]*\s+(?:\/+|~|\$HOME)(?:\s|$)/i, reason: 'Recursive permission change on root/home is blocked.' },
 ];
 
+// `$HOME`, `${HOME}`, and shell parameter expansions of it (`${HOME:-/tmp}`,
+// `${HOME%/*}`) all name the home directory. Canonicalize them like `~` so a
+// broad delete cannot decay to a relative path that merely asks for approval.
+const HOME_VAR_RE = /^\$(?:HOME\b|\{HOME(?=[}:%#/^,:?=+~@-])[^}]*\})/;
+
 const DANGEROUS_ROOT_TARGET_RE = /^(?:\/+\*?|\.\.?|~\/*\*?|~\/\.\*|\$HOME\/*\*?|\$\{HOME\}\/*\*?|\/Users(?:\/\*|\/[A-Za-z0-9_.-]+)?\/*\*?|\/System\S*|\/Applications\S*|\/Library\S*)$/;
 
 /**
@@ -77,8 +82,8 @@ function canonicalDeleteTarget(token) {
   let value = token;
   if (value === '~' || value.startsWith('~/')) {
     value = expandUserPath(value);
-  } else if (/^\$\{?HOME\}?(?:\/|$)/.test(value)) {
-    value = expandUserPath('~' + value.replace(/^\$\{?HOME\}?/, ''));
+  } else if (HOME_VAR_RE.test(value)) {
+    value = expandUserPath('~' + value.replace(HOME_VAR_RE, ''));
   }
   const absolute = path.isAbsolute(value) ? value : path.resolve(process.cwd(), value);
   return path.resolve(absolute);
