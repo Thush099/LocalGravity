@@ -406,6 +406,15 @@ test('read_document extracts plain text and documents and fails cleanly on missi
     assert.equal(plain.ok, true);
     assert.match(plain.output, /Line one/);
     assert.match(plain.output, /truncated/);
+    // A huge plain-text file is read with a bounded prefix instead of being slurped
+    // into memory whole; the note is honest that the total is only a lower bound.
+    await fs.writeFile(path.join(tmpRoot, 'big.log'), 'Big doc start\n' + 'y'.repeat(9 * 1024 * 1024));
+    const bigLog = await executeToolCall({ name: 'read_document', args: { path: 'big.log', max_chars: 200 } }, ctx);
+    assert.equal(bigLog.ok, true);
+    assert.match(bigLog.output, /Big doc start/);
+    assert.match(bigLog.output, /truncated; document has more than \d+ characters/);
+    const extracted = Number((bigLog.output.match(/extracted (\d+) characters/) || [])[1]);
+    assert.ok(extracted > 0 && extracted < 100_000, `extracted ${extracted} characters should stay bounded`);
 
     // Missing file.
     const missing = await executeToolCall({ name: 'read_document', args: { path: 'ghost.docx' } }, ctx);
