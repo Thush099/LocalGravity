@@ -94,6 +94,57 @@ test('updateAutomationRecord refuses to write without the automations lock', asy
   }
 });
 
+test('a failed schedule load restores the previous launch agent', async () => {
+  const id = 'auto-restore';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-restore-'));
+  const paths = {
+    root,
+    automationsFile: path.join(root, 'automations.json'),
+    launchAgentsDir: path.join(root, 'LaunchAgents'),
+  };
+  const plistPath = path.join(paths.launchAgentsDir, `com.localgravity.${id}.plist`);
+  const previousPlist = '<plist version="1.0"><dict><key>Label</key><string>old</string></dict></plist>\n';
+  const calls = [];
+  try {
+    await fs.mkdir(paths.launchAgentsDir, { recursive: true });
+    await fs.writeFile(plistPath, previousPlist);
+    await saveAutomations(
+      [{
+        id,
+        name: 'Nightly',
+        prompt: 'x',
+        schedule: { enabled: true, frequency: 'daily', hour: 8, minute: 0 },
+        allowAutoRun: false,
+      }],
+      paths
+    );
+
+    const unload = async () => { calls.push('unload'); };
+    const load = async () => {
+      calls.push('load');
+      if (calls.filter((call) => call === 'load').length === 1) {
+        throw new Error('launchctl load failed');
+      }
+    };
+
+    await assert.rejects(
+      () => setAutomationSchedule(
+        id,
+        { enabled: true, frequency: 'daily', hour: 9 },
+        paths,
+        { unload, load }
+      ),
+      /launchctl load failed/
+    );
+    assert.deepEqual(calls, ['unload', 'load', 'unload', 'load'], 'the failed agent is unloaded before the previous one is reloaded');
+    assert.equal(await fs.readFile(plistPath, 'utf8'), previousPlist, 'the previous plist is restored');
+    const [stored] = await loadAutomations(paths);
+    assert.equal(stored.schedule.hour, 8, 'the stored schedule still matches the running agent');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('setAutomationSchedule refuses an unsafe id before touching launchd files', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-id-'));
   const paths = {

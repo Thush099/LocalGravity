@@ -204,7 +204,12 @@ export function normalizeScheduleConfig(raw = {}, existing = null) {
   };
 }
 
-export async function setAutomationSchedule(id, scheduleConfig, paths = getRuntimePaths()) {
+export async function setAutomationSchedule(
+  id,
+  scheduleConfig,
+  paths = getRuntimePaths(),
+  { unload = launchctlUnload, load = launchctlLoad } = {}
+) {
   if (!isSafeAutomationId(id)) throw new Error('Invalid automation id.');
   const initialList = await loadAutomations(paths);
   const existing = initialList.find((a) => a.id === id);
@@ -216,51 +221,73 @@ export async function setAutomationSchedule(id, scheduleConfig, paths = getRunti
   const plistPath = path.join(paths.launchAgentsDir, `${label}.plist`);
   const enabled = Boolean(scheduleConfig?.enabled);
 
-  await launchctlUnload(plistPath);
+  // Keep the current agent so a failed rewrite or load cannot silently stop a schedule
+  // while the stored record still advertises it.
+  const previousPlist = await fs.readFile(plistPath, 'utf8').catch(() => null);
+  await unload(plistPath);
 
-  if (!enabled) {
-    await fs.rm(plistPath, { force: true }).catch(() => {});
-    return updateAutomationRecord(
+  try {
+    if (!enabled) {
+      await fs.rm(plistPath, { force: true }).catch(() => {});
+      return await updateAutomationRecord(
+        id,
+        (cur) => ({
+          ...cur,
+          schedule: { enabled: false },
+          allowAutoRun: Boolean(scheduleConfig?.allowAutoRun ?? cur.allowAutoRun),
+        }),
+        paths
+      );
+    }
+
+    const logDir = path.join(paths.root, 'logs');
+    await fs.mkdir(paths.launchAgentsDir, { recursive: true });
+    await fs.mkdir(logDir, { recursive: true });
+
+    const schedulePayload = normalizeScheduleConfig(scheduleConfig, existing);
+
+    const plist = buildLaunchAgentPlist({
+      id,
+      label,
+      logDir,
+      ...(schedulePayload.frequency === 'hourly'
+        ? { intervalSeconds: 3600 }
+        : schedulePayload.frequency === 'custom' && schedulePayload.intervalSeconds
+          ? { intervalSeconds: schedulePayload.intervalSeconds }
+          : { calendarInterval: { Hour: schedulePayload.hour, Minute: schedulePayload.minute } }),
+    });
+
+    await fs.writeFile(plistPath, plist, 'utf8');
+    await load(plistPath);
+
+    return await updateAutomationRecord(
       id,
       (cur) => ({
         ...cur,
-        schedule: { enabled: false },
-        allowAutoRun: Boolean(scheduleConfig?.allowAutoRun ?? cur.allowAutoRun),
+        schedule: schedulePayload,
+        allowAutoRun: schedulePayload.allowAutoRun,
+        plistPath,
       }),
       paths
     );
+  } catch (err) {
+    try {
+      await unload(plistPath);
+    } catch {
+      // The new agent may not be loaded; still restore the previous plist below.
+    }
+    try {
+      if (previousPlist == null) {
+        await fs.rm(plistPath, { force: true });
+      } else {
+        await fs.writeFile(plistPath, previousPlist, 'utf8');
+        await load(plistPath);
+      }
+    } catch {
+      // Keep the original failure; rollback is best-effort.
+    }
+    throw err;
   }
-
-  const logDir = path.join(paths.root, 'logs');
-  await fs.mkdir(paths.launchAgentsDir, { recursive: true });
-  await fs.mkdir(logDir, { recursive: true });
-
-  const schedulePayload = normalizeScheduleConfig(scheduleConfig, existing);
-
-  const plist = buildLaunchAgentPlist({
-    id,
-    label,
-    logDir,
-    ...(schedulePayload.frequency === 'hourly'
-      ? { intervalSeconds: 3600 }
-      : schedulePayload.frequency === 'custom' && schedulePayload.intervalSeconds
-        ? { intervalSeconds: schedulePayload.intervalSeconds }
-        : { calendarInterval: { Hour: schedulePayload.hour, Minute: schedulePayload.minute } }),
-  });
-
-  await fs.writeFile(plistPath, plist, 'utf8');
-  await launchctlLoad(plistPath);
-
-  return updateAutomationRecord(
-    id,
-    (cur) => ({
-      ...cur,
-      schedule: schedulePayload,
-      allowAutoRun: schedulePayload.allowAutoRun,
-      plistPath,
-    }),
-    paths
-  );
 }
 
 export async function removeAllLaunchAgents(paths = getRuntimePaths()) {
