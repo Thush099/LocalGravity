@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { runAgentTurn } from './agent/loop.mjs';
-import { updateAutomationRecord } from './automations.mjs';
+import { recordAutomationFailure, updateAutomationRecord } from './automations.mjs';
 import { ensureOllamaRunning } from './providers/ollama.mjs';
 import { getRuntimePaths } from './state/paths.mjs';
 import { loadAutomations, loadConfig, saveSession } from './state/storage.mjs';
@@ -85,6 +85,9 @@ async function main() {
         : `Status: ${result.status}`
     );
   } catch (err) {
+    // The run never reached its own completion record; mark the attempt as failed so the
+    // automation card does not keep showing the previous success as if nothing happened.
+    await recordAutomationFailure(automation.id, paths).catch(() => {});
     await notifyMac(`LocalGravity Error: ${automation.name}`, err.message);
     process.exitCode = 1;
   } finally {

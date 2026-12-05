@@ -150,6 +150,23 @@ export async function updateAutomationRecord(id, patchFn, paths = getRuntimePath
   });
 }
 
+/**
+ * Record a scheduled run that threw before it could write its own completion record, so the
+ * card cannot keep presenting the previous success as the latest state. Returns null when the
+ * automation was deleted while the run was in flight.
+ */
+export async function recordAutomationFailure(id, paths = getRuntimePaths()) {
+  return updateAutomationRecord(
+    id,
+    (cur) => ({
+      ...cur,
+      lastRunAt: new Date().toISOString(),
+      lastRunStatus: 'error',
+    }),
+    paths
+  );
+}
+
 const FREQUENCIES = new Set(['hourly', 'custom', 'daily']);
 
 /**

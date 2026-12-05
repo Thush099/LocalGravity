@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLaunchAgentPlist, isSafeAutomationId, normalizeScheduleConfig, setAutomationSchedule } from '../backend/automations.mjs';
+import { buildLaunchAgentPlist, isSafeAutomationId, normalizeScheduleConfig, recordAutomationFailure, setAutomationSchedule } from '../backend/automations.mjs';
+import { loadAutomations, saveAutomations } from '../backend/state/storage.mjs';
 
 test('normalizeScheduleConfig carries allowAutoRun across trigger-time patches', () => {
   const existing = { allowAutoRun: true };
@@ -46,6 +47,28 @@ test('automation ids stay a single path component', () => {
     assert.equal(isSafeAutomationId(bad), false, `${JSON.stringify(bad)} must be refused`);
   }
   assert.throws(() => buildLaunchAgentPlist({ id: '../escape' }), /Invalid automation id/);
+});
+
+test('a failed scheduled run replaces the previous success record', async () => {
+  const id = 'auto-failed-run';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-failure-'));
+  const paths = { root, automationsFile: path.join(root, 'automations.json') };
+  try {
+    await saveAutomations(
+      [{ id, name: 'Nightly', prompt: 'x', lastRunAt: '2020-01-01T00:00:00.000Z', lastRunStatus: 'completed' }],
+      paths
+    );
+    const before = Date.now();
+    const updated = await recordAutomationFailure(id, paths);
+    assert.equal(updated.lastRunStatus, 'error');
+    assert.ok(new Date(updated.lastRunAt).getTime() >= before, 'records the failed attempt time');
+
+    const [stored] = await loadAutomations(paths);
+    assert.equal(stored.lastRunStatus, 'error', 'the card reflects the failed attempt, not the old success');
+    assert.equal(stored.lastRunAt, updated.lastRunAt);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test('setAutomationSchedule refuses an unsafe id before touching launchd files', async () => {
