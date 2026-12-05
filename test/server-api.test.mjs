@@ -447,6 +447,35 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
     ).json();
     assert.equal(afterEscapeAuto.automations.length, 1);
 
+    // A failed disable must not delete the record and leave its launch agent running unseen.
+    const autoId = autoList.automations[0].id;
+    const autoLockPath = `${paths.automationsFile}.lock`;
+    await fs.writeFile(autoLockPath, 'held by another process');
+    try {
+      const blockedDelete = await fetch(`${base}/api/automations/${autoId}`, {
+        method: 'DELETE',
+        headers: { 'X-Auth-Token': authToken },
+      });
+      assert.equal(blockedDelete.status, 500);
+    } finally {
+      await fs.rm(autoLockPath, { force: true });
+    }
+    const afterBlockedDelete = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterBlockedDelete.automations.length, 1);
+
+    const deleteAutoRes = await fetch(`${base}/api/automations/${autoId}`, {
+      method: 'DELETE',
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(deleteAutoRes.status, 200);
+    assert.equal((await deleteAutoRes.json()).deleted, true);
+    const afterAutoDelete = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterAutoDelete.automations.length, 0);
+
     const plist = buildLaunchAgentPlist({
       id: 'audit-1',
       label: 'com.localgravity.audit-1',

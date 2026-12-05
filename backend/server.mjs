@@ -12,7 +12,7 @@ import { setAppForeground } from './tools/macos-tool.mjs';
 import { compactConversation } from './agent/compactor.mjs';
 import { tryFastAnswer } from './tools/fast-answer.mjs';
 import { runAgentTurn } from './agent/loop.mjs';
-import { isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule } from './automations.mjs';
+import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule } from './automations.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
 import { networkUsageSummary, perAppUsage, recordNetworkSample, totalInterfaceBytes } from './network-monitor.mjs';
 import { buildSuggestions, dismissSuggestion, loadDismissed, storageFreePercentFromMetrics } from './smart-assist.mjs';
@@ -1530,11 +1530,8 @@ export function createAgentServer({
           return sendJson(res, 200, { ok: true, automation: updated });
         }
         if (!sub && req.method === 'DELETE') {
-          await setAutomationSchedule(id, { enabled: false }, paths).catch(() => {});
-          const list = await loadAutomations(paths);
-          const filtered = list.filter((a) => a.id !== id);
-          await saveAutomations(filtered, paths);
-          return sendJson(res, 200, { ok: true, deleted: filtered.length < list.length });
+          const deleted = await deleteAutomation(id, paths);
+          return sendJson(res, 200, { ok: true, deleted });
         }
       }
 

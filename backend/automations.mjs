@@ -301,6 +301,23 @@ async function applyAutomationSchedule(
   }
 }
 
+/**
+ * Disable an automation's launch agent and remove its record under one lock. Deleting the
+ * record first would orphan a still-scheduled agent if the disable step fails, leaving an
+ * invisible workflow running after the user removed it.
+ */
+export async function deleteAutomation(id, paths = getRuntimePaths()) {
+  if (!isSafeAutomationId(id)) throw new Error('Invalid automation id.');
+  return withAutomationsLock(paths, async () => {
+    const list = await loadAutomations(paths);
+    if (!list.some((a) => a.id === id)) return false;
+    await applyAutomationSchedule(id, { enabled: false }, paths);
+    const remaining = (await loadAutomations(paths)).filter((a) => a.id !== id);
+    await saveAutomations(remaining, paths);
+    return true;
+  });
+}
+
 export async function removeAllLaunchAgents(paths = getRuntimePaths()) {
   try {
     const entries = await fs.readdir(paths.launchAgentsDir, { withFileTypes: true });

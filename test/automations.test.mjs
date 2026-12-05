@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLaunchAgentPlist, isSafeAutomationId, normalizeScheduleConfig, recordAutomationFailure, setAutomationSchedule, updateAutomationRecord } from '../backend/automations.mjs';
+import { buildLaunchAgentPlist, deleteAutomation, isSafeAutomationId, normalizeScheduleConfig, recordAutomationFailure, setAutomationSchedule, updateAutomationRecord } from '../backend/automations.mjs';
 import { loadAutomations, saveAutomations } from '../backend/state/storage.mjs';
 
 test('normalizeScheduleConfig carries allowAutoRun across trigger-time patches', () => {
@@ -184,6 +184,38 @@ test('setAutomationSchedule applies no launchd changes while the automations loc
     assert.equal(await fs.readFile(lockPath, 'utf8'), 'held by another process', 'the failed writer must not delete the holder lock');
     const [stored] = await loadAutomations(paths);
     assert.equal(stored.schedule.hour, 8, 'the stored schedule must be unchanged');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('deleteAutomation removes the launch agent and its record together', async () => {
+  const id = 'auto-delete';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-delete-'));
+  const paths = {
+    root,
+    automationsFile: path.join(root, 'automations.json'),
+    launchAgentsDir: path.join(root, 'LaunchAgents'),
+  };
+  const plistPath = path.join(paths.launchAgentsDir, `com.localgravity.${id}.plist`);
+  try {
+    await fs.mkdir(paths.launchAgentsDir, { recursive: true });
+    await fs.writeFile(plistPath, '<plist version="1.0"><dict/></plist>\n');
+    await saveAutomations(
+      [{
+        id,
+        name: 'Cleanup',
+        prompt: 'x',
+        schedule: { enabled: true, frequency: 'daily', hour: 8, minute: 0 },
+        allowAutoRun: false,
+      }],
+      paths
+    );
+
+    assert.equal(await deleteAutomation(id, paths), true);
+    assert.equal((await loadAutomations(paths)).length, 0, 'the record is removed');
+    assert.equal(await fs.stat(plistPath).catch(() => null), null, 'the launch agent is removed');
+    assert.equal(await deleteAutomation(id, paths), false, 'deleting a missing automation reports no change');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
