@@ -131,10 +131,14 @@ async function withAutomationsLock(paths, fn) {
     }
   }
 
+  if (!handle) {
+    throw new Error('Timed out waiting for the automations lock.');
+  }
+
   try {
     return await fn();
   } finally {
-    await handle?.close().catch(() => {});
+    await handle.close().catch(() => {});
     await fs.rm(lockPath, { force: true }).catch(() => {});
   }
 }
