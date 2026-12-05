@@ -578,6 +578,19 @@ export function createAgentServer({
       return;
     }
     const pathname = url.pathname;
+    // A target the URL parser accepts can still carry malformed percent-encoding
+    // (for example `%E0%A4%A`). Every route that decodes a path id would throw a
+    // URIError there, so a plainly bad request surfaced as a 500 internal error.
+    // Validate the encoding once up front and answer with 400 like other bad targets.
+    if (pathname.includes('%')) {
+      try {
+        decodeURIComponent(pathname);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+        res.end('Bad Request');
+        return;
+      }
+    }
     const sendJson = (targetRes, status, data) => writeJsonResponse(targetRes, status, data, req);
 
     try {

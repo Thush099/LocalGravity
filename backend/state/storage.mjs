@@ -26,7 +26,12 @@ export const DEFAULT_CONFIG = {
 
 function sanitizeId(id, label = 'id') {
   if (typeof id !== 'string' || !SAFE_ID_RE.test(id)) {
-    throw new Error(`Invalid ${label}: must match ${SAFE_ID_RE}`);
+    const err = new Error(`Invalid ${label}: must match ${SAFE_ID_RE}`);
+    // Ids arrive from request paths and bodies, so a bad one is a client error.
+    // The HTTP layer maps statusCode 400; without it a malformed id was reported
+    // as a 500 internal fault and logged as if the server had broken.
+    err.statusCode = 400;
+    throw err;
   }
   return id;
 }

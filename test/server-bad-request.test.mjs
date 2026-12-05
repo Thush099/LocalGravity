@@ -52,3 +52,45 @@ test('a malformed request target gets a 400 and the server keeps serving', async
     await srv.stop();
   }
 });
+
+/**
+ * A target the URL parser accepts can still carry malformed percent-encoding
+ * (for example `%E0%A4%A`). Routes that decode a path id used to throw URIError,
+ * which the handler reported as a 500 internal error for what is plainly a bad
+ * request. It must get the same 400 as any other malformed target, and a valid
+ * encoded id must still reach its route instead of being rejected.
+ */
+test('malformed percent-encoding gets a 400 and valid encodings still route', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-bad-encoding-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'bad-encoding-token';
+  const srv = createAgentServer({ authToken, paths, agendaNotifications: false });
+  try {
+    const { port } = await srv.start();
+    const base = 'http://127.0.0.1:' + port;
+    const malformed = await fetch(base + '/api/sessions/%E0%A4%A', {
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(malformed.status, 400);
+    assert.equal(await malformed.text(), 'Bad Request');
+
+    const validEncoding = await fetch(base + '/api/sessions/hello%2Dw', {
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(validEncoding.status, 404);
+
+    // A decodable id that fails the id format is bad input, not a server fault.
+    const invalidId = await fetch(base + '/api/sessions/hello%20world', {
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(invalidId.status, 400);
+    assert.match(await invalidId.text(), /Invalid session id/);
+
+    const health = await fetch(base + '/api/health', {
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(health.status, 200);
+  } finally {
+    await srv.stop();
+  }
+});
