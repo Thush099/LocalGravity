@@ -19,6 +19,16 @@ function escapeXml(str) {
     .replaceAll("'", '&apos;');
 }
 
+const SAFE_AUTOMATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+/**
+ * Automation ids become launchd labels and plist/log filenames. Keep every id a
+ * single path component so a crafted one cannot walk out of those directories.
+ */
+export function isSafeAutomationId(id) {
+  return typeof id === 'string' && SAFE_AUTOMATION_ID.test(id);
+}
+
 export function getCliRunnerPath() {
   return path.resolve(__dirname, 'cli-run.mjs');
 }
@@ -35,6 +45,7 @@ export function buildLaunchAgentPlist({
   calendarInterval,
   logDir = path.join(os.homedir(), '.localgravity', 'logs'),
 }) {
+  if (!isSafeAutomationId(id)) throw new Error('Invalid automation id.');
   const scheduleBlock = calendarInterval
     ? [
         '  <key>StartCalendarInterval</key>',
@@ -173,6 +184,7 @@ export function normalizeScheduleConfig(raw = {}, existing = null) {
 }
 
 export async function setAutomationSchedule(id, scheduleConfig, paths = getRuntimePaths()) {
+  if (!isSafeAutomationId(id)) throw new Error('Invalid automation id.');
   const initialList = await loadAutomations(paths);
   const existing = initialList.find((a) => a.id === id);
   if (!existing) {

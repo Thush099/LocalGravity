@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeScheduleConfig } from '../backend/automations.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { buildLaunchAgentPlist, isSafeAutomationId, normalizeScheduleConfig, setAutomationSchedule } from '../backend/automations.mjs';
 
 test('normalizeScheduleConfig carries allowAutoRun across trigger-time patches', () => {
   const existing = { allowAutoRun: true };
@@ -34,4 +37,35 @@ test('normalizeScheduleConfig validates frequency and interval', () => {
   );
   assert.equal(normalizeScheduleConfig({ enabled: true, intervalSeconds: 'soon' }).intervalSeconds, undefined);
   assert.equal(normalizeScheduleConfig(null).enabled, false);
+});
+
+test('automation ids stay a single path component', () => {
+  assert.equal(isSafeAutomationId('auto-1760000000000'), true);
+  assert.equal(isSafeAutomationId('nightly.backup_2'), true);
+  for (const bad of ['../escape', 'x/../../escape', 'a/b', '..', '.hidden', '', 'a b', 'a\\b', null, 42, 'x'.repeat(81)]) {
+    assert.equal(isSafeAutomationId(bad), false, `${JSON.stringify(bad)} must be refused`);
+  }
+  assert.throws(() => buildLaunchAgentPlist({ id: '../escape' }), /Invalid automation id/);
+});
+
+test('setAutomationSchedule refuses an unsafe id before touching launchd files', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-id-'));
+  const paths = {
+    root,
+    automationsFile: path.join(root, 'automations.json'),
+    launchAgentsDir: path.join(root, 'LaunchAgents'),
+  };
+  try {
+    await fs.writeFile(
+      paths.automationsFile,
+      JSON.stringify([{ id: 'x/../../escape', name: 'Escape', prompt: 'x' }])
+    );
+    await assert.rejects(
+      () => setAutomationSchedule('x/../../escape', { enabled: false }, paths),
+      /Invalid automation id/
+    );
+    assert.deepEqual(await fs.readdir(paths.launchAgentsDir).catch(() => []), []);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

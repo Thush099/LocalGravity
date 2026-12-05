@@ -434,6 +434,19 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
     ).json();
     assert.equal(autoList.automations.length, 1);
 
+    // A caller-supplied id becomes a launchd label and plist/log filename, so ids that
+    // are not a single path component are refused instead of escaping those folders.
+    const escapeAutoRes = await fetch(`${base}/api/automations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ id: 'x/../../escape', name: 'Escape', prompt: 'do not save' }),
+    });
+    assert.equal(escapeAutoRes.status, 400);
+    const afterEscapeAuto = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterEscapeAuto.automations.length, 1);
+
     const plist = buildLaunchAgentPlist({
       id: 'audit-1',
       label: 'com.localgravity.audit-1',

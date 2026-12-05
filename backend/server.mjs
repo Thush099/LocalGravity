@@ -12,7 +12,7 @@ import { setAppForeground } from './tools/macos-tool.mjs';
 import { compactConversation } from './agent/compactor.mjs';
 import { tryFastAnswer } from './tools/fast-answer.mjs';
 import { runAgentTurn } from './agent/loop.mjs';
-import { removeAllLaunchAgents, setAutomationSchedule } from './automations.mjs';
+import { isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule } from './automations.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
 import { networkUsageSummary, perAppUsage, recordNetworkSample, totalInterfaceBytes } from './network-monitor.mjs';
 import { buildSuggestions, dismissSuggestion, loadDismissed, storageFreePercentFromMetrics } from './smart-assist.mjs';
@@ -1498,6 +1498,9 @@ export function createAgentServer({
         const body = await readJsonBody(req);
         const list = await loadAutomations(paths);
         const id = body.id || `auto-${Date.now()}`;
+        if (!isSafeAutomationId(id)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid automation id.' });
+        }
         const item = {
           id,
           name: String(body.name || 'Saved Workflow').trim(),
@@ -1519,6 +1522,9 @@ export function createAgentServer({
         const id = decodeURIComponent(autoMatch[1]);
         const sub = autoMatch[2];
         if (sub === 'schedule' && req.method === 'POST') {
+          if (!isSafeAutomationId(id)) {
+            return sendJson(res, 400, { ok: false, error: 'Invalid automation id.' });
+          }
           const body = await readJsonBody(req);
           const updated = await setAutomationSchedule(id, body, paths);
           return sendJson(res, 200, { ok: true, automation: updated });
