@@ -302,6 +302,23 @@ async function applyAutomationSchedule(
 }
 
 /**
+ * Create or update an automation's saved record under the same lock as schedule changes.
+ * A bare load/save pair here can overwrite a schedule that another request applied between
+ * those two steps.
+ */
+export async function upsertAutomation(item, paths = getRuntimePaths()) {
+  if (!isSafeAutomationId(item?.id)) throw new Error('Invalid automation id.');
+  return withAutomationsLock(paths, async () => {
+    const list = await loadAutomations(paths);
+    const idx = list.findIndex((a) => a.id === item.id);
+    if (idx === -1) list.push(item);
+    else list[idx] = { ...list[idx], ...item };
+    await saveAutomations(list, paths);
+    return list[idx];
+  });
+}
+
+/**
  * Disable an automation's launch agent and remove its record under one lock. Deleting the
  * record first would orphan a still-scheduled agent if the disable step fails, leaving an
  * invisible workflow running after the user removed it.

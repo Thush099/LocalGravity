@@ -12,7 +12,7 @@ import { setAppForeground } from './tools/macos-tool.mjs';
 import { compactConversation } from './agent/compactor.mjs';
 import { tryFastAnswer } from './tools/fast-answer.mjs';
 import { runAgentTurn } from './agent/loop.mjs';
-import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule } from './automations.mjs';
+import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
 import { networkUsageSummary, perAppUsage, recordNetworkSample, totalInterfaceBytes } from './network-monitor.mjs';
 import { buildSuggestions, dismissSuggestion, loadDismissed, storageFreePercentFromMetrics } from './smart-assist.mjs';
@@ -63,7 +63,6 @@ import {
   loadConfig,
   loadSession,
   readJsonSafe,
-  saveAutomations,
   saveConfig,
   saveSession,
 } from './state/storage.mjs';
@@ -1496,7 +1495,6 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/automations') {
         const body = await readJsonBody(req);
-        const list = await loadAutomations(paths);
         const id = body.id || `auto-${Date.now()}`;
         if (!isSafeAutomationId(id)) {
           return sendJson(res, 400, { ok: false, error: 'Invalid automation id.' });
@@ -1510,11 +1508,8 @@ export function createAgentServer({
           schedule: body.schedule || { enabled: false },
           createdAt: new Date().toISOString(),
         };
-        const existingIdx = list.findIndex((a) => a.id === id);
-        if (existingIdx !== -1) list[existingIdx] = { ...list[existingIdx], ...item };
-        else list.push(item);
-        await saveAutomations(list, paths);
-        return sendJson(res, 200, { ok: true, automation: item });
+        const saved = await upsertAutomation(item, paths);
+        return sendJson(res, 200, { ok: true, automation: saved });
       }
 
       const autoMatch = pathname.match(/^\/api\/automations\/([^/]+)(?:\/(schedule))?$/);

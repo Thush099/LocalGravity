@@ -447,23 +447,32 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
     ).json();
     assert.equal(afterEscapeAuto.automations.length, 1);
 
-    // A failed disable must not delete the record and leave its launch agent running unseen.
+    // Create and delete must both wait for the automations lock instead of clobbering it.
     const autoId = autoList.automations[0].id;
     const autoLockPath = `${paths.automationsFile}.lock`;
     await fs.writeFile(autoLockPath, 'held by another process');
     try {
-      const blockedDelete = await fetch(`${base}/api/automations/${autoId}`, {
-        method: 'DELETE',
-        headers: { 'X-Auth-Token': authToken },
-      });
+      const [blockedCreate, blockedDelete] = await Promise.all([
+        fetch(`${base}/api/automations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+          body: JSON.stringify({ id: 'auto-lock-create', name: 'Blocked', prompt: 'x' }),
+        }),
+        fetch(`${base}/api/automations/${autoId}`, {
+          method: 'DELETE',
+          headers: { 'X-Auth-Token': authToken },
+        }),
+      ]);
+      assert.equal(blockedCreate.status, 500);
       assert.equal(blockedDelete.status, 500);
     } finally {
       await fs.rm(autoLockPath, { force: true });
     }
-    const afterBlockedDelete = await (
+    const afterBlocked = await (
       await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
     ).json();
-    assert.equal(afterBlockedDelete.automations.length, 1);
+    assert.equal(afterBlocked.automations.length, 1);
+    assert.equal(afterBlocked.automations.some((a) => a.id === 'auto-lock-create'), false);
 
     const deleteAutoRes = await fetch(`${base}/api/automations/${autoId}`, {
       method: 'DELETE',
