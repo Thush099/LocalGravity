@@ -145,6 +145,50 @@ test('a failed schedule load restores the previous launch agent', async () => {
   }
 });
 
+test('setAutomationSchedule applies no launchd changes while the automations lock is held', async () => {
+  const id = 'auto-schedule-lock';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-schedule-lock-'));
+  const paths = {
+    root,
+    automationsFile: path.join(root, 'automations.json'),
+    launchAgentsDir: path.join(root, 'LaunchAgents'),
+  };
+  const lockPath = `${paths.automationsFile}.lock`;
+  const calls = [];
+  try {
+    await saveAutomations(
+      [{
+        id,
+        name: 'Nightly',
+        prompt: 'x',
+        schedule: { enabled: true, frequency: 'daily', hour: 8, minute: 0 },
+        allowAutoRun: false,
+      }],
+      paths
+    );
+    await fs.writeFile(lockPath, 'held by another process');
+
+    await assert.rejects(
+      () => setAutomationSchedule(
+        id,
+        { enabled: true, frequency: 'daily', hour: 9 },
+        paths,
+        {
+          unload: async () => { calls.push('unload'); },
+          load: async () => { calls.push('load'); },
+        }
+      ),
+      /Timed out waiting for the automations lock/
+    );
+    assert.deepEqual(calls, [], 'the lock must be acquired before the old agent is unloaded');
+    assert.equal(await fs.readFile(lockPath, 'utf8'), 'held by another process', 'the failed writer must not delete the holder lock');
+    const [stored] = await loadAutomations(paths);
+    assert.equal(stored.schedule.hour, 8, 'the stored schedule must be unchanged');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('setAutomationSchedule refuses an unsafe id before touching launchd files', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-id-'));
   const paths = {

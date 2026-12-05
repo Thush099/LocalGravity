@@ -143,15 +143,17 @@ async function withAutomationsLock(paths, fn) {
   }
 }
 
+async function updateAutomationRecordLocked(id, patchFn, paths) {
+  const list = await loadAutomations(paths);
+  const idx = list.findIndex((a) => a.id === id);
+  if (idx === -1) return null;
+  list[idx] = patchFn(list[idx]);
+  await saveAutomations(list, paths);
+  return list[idx];
+}
+
 export async function updateAutomationRecord(id, patchFn, paths = getRuntimePaths()) {
-  return withAutomationsLock(paths, async () => {
-    const list = await loadAutomations(paths);
-    const idx = list.findIndex((a) => a.id === id);
-    if (idx === -1) return null;
-    list[idx] = patchFn(list[idx]);
-    await saveAutomations(list, paths);
-    return list[idx];
-  });
+  return withAutomationsLock(paths, () => updateAutomationRecordLocked(id, patchFn, paths));
 }
 
 /**
@@ -204,13 +206,22 @@ export function normalizeScheduleConfig(raw = {}, existing = null) {
   };
 }
 
-export async function setAutomationSchedule(
+/**
+ * Apply a schedule change and record it under one lock. Without this, two concurrent
+ * reschedules can both read the old record, interleave their launchd writes, and leave the
+ * stored schedule describing whichever request finished last rather than the current plist.
+ */
+export async function setAutomationSchedule(id, scheduleConfig, paths = getRuntimePaths(), launchctl = {}) {
+  if (!isSafeAutomationId(id)) throw new Error('Invalid automation id.');
+  return withAutomationsLock(paths, () => applyAutomationSchedule(id, scheduleConfig, paths, launchctl));
+}
+
+async function applyAutomationSchedule(
   id,
   scheduleConfig,
-  paths = getRuntimePaths(),
+  paths,
   { unload = launchctlUnload, load = launchctlLoad } = {}
 ) {
-  if (!isSafeAutomationId(id)) throw new Error('Invalid automation id.');
   const initialList = await loadAutomations(paths);
   const existing = initialList.find((a) => a.id === id);
   if (!existing) {
@@ -229,7 +240,7 @@ export async function setAutomationSchedule(
   try {
     if (!enabled) {
       await fs.rm(plistPath, { force: true }).catch(() => {});
-      return await updateAutomationRecord(
+      return await updateAutomationRecordLocked(
         id,
         (cur) => ({
           ...cur,
@@ -260,7 +271,7 @@ export async function setAutomationSchedule(
     await fs.writeFile(plistPath, plist, 'utf8');
     await load(plistPath);
 
-    return await updateAutomationRecord(
+    return await updateAutomationRecordLocked(
       id,
       (cur) => ({
         ...cur,
