@@ -74,21 +74,39 @@ export async function ensureKnowledgeSeeded(paths = getRuntimePaths()) {
 export async function listKnowledge(paths = getRuntimePaths()) {
   await fs.mkdir(paths.knowledgeDir, { recursive: true });
   try {
-    const dirStat = await fs.stat(paths.knowledgeDir);
-    const cached = knowledgeDirCache.get(paths.knowledgeDir);
-    if (cached && cached.mtimeMs === dirStat.mtimeMs) {
-      return cached.docs;
-    }
-
     const entries = await fs.readdir(paths.knowledgeDir, { withFileTypes: true });
     const mdEntries = entries.filter((e) => e.isFile() && e.name.endsWith('.md'));
 
-    const loaded = await Promise.all(
+    // Key the cache on each document's size and mtime, not the directory's: editing a
+    // file in place leaves the directory mtime untouched, so a doc changed outside the
+    // app (an editor saving MEMORY.md, a restored backup) would otherwise stay stale
+    // here and in searchKnowledge until another file was created or removed.
+    const files = await Promise.all(
       mdEntries.map(async (entry) => {
+        const fullPath = path.join(paths.knowledgeDir, entry.name);
+        try {
+          return { entry, stat: await fs.stat(fullPath) };
+        } catch {
+          return null;
+        }
+      })
+    );
+    const present = files.filter(Boolean);
+    const signature = present
+      .map(({ entry, stat }) => `${entry.name}:${stat.size}:${stat.mtimeMs}`)
+      .sort()
+      .join('|');
+    const cached = knowledgeDirCache.get(paths.knowledgeDir);
+    if (cached && cached.signature === signature) {
+      return cached.docs;
+    }
+
+    const loaded = await Promise.all(
+      present.map(async ({ entry, stat }) => {
         const name = entry.name.slice(0, -3);
         const fullPath = path.join(paths.knowledgeDir, entry.name);
         try {
-          const [raw, stat] = await Promise.all([fs.readFile(fullPath, 'utf8'), fs.stat(fullPath)]);
+          const raw = await fs.readFile(fullPath, 'utf8');
           const parsed = parseFrontmatter(raw);
           return {
             summary: {
@@ -121,7 +139,7 @@ export async function listKnowledge(paths = getRuntimePaths()) {
     });
     const docs = items.map((item) => item.summary);
     const fullDocs = items.map((item) => item.full);
-    knowledgeDirCache.set(paths.knowledgeDir, { mtimeMs: dirStat.mtimeMs, docs, fullDocs });
+    knowledgeDirCache.set(paths.knowledgeDir, { signature, docs, fullDocs });
     return docs;
   } catch {
     return [];
