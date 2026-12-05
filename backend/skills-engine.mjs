@@ -514,10 +514,16 @@ export async function importSkillFromUrl(
   const raw = (await readCappedText(response, 512 * 1024, 'Skill file')).replace(/^\uFEFF/, '');
 
   const parsed = parseFrontmatter(raw);
-  const fallbackName = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || '').replace(
-    /\.md$/i,
-    ''
-  );
+  const fileName = new URL(url).pathname.split('/').filter(Boolean).pop() || '';
+  let fallbackName = fileName;
+  try {
+    fallbackName = decodeURIComponent(fileName);
+  } catch {
+    // A truncated or corrupted %-escape in the URL is not a reason to throw away an
+    // otherwise valid SKILL.md. The frontmatter name is preferred anyway, and without
+    // one the raw file name still slugifies into something usable.
+  }
+  fallbackName = fallbackName.replace(/\.md$/i, '');
   const slug = slugifySkillName(parsed.name || fallbackName);
   if (!SKILL_SLUG_RE.test(slug)) {
     throw new Error(`Could not derive a valid skill slug from ${url}`);
