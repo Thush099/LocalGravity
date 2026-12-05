@@ -102,3 +102,22 @@ test('daemon supervisor stays idle under memory pressure and never throws', asyn
   supervisor.stop();
   flaky.stop();
 });
+
+test('daemon supervisor checks the daemon as soon as it starts', async () => {
+  let ensureCalls = 0;
+  const supervisor = createDaemonSupervisor({
+    getProvider: async () => 'ollama',
+    checkHealth: async () => ({ installed: true, running: false }),
+    ensureRunning: async () => {
+      ensureCalls += 1;
+    },
+    getFreeMemBytes: () => 8 * GB,
+    intervalMs: 60_000,
+    now: () => 0,
+  });
+
+  supervisor.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ensureCalls, 1, 'start() must not wait a full interval before the first check');
+  supervisor.stop();
+});

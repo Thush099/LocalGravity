@@ -99,6 +99,9 @@ export function createDaemonSupervisor({
     tick,
     start() {
       if (timer) return;
+      // Check once immediately so the first local task after launch does not cold-start
+      // while the supervisor waits a full interval. tick() rate-limits itself.
+      tick();
       timer = setInterval(tick, intervalMs);
       timer.unref?.(); // don't hold the process open just for supervision
     },
