@@ -566,7 +566,17 @@ export function createAgentServer({
   };
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    // A malformed request target (for example `GET //[`) makes the URL parser throw.
+    // requestTimeout is disabled so long agent turns can stream, so an unanswered
+    // socket would never time out: answer with 400 and keep serving instead.
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+      res.end('Bad Request');
+      return;
+    }
     const pathname = url.pathname;
     const sendJson = (targetRes, status, data) => writeJsonResponse(targetRes, status, data, req);
 
