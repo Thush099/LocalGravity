@@ -7,7 +7,9 @@ import { getRuntimePaths } from './state/paths.mjs';
 const execFileAsync = promisify(execFile);
 const PER_APP_CACHE_TTL_MS = 25000;
 let perAppCache = null;
-let perAppInFlight = null;
+// Coalesce per executor, not globally: a slow monitor run (for example a background
+// briefing refresh) must not swallow a concurrent call using a different executor.
+const perAppInFlightByExec = new WeakMap();
 
 /**
  * Network & data-usage monitoring, entirely on-device and read-only. Per-app byte
@@ -104,12 +106,13 @@ export async function perAppUsage({ limit = 12, execFileFn = execFileAsync, bypa
     return { ok: true, apps: perAppCache.apps.slice(0, limit) };
   }
 
-  if (perAppInFlight) {
-    const shared = await perAppInFlight;
+  const inFlight = perAppInFlightByExec.get(execFileFn);
+  if (inFlight) {
+    const shared = await inFlight;
     return { ok: shared.ok, apps: shared.apps.slice(0, limit), ...(shared.error ? { error: shared.error } : {}) };
   }
 
-  perAppInFlight = (async () => {
+  const run = (async () => {
     try {
       const [{ stdout }, pidNames] = await Promise.all([
         execFileFn('nettop', ['-P', '-L', '1', '-x', '-J', 'bytes_in,bytes_out'], {
@@ -136,13 +139,16 @@ export async function perAppUsage({ limit = 12, execFileFn = execFileAsync, bypa
       return { ok: true, apps };
     } catch (err) {
       return { ok: false, apps: [], error: String(err?.message || err) };
-    } finally {
-      perAppInFlight = null;
     }
   })();
+  perAppInFlightByExec.set(execFileFn, run);
 
-  const result = await perAppInFlight;
-  return { ok: result.ok, apps: result.apps.slice(0, limit), ...(result.error ? { error: result.error } : {}) };
+  try {
+    const result = await run;
+    return { ok: result.ok, apps: result.apps.slice(0, limit), ...(result.error ? { error: result.error } : {}) };
+  } finally {
+    if (perAppInFlightByExec.get(execFileFn) === run) perAppInFlightByExec.delete(execFileFn);
+  }
 }
 
 /** Raw per-interface byte counters (all link rows, including loopback). */
