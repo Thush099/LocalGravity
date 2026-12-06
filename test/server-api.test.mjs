@@ -468,6 +468,18 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
     ).json();
     assert.equal(afterEnabledAuto.automations.length, 1);
 
+    // Deleting with an unsafe id must be rejected like other automation mutations, not
+    // reported as an internal server error.
+    const invalidDeleteRes = await fetch(
+      `${base}/api/automations/${encodeURIComponent('x/../escape')}`,
+      { method: 'DELETE', headers: { 'X-Auth-Token': authToken } }
+    );
+    assert.equal(invalidDeleteRes.status, 400);
+    const afterInvalidDelete = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterInvalidDelete.automations.length, 1);
+
     // A caller-supplied id becomes a launchd label and plist/log filename, so ids that
     // are not a single path component are refused instead of escaping those folders.
     const escapeAutoRes = await fetch(`${base}/api/automations`, {

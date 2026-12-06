@@ -4899,9 +4899,14 @@ function wireEvents() {
     }
     const delBtn = e.target.closest('.del-auto-btn');
     if (delBtn) {
-      await apiRequest(`/api/automations/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
-      await loadAutomations();
-      showToast('Automation deleted');
+      try {
+        await apiRequest(`/api/automations/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
+        await loadAutomations();
+        showToast('Automation deleted');
+      } catch (err) {
+        // A failed delete leaves the card in place; say so instead of an unhandled rejection.
+        showToast(err.message || 'Could not delete automation');
+      }
     }
   });
 

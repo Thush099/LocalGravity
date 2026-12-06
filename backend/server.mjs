@@ -1535,6 +1535,9 @@ export function createAgentServer({
           return sendJson(res, 200, { ok: true, automation: updated });
         }
         if (!sub && req.method === 'DELETE') {
+          if (!isSafeAutomationId(id)) {
+            return sendJson(res, 400, { ok: false, error: 'Invalid automation id.' });
+          }
           const deleted = await deleteAutomation(id, paths);
           return sendJson(res, 200, { ok: true, deleted });
         }
