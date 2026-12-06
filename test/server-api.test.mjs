@@ -425,7 +425,8 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
       body: JSON.stringify({
         name: 'Daily Storage Audit',
         prompt: 'Audit storage usage safely',
-        allowAutoRun: false,
+        allowAutoRun: true,
+        schedule: { enabled: false, frequency: 'hourly' },
       }),
     });
     assert.equal(createAutoRes.status, 200);
@@ -433,6 +434,21 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
       await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
     ).json();
     assert.equal(autoList.automations.length, 1);
+    const originalAuto = autoList.automations[0];
+
+    // An update that only renames must not erase the schedule or creation metadata.
+    const updateAutoRes = await fetch(`${base}/api/automations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ id: originalAuto.id, name: 'Renamed Audit' }),
+    });
+    assert.equal(updateAutoRes.status, 200);
+    const updatedAuto = (await updateAutoRes.json()).automation;
+    assert.equal(updatedAuto.name, 'Renamed Audit');
+    assert.equal(updatedAuto.prompt, originalAuto.prompt);
+    assert.equal(updatedAuto.schedule.frequency, 'hourly');
+    assert.equal(updatedAuto.allowAutoRun, true);
+    assert.equal(updatedAuto.createdAt, originalAuto.createdAt);
 
     // A caller-supplied id becomes a launchd label and plist/log filename, so ids that
     // are not a single path component are refused instead of escaping those folders.

@@ -1499,15 +1499,16 @@ export function createAgentServer({
         if (!isSafeAutomationId(id)) {
           return sendJson(res, 400, { ok: false, error: 'Invalid automation id.' });
         }
-        const item = {
-          id,
-          name: String(body.name || 'Saved Workflow').trim(),
-          prompt: String(body.prompt || '').trim(),
-          attachments: Array.isArray(body.attachments) ? body.attachments : [],
-          allowAutoRun: Boolean(body.allowAutoRun),
-          schedule: body.schedule || { enabled: false },
-          createdAt: new Date().toISOString(),
-        };
+        // Treat this as a partial update when the id already exists. Overwriting omitted
+        // fields would silently reset a schedule, revoke auto-run, or replace createdAt.
+        const item = { id };
+        if (body.name != null) item.name = String(body.name || 'Saved Workflow').trim();
+        if (body.prompt != null) item.prompt = String(body.prompt).trim();
+        if (body.attachments !== undefined) {
+          item.attachments = Array.isArray(body.attachments) ? body.attachments : [];
+        }
+        if (body.allowAutoRun !== undefined) item.allowAutoRun = Boolean(body.allowAutoRun);
+        if (body.schedule !== undefined) item.schedule = body.schedule || { enabled: false };
         const saved = await upsertAutomation(item, paths);
         return sendJson(res, 200, { ok: true, automation: saved });
       }

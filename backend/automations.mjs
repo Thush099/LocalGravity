@@ -311,8 +311,19 @@ export async function upsertAutomation(item, paths = getRuntimePaths()) {
   return withAutomationsLock(paths, async () => {
     const list = await loadAutomations(paths);
     const idx = list.findIndex((a) => a.id === item.id);
-    if (idx === -1) list.push(item);
-    else list[idx] = { ...list[idx], ...item };
+    if (idx === -1) {
+      list.push({
+        name: 'Saved Workflow',
+        prompt: '',
+        attachments: [],
+        allowAutoRun: false,
+        schedule: { enabled: false },
+        createdAt: new Date().toISOString(),
+        ...item,
+      });
+    } else {
+      list[idx] = { ...list[idx], ...item };
+    }
     await saveAutomations(list, paths);
     return list[idx];
   });
