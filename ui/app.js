@@ -4886,9 +4886,14 @@ function wireEvents() {
     if (runBtn) {
       const auto = state.automations.find((x) => x.id === runBtn.dataset.id);
       if (!auto) return;
-      await createNewTask();
-      $('#prompt-input').value = auto.prompt;
-      await sendPrompt();
+      try {
+        await createNewTask();
+        $('#prompt-input').value = auto.prompt;
+        await sendPrompt();
+      } catch (err) {
+        // Creating the task can fail before sendPrompt installs its own stream handler.
+        showToast(err.message || 'Could not start automation');
+      }
       return;
     }
     const schedBtn = e.target.closest('.sched-auto-btn');
