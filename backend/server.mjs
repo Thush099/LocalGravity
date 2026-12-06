@@ -1499,6 +1499,15 @@ export function createAgentServer({
         if (!isSafeAutomationId(id)) {
           return sendJson(res, 400, { ok: false, error: 'Invalid automation id.' });
         }
+        // Enabling a schedule creates a launch agent. Saving the record here would leave it
+        // advertising background runs that launchd was never told about, so make callers go
+        // through the endpoint that owns both the plist and the record transaction.
+        if (body.schedule?.enabled) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'Use POST /api/automations/:id/schedule to enable a schedule.',
+          });
+        }
         // Treat this as a partial update when the id already exists. Overwriting omitted
         // fields would silently reset a schedule, revoke auto-run, or replace createdAt.
         const item = { id };

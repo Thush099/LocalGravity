@@ -450,6 +450,24 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
     assert.equal(updatedAuto.allowAutoRun, true);
     assert.equal(updatedAuto.createdAt, originalAuto.createdAt);
 
+    // Enabling launchd must go through the schedule endpoint; otherwise the record says
+    // "Scheduled" while no launch agent exists.
+    const enabledAutoRes = await fetch(`${base}/api/automations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({
+        name: 'Phantom Schedule',
+        prompt: 'should not save',
+        schedule: { enabled: true, frequency: 'daily', hour: 9 },
+      }),
+    });
+    assert.equal(enabledAutoRes.status, 400);
+    assert.match((await enabledAutoRes.json()).error, /schedule/i);
+    const afterEnabledAuto = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterEnabledAuto.automations.length, 1);
+
     // A caller-supplied id becomes a launchd label and plist/log filename, so ids that
     // are not a single path component are refused instead of escaping those folders.
     const escapeAutoRes = await fetch(`${base}/api/automations`, {
