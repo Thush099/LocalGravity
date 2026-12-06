@@ -18,6 +18,13 @@ test('normalizeScheduleConfig carries allowAutoRun across trigger-time patches',
   assert.equal(normalizeScheduleConfig({ enabled: true }, null).allowAutoRun, false);
 });
 
+test('normalizeScheduleConfig keeps enabled across partial schedule patches', () => {
+  const existing = { schedule: { enabled: true, frequency: 'daily', hour: 8 } };
+  assert.equal(normalizeScheduleConfig({ hour: 10 }, existing).enabled, true);
+  assert.equal(normalizeScheduleConfig({ enabled: false }, existing).enabled, false);
+  assert.equal(normalizeScheduleConfig({}, null).enabled, false);
+});
+
 test('normalizeScheduleConfig floors times and clamps them into launchd-safe ranges', () => {
   assert.equal(normalizeScheduleConfig({ enabled: true, hour: 7.5, minute: 61 }).hour, 7);
   assert.equal(normalizeScheduleConfig({ enabled: true, hour: 7.9, minute: 61 }).minute, 59);
@@ -140,6 +147,39 @@ test('a failed schedule load restores the previous launch agent', async () => {
     assert.equal(await fs.readFile(plistPath, 'utf8'), previousPlist, 'the previous plist is restored');
     const [stored] = await loadAutomations(paths);
     assert.equal(stored.schedule.hour, 8, 'the stored schedule still matches the running agent');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a partial schedule patch keeps an enabled automation enabled', async () => {
+  const id = 'auto-partial-schedule';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-partial-'));
+  const paths = {
+    root,
+    automationsFile: path.join(root, 'automations.json'),
+    launchAgentsDir: path.join(root, 'LaunchAgents'),
+  };
+  try {
+    await saveAutomations(
+      [{
+        id,
+        name: 'Nightly',
+        prompt: 'x',
+        schedule: { enabled: true, frequency: 'daily', hour: 8, minute: 0 },
+        allowAutoRun: false,
+      }],
+      paths
+    );
+    let loads = 0;
+    const updated = await setAutomationSchedule(id, { hour: 10 }, paths, {
+      unload: async () => {},
+      load: async () => { loads += 1; },
+    });
+    assert.equal(updated.schedule.enabled, true, 'omitting enabled does not disable the schedule');
+    assert.equal(updated.schedule.hour, 10);
+    assert.equal(updated.schedule.frequency, 'daily');
+    assert.equal(loads, 1, 'the new launch agent is loaded');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

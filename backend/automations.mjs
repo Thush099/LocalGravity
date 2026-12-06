@@ -196,7 +196,8 @@ export function normalizeScheduleConfig(raw = {}, existing = null) {
     if (Number.isFinite(n) && n > 0) intervalSeconds = Math.max(300, n);
   }
   return {
-    enabled: Boolean(cfg.enabled),
+    // This is a PATCH: leaving `enabled` out must not silently turn a live schedule off.
+    enabled: cfg.enabled === undefined ? Boolean(existing?.schedule?.enabled) : Boolean(cfg.enabled),
     frequency: FREQUENCIES.has(cfg.frequency) ? cfg.frequency : 'daily',
     hour: time(cfg.hour, 9, 23),
     minute: time(cfg.minute, 0, 59),
@@ -230,7 +231,8 @@ async function applyAutomationSchedule(
 
   const label = `com.localgravity.${id}`;
   const plistPath = path.join(paths.launchAgentsDir, `${label}.plist`);
-  const enabled = Boolean(scheduleConfig?.enabled);
+  const schedulePayload = normalizeScheduleConfig(scheduleConfig, existing);
+  const enabled = schedulePayload.enabled;
 
   // Keep the current agent so a failed rewrite or load cannot silently stop a schedule
   // while the stored record still advertises it.
@@ -254,8 +256,6 @@ async function applyAutomationSchedule(
     const logDir = path.join(paths.root, 'logs');
     await fs.mkdir(paths.launchAgentsDir, { recursive: true });
     await fs.mkdir(logDir, { recursive: true });
-
-    const schedulePayload = normalizeScheduleConfig(scheduleConfig, existing);
 
     const plist = buildLaunchAgentPlist({
       id,
