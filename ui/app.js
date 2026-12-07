@@ -262,6 +262,8 @@ const state = {
   skills: [],
   knowledge: [],
   automations: [],
+  // Non-null when the last automation read failed, so the grid can offer a retry.
+  automationsLoadError: null,
   suggestions: [],
   attachments: [],
   isRunning: false,
@@ -678,7 +680,7 @@ function switchView(viewName) {
     loadSkills();
     loadKnowledge();
   } else if (viewName === 'automations') {
-    loadAutomations();
+    loadAutomations(); // never rejects: a failure renders its own retryable empty state
   } else if (viewName === 'settings') {
     refreshHealth();
   }
@@ -3240,8 +3242,15 @@ function renderKnowledgeGrid() {
 
 // Automations View
 async function loadAutomations() {
-  const res = await apiRequest('/api/automations');
-  state.automations = res.automations || [];
+  try {
+    const res = await apiRequest('/api/automations');
+    state.automations = res.automations || [];
+    state.automationsLoadError = null;
+  } catch (err) {
+    // An empty list and an unreadable one must not look the same: "No automations yet"
+    // invites the user to start over when their schedules may still be running.
+    state.automationsLoadError = err.message || 'request failed';
+  }
   renderAutomationsGrid();
 }
 
@@ -3283,6 +3292,17 @@ const SPARK_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" 
 
 function renderAutomationsGrid() {
   const grid = $('#automations-grid');
+  if (state.automationsLoadError) {
+    grid.innerHTML = emptyState({
+      icon: ZAP_ICON,
+      tone: 'var(--app-4)',
+      title: "Automations couldn't be loaded",
+      detail: `${state.automationsLoadError}. Scheduled runs are unaffected; the list is just unreadable right now.`,
+      action: { label: 'Try again', attrs: 'data-empty-action="reload-automations"' },
+      stacked: true,
+    });
+    return;
+  }
   if (state.automations.length === 0) {
     grid.innerHTML = emptyState({
       icon: ZAP_ICON,
@@ -5323,6 +5343,7 @@ function wireEvents() {
   $('#new-automation-btn').addEventListener('click', () => openAutomationModal());
   $('#automations-grid').addEventListener('click', (e) => {
     if (e.target.closest('[data-empty-action="new-automation"]')) openAutomationModal();
+    if (e.target.closest('[data-empty-action="reload-automations"]')) loadAutomations();
   });
   $('#skills-grid').addEventListener('click', (e) => {
     if (e.target.closest('[data-empty-action="new-skill"]')) $('#new-skill-btn').click();

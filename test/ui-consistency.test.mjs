@@ -269,3 +269,21 @@ test('a failed automation re-read never discards the cards already on screen', a
     assert.ok(app.includes(call), `post-write reload is missing: ${call}`);
   }
 });
+
+test('an unreadable automation list never poses as an empty one', async () => {
+  const app = await readAppSource();
+  const load = extractBlock(app, 'async function loadAutomations() {', '\n}');
+  assert.match(load, /try \{/, 'the automation read must handle its own failure');
+  assert.match(load, /automationsLoadError = null/, 'a successful read clears the error');
+  assert.match(load, /automationsLoadError = err\.message/, 'a failed read must be remembered');
+  assert.match(load, /renderAutomationsGrid\(\)/, 'both outcomes have to re-render');
+  const grid = extractBlock(app, 'function renderAutomationsGrid() {', '\n  grid.innerHTML = state.automations');
+  assert.match(grid, /if \(state\.automationsLoadError\)/, 'the error state must render before the empty state');
+  assert.ok(
+    grid.indexOf('state.automationsLoadError') < grid.indexOf('state.automations.length === 0'),
+    'the empty state must not win over a load error'
+  );
+  assert.match(app, /data-empty-action="reload-automations"/, 'the error state needs a retry button');
+  assert.match(app, /'\[data-empty-action="reload-automations"\]'\)\) loadAutomations\(\)/,
+    'the retry button must re-run the loader');
+});
