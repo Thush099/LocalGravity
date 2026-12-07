@@ -3246,6 +3246,22 @@ async function loadAutomations() {
 }
 
 /**
+ * Re-reads the automation list after a write. The write itself may have succeeded, so a failed
+ * re-read must not look like a failed save: keep the last known cards and say they are stale,
+ * otherwise the grid keeps showing the old schedule as if nothing had changed.
+ * Returns whether the list is current.
+ */
+async function refreshAutomations({ what }) {
+  try {
+    await loadAutomations();
+    return true;
+  } catch (err) {
+    showToast(`Could not refresh automations${what ? ` after ${what}` : ''}: ${err.message || 'request failed'}`);
+    return false;
+  }
+}
+
+/**
  * Shared "nothing here yet" block. The glyph is trusted inline SVG supplied by
  * the call site; every text field is escaped here so user-derived copy (skill
  * slugs, folder paths) can never inject markup.
@@ -3734,8 +3750,7 @@ function openAutomationModal(prefill = {}) {
       return;
     }
     closeModal();
-    await loadAutomations();
-    showToast('Automation saved');
+    if (await refreshAutomations({ what: 'a save' })) showToast('Automation saved');
   };
 }
 
@@ -3786,12 +3801,12 @@ function openScheduleModal(auto) {
           allowAutoRun: $('#m-sched-autorun').checked,
         }),
       });
-      closeModal();
-      await loadAutomations();
-      showToast('Schedule updated');
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || 'Could not update the schedule');
+      return;
     }
+    closeModal();
+    if (await refreshAutomations({ what: 'the schedule update' })) showToast('Schedule updated');
   };
 }
 
@@ -4912,8 +4927,7 @@ function wireEvents() {
     if (delBtn) {
       try {
         await apiRequest(`/api/automations/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
-        await loadAutomations();
-        showToast('Automation deleted');
+        if (await refreshAutomations({ what: 'a delete' })) showToast('Automation deleted');
       } catch (err) {
         // A failed delete leaves the card in place; say so instead of an unhandled rejection.
         showToast(err.message || 'Could not delete automation');

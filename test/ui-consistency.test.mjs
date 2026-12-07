@@ -253,3 +253,19 @@ test('a rejected automation save keeps the dialog open and explains why', async 
   assert.ok(catchAt !== -1 && handler.indexOf('closeModal()') > catchAt,
     'the dialog must only close after the save succeeds');
 });
+
+test('a failed automation re-read never discards the cards already on screen', async () => {
+  const app = await readAppSource();
+  const refresh = extractBlock(app, 'async function refreshAutomations(', '\n}');
+  assert.match(refresh, /async function refreshAutomations\(\{ what \}\)/, 'the refresh helper needs to know what was written');
+  assert.doesNotMatch(refresh, /state\.automations\s*=/, 'a failed re-read must keep the last known automations');
+  assert.match(refresh, /catch \(err\)/, 'a failed re-read has to be caught');
+  assert.match(refresh, /showToast\(/, 'a stale automation grid must be explained to the user');
+  for (const call of [
+    "if (await refreshAutomations({ what: 'a save' }))",
+    "if (await refreshAutomations({ what: 'a delete' }))",
+    "if (await refreshAutomations({ what: 'the schedule update' }))",
+  ]) {
+    assert.ok(app.includes(call), `post-write reload is missing: ${call}`);
+  }
+});
