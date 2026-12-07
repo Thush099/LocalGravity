@@ -3720,13 +3720,19 @@ function openAutomationModal(prefill = {}) {
   );
   $('#m-cancel').onclick = closeModal;
   $('#m-save-auto').onclick = async () => {
-    await apiRequest('/api/automations', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: $('#m-auto-name').value.trim(),
-        prompt: $('#m-auto-prompt').value.trim(),
-      }),
-    });
+    try {
+      await apiRequest('/api/automations', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: $('#m-auto-name').value.trim(),
+          prompt: $('#m-auto-prompt').value.trim(),
+        }),
+      });
+    } catch (err) {
+      // Leave the modal open so the typed name and prompt survive a rejected save.
+      showToast(err.message || 'Could not save automation');
+      return;
+    }
     closeModal();
     await loadAutomations();
     showToast('Automation saved');

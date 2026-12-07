@@ -242,3 +242,14 @@ test('the dashboard preloads the configured local model instead of waiting for a
   );
   assert.match(app, /provider === 'ollama'/, 'only Ollama models are preloaded');
 });
+
+test('a rejected automation save keeps the dialog open and explains why', async () => {
+  const app = await readAppSource();
+  const handler = extractBlock(app, "$('#m-save-auto').onclick = async () => {", '\n  };');
+  assert.match(handler, /try \{/, 'the save request must be able to fail visibly');
+  assert.match(handler, /catch \(err\)/, 'a rejected save needs a catch block');
+  assert.match(handler, /showToast\(err\.message \|\| 'Could not save automation'\)/, 'the failure must reach the user');
+  const catchAt = handler.indexOf('catch (err)');
+  assert.ok(catchAt !== -1 && handler.indexOf('closeModal()') > catchAt,
+    'the dialog must only close after the save succeeds');
+});
