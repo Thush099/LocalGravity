@@ -287,3 +287,27 @@ test('an unreadable automation list never poses as an empty one', async () => {
   assert.match(app, /'\[data-empty-action="reload-automations"\]'\)\) loadAutomations\(\)/,
     'the retry button must re-run the loader');
 });
+
+test('an unreadable skills or knowledge list never poses as an empty one', async () => {
+  const app = await readAppSource();
+  for (const [loader, field, gridStart, retry] of [
+    ['async function loadSkills() {', 'skillsLoadError', 'function renderSkillsGrid() {', 'reload-skills'],
+    ['async function loadKnowledge() {', 'knowledgeLoadError', 'function renderKnowledgeGrid() {', 'reload-knowledge'],
+  ]) {
+    const load = extractBlock(app, loader, '\n}');
+    assert.match(load, /try \{/, `${loader} must handle its own failure`);
+    assert.match(load, new RegExp(`${field} = null`), 'a successful read clears the error');
+    assert.match(load, new RegExp(`${field} = err\\.message`), 'a failed read must be remembered');
+    const from = app.indexOf(gridStart);
+    assert.notEqual(from, -1, `${gridStart} is missing from ui/app.js`);
+    // Slice up to the point where the grid starts filtering, so the assertion below only
+    // compares positions inside the renderer instead of finding the loader's assignment.
+    const render = app.slice(from, app.indexOf('const filtered', from));
+    assert.ok(
+      render.includes(`if (state.${field})`),
+      `${gridStart} must check the load error before it filters or renders an empty state`
+    );
+    assert.ok(app.includes(`data-empty-action="${retry}"`), 'the error state needs a retry button');
+    assert.ok(app.includes(`'[data-empty-action="${retry}"]'))`), 'the retry button must re-run the loader');
+  }
+});

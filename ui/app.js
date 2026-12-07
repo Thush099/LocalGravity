@@ -264,6 +264,8 @@ const state = {
   automations: [],
   // Non-null when the last automation read failed, so the grid can offer a retry.
   automationsLoadError: null,
+  skillsLoadError: null,
+  knowledgeLoadError: null,
   suggestions: [],
   attachments: [],
   isRunning: false,
@@ -3097,12 +3099,30 @@ function renderModelPopover() {
 
 // Skills & Knowledge Views
 async function loadSkills() {
-  const res = await apiRequest('/api/skills');
-  state.skills = res.skills || [];
+  try {
+    const res = await apiRequest('/api/skills');
+    state.skills = res.skills || [];
+    state.skillsLoadError = null;
+  } catch (err) {
+    // Installed skills keep working even when the list is unreadable, so never show
+    // "No skills yet" here: it reads as "you have none" and invites the user to redo work.
+    state.skillsLoadError = err.message || 'request failed';
+  }
   renderSkillsGrid();
 }
 
 function renderSkillsGrid() {
+  if (state.skillsLoadError) {
+    $('#skills-grid').innerHTML = emptyState({
+      icon: SPARK_ICON,
+      tone: 'var(--app-5)',
+      title: "Skills couldn't be loaded",
+      detail: `${state.skillsLoadError}. Installed skills still apply to new replies; only this list is unreadable.`,
+      action: { label: 'Try again', attrs: 'data-empty-action="reload-skills"' },
+      stacked: true,
+    });
+    return;
+  }
   const q = ($('#skills-search').value || '').toLowerCase().trim();
   const filtered = state.skills.filter(
     (s) => !q || s.slug.toLowerCase().includes(q) || s.description.toLowerCase().includes(q)
@@ -3143,8 +3163,13 @@ function renderSkillsGrid() {
 }
 
 async function loadKnowledge() {
-  const res = await apiRequest('/api/knowledge');
-  state.knowledge = res.docs || [];
+  try {
+    const res = await apiRequest('/api/knowledge');
+    state.knowledge = res.docs || [];
+    state.knowledgeLoadError = null;
+  } catch (err) {
+    state.knowledgeLoadError = err.message || 'request failed';
+  }
   renderKnowledgeGrid();
   await refreshLearnedFixesBanner();
 }
@@ -3195,6 +3220,17 @@ async function resetLearnedFixesRules() {
 }
 
 function renderKnowledgeGrid() {
+  if (state.knowledgeLoadError) {
+    $('#knowledge-grid').innerHTML = emptyState({
+      icon: NOTE_ICON,
+      tone: 'var(--app-6)',
+      title: "Knowledge docs couldn't be loaded",
+      detail: `${state.knowledgeLoadError}. The docs on disk are untouched; they just can't be listed right now.`,
+      action: { label: 'Try again', attrs: 'data-empty-action="reload-knowledge"' },
+      stacked: true,
+    });
+    return;
+  }
   const q = ($('#knowledge-search').value || '').toLowerCase().trim();
   const filtered = state.knowledge.filter(
     (d) =>
@@ -5347,9 +5383,11 @@ function wireEvents() {
   });
   $('#skills-grid').addEventListener('click', (e) => {
     if (e.target.closest('[data-empty-action="new-skill"]')) $('#new-skill-btn').click();
+    if (e.target.closest('[data-empty-action="reload-skills"]')) loadSkills();
   });
   $('#knowledge-grid').addEventListener('click', (e) => {
     if (e.target.closest('[data-empty-action="new-knowledge"]')) $('#new-knowledge-btn').click();
+    if (e.target.closest('[data-empty-action="reload-knowledge"]')) loadKnowledge();
   });
   $('#modal-close-btn').addEventListener('click', closeModal);
   $('#modal-backdrop').addEventListener('click', (e) => {
