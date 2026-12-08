@@ -1303,6 +1303,14 @@ function renderMonitor() {
   if (updated) updated.textContent = `Updated ${new Date(metrics.timestamp).toLocaleTimeString()} · samples refresh every 4 s`;
 }
 
+/**
+ * Live phase label for the running turn, including the "no response" marker once the SSE
+ * watchdog has gone quiet. Rendering and the 1s timer must agree, so both call this.
+ */
+function livePhaseLabel(item, model, isWarming) {
+  return getLivePhase(item, model, isWarming, Boolean(state.streamStalled));
+}
+
 async function refreshSystemMetrics() {
   try {
     const data = await apiRequest('/api/system/metrics');
@@ -2318,7 +2326,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
 
   const model = state.config?.model || 'model';
   const isWarming = state.config?.provider === 'ollama' && requestOllamaWarmup.isPending(model);
-  const phaseLabel = escapeHtml(getLivePhase(item, model, isWarming));
+  const phaseLabel = escapeHtml(livePhaseLabel(item, model, isWarming));
 
   const elapsedSec = Math.max(0, Math.floor((Date.now() - state.runStartedAt) / 1000));
   const liveStatusHtml = item.isStreaming
@@ -2422,7 +2430,7 @@ function scheduleLiveUpdate() {
     if (phaseEl) {
       const model = state.config?.model || 'model';
       const isWarming = state.config?.provider === 'ollama' && requestOllamaWarmup.isPending(model);
-      phaseEl.textContent = getLivePhase(item, model, isWarming);
+      phaseEl.textContent = livePhaseLabel(item, model, isWarming);
     }
 
     const thinkingCombined = (item.thinking || []).join('').trim();
@@ -2823,6 +2831,7 @@ async function sendPrompt(overridePayload = null) {
   state.runningSessionId = runSessionId;
   state.runStartedAt = Date.now();
   state.runAbort = new AbortController();
+  state.streamStalled = false;
   clearInterval(state.timerHandle);
 
   // Update ONLY the elapsed seconds span every 1s so we never destroy DOM or interrupt button clicks!
@@ -2835,7 +2844,7 @@ async function sendPrompt(overridePayload = null) {
       if (phaseEl && item) {
         const model = state.config?.model || 'model';
         const isWarming = state.config?.provider === 'ollama' && requestOllamaWarmup.isPending(model);
-        phaseEl.textContent = getLivePhase(item, model, isWarming);
+        phaseEl.textContent = livePhaseLabel(item, model, isWarming);
       }
     }
   }, 1000);
@@ -2951,11 +2960,29 @@ async function sendPrompt(overridePayload = null) {
         }
         scheduleLiveUpdate();
       },
-      state.runAbort.signal
+      state.runAbort.signal,
+      {
+        // A wedged provider would otherwise spin forever; end the turn and tell the user,
+        // and say so a moment before giving up so a slow reply is not mistaken for a dead one.
+        onIdle: (seconds) => {
+          if (state.streamStalled) return;
+          state.streamStalled = true;
+          showToast(`No response for ${seconds}s — still waiting for ${state.config?.model || 'the model'}`);
+          scheduleLiveUpdate();
+        },
+      }
     );
   } catch (err) {
     if (err.name !== 'AbortError') showToast(err.message);
+    // The turn ended without its done event (dead stream, provider crash). An unreachable
+    // provider usually leaves the model resident but wedged, so drop it: the next prompt
+    // reloads a clean copy instead of streaming into the same stall.
+    // Never load a model just to evict one: only a model that is already running is evicted.
+    if (state.config?.provider === 'ollama' && (state.health?.ollama?.runningModels || []).length > 0) {
+      unloadOllamaMemory().catch(() => {});
+    }
   } finally {
+    state.streamStalled = false;
     clearInterval(state.timerHandle);
     state.timerHandle = null;
     state.isRunning = false;

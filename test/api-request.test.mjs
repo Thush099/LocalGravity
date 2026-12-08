@@ -77,3 +77,82 @@ test('an HTTP error keeps the server message', async () => {
     }
   );
 });
+
+/** A Response whose body drips the given SSE frames, then optionally stalls forever. */
+function sseResponse(frames, { stallAfter = true } = {}) {
+  const encoder = new TextEncoder();
+  let i = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (i < frames.length) {
+        controller.enqueue(encoder.encode(frames[i++]));
+        return;
+      }
+      if (!stallAfter) controller.close();
+      // Otherwise: never resolve, modelling a provider that stopped talking mid-reply.
+    },
+  });
+  return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+test('a stream that delivers events then goes silent is reported, not awaited forever', async () => {
+  const { streamSse } = await import('../ui/lib/api.js');
+  const events = [];
+  const idleNotices = [];
+  await withFetch(
+    () => Promise.resolve(sseResponse(['data: {"type":"text_delta","text":"hi"}\n\n'])),
+    async () => {
+      await assert.rejects(
+        () =>
+          streamSse('/api/sessions/x/run', {}, (evt) => events.push(evt), undefined, {
+            idleMs: 80,
+            onIdle: (s) => idleNotices.push(s),
+          }),
+        /reply stream timed out/
+      );
+    }
+  );
+  assert.deepEqual(events, [{ type: 'text_delta', text: 'hi' }], 'events that did arrive must still be delivered');
+  assert.equal(idleNotices.length, 1, 'the user is told once that the stream went quiet');
+});
+
+test('a stream that keeps talking is never cut off, however long it runs', async () => {
+  const { streamSse } = await import('../ui/lib/api.js');
+  let remaining = 6;
+  const events = [];
+  await withFetch(
+    () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            async pull(controller) {
+              if (remaining > 0) {
+                remaining -= 1;
+                await new Promise((r) => setTimeout(r, 20));
+                controller.enqueue(new TextEncoder().encode(`data: {"type":"text_delta","text":"${remaining}"}\n\n`));
+              } else controller.close();
+            },
+          }),
+          { status: 200 }
+        )
+      ),
+    async () => {
+      // 6 frames x 20ms = 120ms total, well past the 60ms idle limit: only silence counts.
+      await streamSse('/api/sessions/x/run', {}, (evt) => events.push(evt), undefined, { idleMs: 60 });
+    }
+  );
+  assert.equal(events.length, 6);
+});
+
+test('an idle stream can still be cancelled by the caller without a timeout message', async () => {
+  const { streamSse } = await import('../ui/lib/api.js');
+  await withFetch(
+    () => Promise.resolve(sseResponse([])),
+    async () => {
+      const controller = new AbortController();
+      const pending = streamSse('/api/sessions/x/run', {}, () => {}, controller.signal, { idleMs: 60_000 });
+      setTimeout(() => controller.abort(), 20);
+      await assert.rejects(pending, (err) => err.name === 'AbortError');
+    }
+  );
+});

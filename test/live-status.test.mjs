@@ -16,6 +16,19 @@ test('live status keeps thinking, approvals, tools, and streaming labels', () =>
   assert.equal(getLivePhase({ thinking: [], tools: [], content: 'hello' }, 'model', true), 'Streaming reply');
 });
 
+test('a stalled stream says so in the phase instead of looking merely slow', () => {
+  const stalled = (item, warming = false) => getLivePhase(item, 'qwen3.5:9b', warming, true);
+  assert.equal(stalled({ thinking: [], tools: [], content: '' }), 'Running qwen3.5:9b · no response, waiting');
+  assert.equal(stalled({ thinking: [], tools: [], content: '' }, true), 'Warming up model · no response, waiting');
+  assert.equal(stalled({ thinking: ['x'], tools: [], content: '' }), 'Deep thinking · no response, waiting');
+  assert.equal(stalled({ thinking: [], tools: [], content: 'partial' }), 'Streaming reply · no response, waiting');
+  assert.equal(
+    stalled({ thinking: [], tools: [{ status: 'wait' }], content: '' }),
+    'Waiting for your approval',
+    'an approval prompt is already the user\'s move; do not call it a stall'
+  );
+});
+
 test('describeRuntimeState unifies source and daemon state for both indicators', () => {
   // Local, model loaded into GPU → 'loaded'
   const loaded = describeRuntimeState(
