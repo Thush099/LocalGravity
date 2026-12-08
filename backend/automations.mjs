@@ -161,13 +161,17 @@ export async function updateAutomationRecord(id, patchFn, paths = getRuntimePath
  * card cannot keep presenting the previous success as the latest state. Returns null when the
  * automation was deleted while the run was in flight.
  */
-export async function recordAutomationFailure(id, paths = getRuntimePaths()) {
+export async function recordAutomationFailure(id, paths = getRuntimePaths(), reason = '') {
+  // The card can only say "error", and the macOS notification is easy to miss, so keep the
+  // reason with the record. Flattened to one line: it is rendered in a single status row.
+  const detail = String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
   return updateAutomationRecord(
     id,
     (cur) => ({
       ...cur,
       lastRunAt: new Date().toISOString(),
       lastRunStatus: 'error',
+      lastRunError: detail || null,
     }),
     paths
   );

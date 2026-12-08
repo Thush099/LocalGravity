@@ -311,3 +311,13 @@ test('an unreadable skills or knowledge list never poses as an empty one', async
     assert.ok(app.includes(`'[data-empty-action="${retry}"]'))`), 'the retry button must re-run the loader');
   }
 });
+
+test('an automation card explains a failed run instead of only saying error', async () => {
+  const app = await readAppSource();
+  assert.match(app, /escapeHtml\(a\.lastRunStatus\)/, 'the status must be escaped before it reaches innerHTML');
+  assert.match(
+    app,
+    /a\.lastRunError \? `[^`]*\$\{escapeHtml\(a\.lastRunError\)\}/,
+    'the recorded failure reason has to be shown and escaped'
+  );
+});

@@ -72,6 +72,8 @@ async function main() {
         ...cur,
         lastRunAt: new Date().toISOString(),
         lastRunStatus: result.status,
+        // A successful retry must not keep showing the reason the previous attempt failed.
+        lastRunError: null,
         lastSessionId: session.id,
       }),
       paths
@@ -87,7 +89,7 @@ async function main() {
   } catch (err) {
     // The run never reached its own completion record; mark the attempt as failed so the
     // automation card does not keep showing the previous success as if nothing happened.
-    await recordAutomationFailure(automation.id, paths).catch(() => {});
+    await recordAutomationFailure(automation.id, paths, err.message).catch(() => {});
     await notifyMac(`LocalGravity Error: ${automation.name}`, err.message);
     process.exitCode = 1;
   } finally {

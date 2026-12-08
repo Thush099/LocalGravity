@@ -66,13 +66,32 @@ test('a failed scheduled run replaces the previous success record', async () => 
       paths
     );
     const before = Date.now();
-    const updated = await recordAutomationFailure(id, paths);
+    const updated = await recordAutomationFailure(id, paths, 'Ollama is not running\n  retry later');
     assert.equal(updated.lastRunStatus, 'error');
     assert.ok(new Date(updated.lastRunAt).getTime() >= before, 'records the failed attempt time');
+    assert.equal(updated.lastRunError, 'Ollama is not running retry later', 'keeps the reason on one line');
 
     const [stored] = await loadAutomations(paths);
     assert.equal(stored.lastRunStatus, 'error', 'the card reflects the failed attempt, not the old success');
     assert.equal(stored.lastRunAt, updated.lastRunAt);
+    assert.equal(stored.lastRunError, updated.lastRunError, 'the card can explain why the run failed');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a failed-run reason is capped, and a recovery clears it', async () => {
+  const id = 'auto-failed-reason';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-reason-'));
+  const paths = { root, automationsFile: path.join(root, 'automations.json') };
+  try {
+    await saveAutomations([{ id, name: 'Nightly', prompt: 'x' }], paths);
+    const long = await recordAutomationFailure(id, paths, 'x'.repeat(5000));
+    assert.equal(long.lastRunError.length, 300, 'a long stack trace must not be stored whole');
+
+    await updateAutomationRecord(id, (cur) => ({ ...cur, lastRunStatus: 'completed', lastRunError: null }), paths);
+    const [stored] = await loadAutomations(paths);
+    assert.equal(stored.lastRunError, null, 'a later success stops showing the old failure reason');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

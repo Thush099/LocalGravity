@@ -3359,7 +3359,8 @@ function renderAutomationsGrid() {
           <span class="card-tag">${a.schedule?.enabled ? `Scheduled (${a.schedule.frequency})` : 'Manual'}</span>
         </div>
         <div class="card-desc">${escapeHtml(a.prompt.slice(0, 140))}${a.prompt.length > 140 ? '...' : ''}</div>
-        <div class="status-sub">${a.lastRunAt ? `Last run: ${new Date(a.lastRunAt).toLocaleString()} (${a.lastRunStatus})` : 'Never run yet'}</div>
+        <div class="status-sub">${a.lastRunAt ? `Last run: ${new Date(a.lastRunAt).toLocaleString()} (${escapeHtml(a.lastRunStatus)})` : 'Never run yet'}</div>
+        ${a.lastRunError ? `<div class="status-sub">Failed because: ${escapeHtml(a.lastRunError)}</div>` : ''}
         <div class="card-actions">
           <button type="button" class="primary-btn run-auto-btn" data-id="${escapeHtml(a.id)}">Run now</button>
           <button type="button" class="secondary-btn sched-auto-btn" data-id="${escapeHtml(a.id)}">Schedule</button>
