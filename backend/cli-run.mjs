@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { runAgentTurn } from './agent/loop.mjs';
-import { recordAutomationFailure, updateAutomationRecord } from './automations.mjs';
+import { recordAutomationFailure, runOutcome, updateAutomationRecord } from './automations.mjs';
 import { ensureOllamaRunning } from './providers/ollama.mjs';
 import { getRuntimePaths } from './state/paths.mjs';
 import { loadAutomations, loadConfig, saveSession } from './state/storage.mjs';
@@ -66,14 +66,16 @@ async function main() {
     });
 
     await saveSession(session, paths);
+    // The agent loop reports an internal failure as a status, not by throwing, so the
+    // outcome decides whether the reason is kept — only a completed run clears it.
+    const outcome = runOutcome(result);
     await updateAutomationRecord(
       automation.id,
       (cur) => ({
         ...cur,
         lastRunAt: new Date().toISOString(),
-        lastRunStatus: result.status,
-        // A successful retry must not keep showing the reason the previous attempt failed.
-        lastRunError: null,
+        lastRunStatus: outcome.status,
+        lastRunError: outcome.error,
         lastSessionId: session.id,
       }),
       paths
@@ -82,9 +84,9 @@ async function main() {
     const lastAssistant = [...session.messages].reverse().find((m) => m.role === 'assistant');
     await notifyMac(
       `LocalGravity: ${automation.name}`,
-      result.status === 'completed'
+      outcome.status === 'completed'
         ? lastAssistant?.content || 'Scheduled task completed.'
-        : `Status: ${result.status}`
+        : outcome.error || `Status: ${outcome.status}`
     );
   } catch (err) {
     // The run never reached its own completion record; mark the attempt as failed so the

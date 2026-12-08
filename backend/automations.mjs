@@ -157,21 +157,42 @@ export async function updateAutomationRecord(id, patchFn, paths = getRuntimePath
 }
 
 /**
+ * The status and reason to store for a finished scheduled run. A run that comes back with
+ * `status: 'error'` never threw — the agent loop caught the failure and returned it — so the
+ * record has to carry `result.error` itself; otherwise the card says "error" and clears the
+ * reason, wiping the previous attempt's explanation too. Only a completed run clears it.
+ * Pure and unit-tested.
+ */
+export function runOutcome(result) {
+  const status = String(result?.status || 'completed');
+  const reason = status === 'completed' ? '' : result?.error;
+  return { status, error: normalizeFailureReason(reason) };
+}
+
+/**
+ * One line of at most 300 characters: the card can only say "error", and the macOS
+ * notification is easy to miss, so the reason is kept with the record. Flattened because it
+ * is rendered in a single status row.
+ */
+function normalizeFailureReason(reason) {
+  const detail = String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return detail || null;
+}
+
+/**
  * Record a scheduled run that threw before it could write its own completion record, so the
  * card cannot keep presenting the previous success as the latest state. Returns null when the
  * automation was deleted while the run was in flight.
  */
 export async function recordAutomationFailure(id, paths = getRuntimePaths(), reason = '') {
-  // The card can only say "error", and the macOS notification is easy to miss, so keep the
-  // reason with the record. Flattened to one line: it is rendered in a single status row.
-  const detail = String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const detail = normalizeFailureReason(reason);
   return updateAutomationRecord(
     id,
     (cur) => ({
       ...cur,
       lastRunAt: new Date().toISOString(),
       lastRunStatus: 'error',
-      lastRunError: detail || null,
+      lastRunError: detail,
     }),
     paths
   );

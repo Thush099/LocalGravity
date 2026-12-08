@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLaunchAgentPlist, deleteAutomation, isSafeAutomationId, normalizeScheduleConfig, recordAutomationFailure, setAutomationSchedule, updateAutomationRecord } from '../backend/automations.mjs';
+import { buildLaunchAgentPlist, deleteAutomation, isSafeAutomationId, normalizeScheduleConfig, recordAutomationFailure, runOutcome, setAutomationSchedule, updateAutomationRecord } from '../backend/automations.mjs';
 import { loadAutomations, saveAutomations } from '../backend/state/storage.mjs';
 
 test('normalizeScheduleConfig carries allowAutoRun across trigger-time patches', () => {
@@ -300,4 +300,24 @@ test('setAutomationSchedule refuses an unsafe id before touching launchd files',
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('a run that reports its own error still keeps the reason', () => {
+  // The agent loop catches internal failures and returns `status: 'error'` with a message
+  // instead of throwing. Treating that as a clean completion cleared the reason and the card
+  // showed "error" with nothing to explain it.
+  const failed = runOutcome({ status: 'error', error: 'Ollama returned 500\n  while loading' });
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.error, 'Ollama returned 500 while loading', 'the reason is kept on one line');
+
+  const completed = runOutcome({ status: 'completed' });
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.error, null, 'a completed run clears the previous failure');
+
+  const cancelled = runOutcome({ status: 'cancelled' });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.error, null, 'a cancel with no message stores no reason');
+
+  assert.equal(runOutcome({ status: 'error', error: 'x'.repeat(5000) }).error.length, 300);
+  assert.equal(runOutcome(undefined).status, 'completed', 'a missing result still reads as completed');
 });
