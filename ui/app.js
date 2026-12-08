@@ -5446,12 +5446,17 @@ function wireEvents() {
 
   $('#unload-ollama-btn')?.addEventListener('click', unloadOllamaMemory);
 
+  // A pull regularly goes quiet for a minute or more while Ollama finishes a layer, so it
+  // gets a far wider idle budget than a chat reply (90 s).
+  const PULL_STREAM_IDLE_MS = 5 * 60 * 1000;
+
   const doPull = async (modelName) => {
     const tag = modelName.trim();
     if (!tag) return;
     const progEl = $('#pull-progress');
     progEl.classList.remove('hidden');
     progEl.textContent = `Pulling ${tag}...`;
+    let lastPercent = null;
     try {
       await streamSse('/api/models/ollama/pull', { name: tag }, (evt) => {
         if (evt.error) {
@@ -5460,10 +5465,19 @@ function wireEvents() {
         }
         if (evt.total && evt.completed !== undefined) {
           const pct = Math.round((evt.completed / evt.total) * 100);
+          lastPercent = pct;
           progEl.textContent = `${evt.status || 'Downloading'}: ${pct}% (${formatBytes(evt.completed)} / ${formatBytes(evt.total)})`;
         } else if (evt.status) {
           progEl.textContent = evt.status;
         }
+      }, undefined, {
+        // A model pull can take many minutes, so give it a longer idle window than a reply.
+        // Without this the progress line freezes at the last percentage with no explanation.
+        idleMs: PULL_STREAM_IDLE_MS,
+        onIdle: (seconds) => {
+          const at = lastPercent === null ? '' : ` at ${lastPercent}%`;
+          progEl.textContent = `Stalled${at} — no download progress for ${seconds}s, still waiting…`;
+        },
       });
       await refreshHealth();
       showToast(`Installed ${tag}`);

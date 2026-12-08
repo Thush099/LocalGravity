@@ -321,3 +321,15 @@ test('an automation card explains a failed run instead of only saying error', as
     'the recorded failure reason has to be shown and escaped'
   );
 });
+
+test('a model pull says so when the download stalls, and keeps its progress', async () => {
+  const app = await readAppSource();
+  const pull = extractBlock(app, 'const doPull = async (modelName) => {', '\n  };');
+  assert.match(pull, /idleMs: PULL_STREAM_IDLE_MS/, 'the pull stream needs its own idle budget');
+  assert.match(pull, /onIdle: \(seconds\) =>/, 'a stalled pull has to be reported');
+  assert.match(pull, /Stalled/, 'the progress line must say it stalled rather than freezing');
+  assert.match(pull, /lastPercent/, 'the last known percentage should be kept in the stall message');
+  const idle = app.match(/const PULL_STREAM_IDLE_MS = ([^;]+);/);
+  assert.ok(idle, 'PULL_STREAM_IDLE_MS must be defined');
+  assert.ok(Number(eval(idle[1].replace(/_/g, ''))) >= 300000, 'a pull may go quiet for minutes, not seconds');
+});
