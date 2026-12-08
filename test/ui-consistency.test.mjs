@@ -333,3 +333,17 @@ test('a model pull says so when the download stalls, and keeps its progress', as
   assert.ok(idle, 'PULL_STREAM_IDLE_MS must be defined');
   assert.ok(Number(eval(idle[1].replace(/_/g, ''))) >= 300000, 'a pull may go quiet for minutes, not seconds');
 });
+
+test('a failed model pull never announces an install', async () => {
+  const app = await readAppSource();
+  const pull = extractBlock(app, 'const doPull = async (modelName) => {', '\n  };');
+  // The endpoint reports a failure as an event and still ends the stream cleanly, so the
+  // stream resolving must not be read as success — that produced "Error: …" followed by
+  // "Installed …" for a typo'd model name.
+  assert.match(pull, /let pullError = null/, 'the failure has to be remembered past the stream');
+  assert.match(pull, /if \(pullError\) throw new Error\(pullError\)/, 'a reported failure must fail the pull');
+  const throwAt = pull.indexOf('if (pullError) throw new Error(pullError)');
+  const successAt = pull.indexOf('showToast(`Installed ${tag}`)');
+  assert.ok(throwAt !== -1 && successAt !== -1 && throwAt < successAt, 'the failure must be checked before the success toast');
+  assert.match(pull, /evt\.type === 'error'/, 'the outer error event carries its message on a different field');
+});

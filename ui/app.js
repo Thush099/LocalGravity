@@ -5457,10 +5457,17 @@ function wireEvents() {
     progEl.classList.remove('hidden');
     progEl.textContent = `Pulling ${tag}...`;
     let lastPercent = null;
+    // The pull endpoint reports a failed download as an event and then ends the stream
+    // normally, so the stream resolving is not proof of success. Remember the reason and
+    // fail the promise afterwards — otherwise a typo'd model name shows "Error: …" and is
+    // immediately followed by an "Installed …" toast.
+    let pullError = null;
     try {
       await streamSse('/api/models/ollama/pull', { name: tag }, (evt) => {
-        if (evt.error) {
-          progEl.textContent = `Error: ${evt.error}`;
+        const failure = evt.error || (evt.type === 'error' ? evt.message : null);
+        if (failure) {
+          pullError = pullError || String(failure);
+          progEl.textContent = `Error: ${failure}`;
           return;
         }
         if (evt.total && evt.completed !== undefined) {
@@ -5479,6 +5486,7 @@ function wireEvents() {
           progEl.textContent = `Stalled${at} — no download progress for ${seconds}s, still waiting…`;
         },
       });
+      if (pullError) throw new Error(pullError);
       await refreshHealth();
       showToast(`Installed ${tag}`);
     } catch (err) {
