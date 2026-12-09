@@ -1,5 +1,6 @@
 import { apiRequest, hasSwiftBridge, postSwiftAction, setAuthToken, streamSse } from './lib/api.js';
 import { escapeHtml, highlightCode, renderMarkdown } from './lib/markdown.js';
+import { automationCard } from './lib/automation-card.js';
 import { shouldRenderStreamingMarkdown } from './lib/streaming.js';
 import { createOllamaWarmupRequester } from './lib/ollama-warmup.js';
 import { describeRuntimeState, getLivePhase } from './lib/live-status.js';
@@ -3378,23 +3379,26 @@ function renderAutomationsGrid() {
     return;
   }
   grid.innerHTML = state.automations
-    .map(
-      (a) => `
+    .map((record) => {
+      // Every field is coerced first: a hand-edited record with no prompt used to throw
+      // inside this map and blank the whole list, every other automation with it.
+      const a = automationCard(record);
+      return `
       <div class="card">
         <div class="card-top">
           <div class="card-title">${escapeHtml(a.name)}</div>
-          <span class="card-tag">${a.schedule?.enabled ? `Scheduled (${a.schedule.frequency})` : 'Manual'}</span>
+          <span class="card-tag">${a.scheduled ? `Scheduled (${escapeHtml(a.frequency)})` : 'Manual'}</span>
         </div>
-        <div class="card-desc">${escapeHtml(a.prompt.slice(0, 140))}${a.prompt.length > 140 ? '...' : ''}</div>
-        <div class="status-sub">${a.lastRunAt ? `Last run: ${new Date(a.lastRunAt).toLocaleString()} (${escapeHtml(a.lastRunStatus)})` : 'Never run yet'}</div>
-        ${a.lastRunError ? `<div class="status-sub">Failed because: ${escapeHtml(a.lastRunError)}</div>` : ''}
+        <div class="card-desc">${escapeHtml(a.preview)}</div>
+        <div class="status-sub">${escapeHtml(a.lastRun)}</div>
+        ${a.failure ? `<div class="status-sub">Failed because: ${escapeHtml(a.failure)}</div>` : ''}
         <div class="card-actions">
-          <button type="button" class="primary-btn run-auto-btn" data-id="${escapeHtml(a.id)}">Run now</button>
-          <button type="button" class="secondary-btn sched-auto-btn" data-id="${escapeHtml(a.id)}">Schedule</button>
-          <button type="button" class="danger-btn del-auto-btn" data-id="${escapeHtml(a.id)}">Delete</button>
+          <button type="button" class="primary-btn run-auto-btn" data-id="${escapeHtml(record.id)}">Run now</button>
+          <button type="button" class="secondary-btn sched-auto-btn" data-id="${escapeHtml(record.id)}">Schedule</button>
+          <button type="button" class="danger-btn del-auto-btn" data-id="${escapeHtml(record.id)}">Delete</button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join('');
 }
 

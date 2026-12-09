@@ -314,10 +314,12 @@ test('an unreadable skills or knowledge list never poses as an empty one', async
 
 test('an automation card explains a failed run instead of only saying error', async () => {
   const app = await readAppSource();
-  assert.match(app, /escapeHtml\(a\.lastRunStatus\)/, 'the status must be escaped before it reaches innerHTML');
+  // The card text is built by lib/automation-card.js (unit-tested there); the view must
+  // escape every piece it interpolates and show the recorded reason on its own line.
+  assert.match(app, /\$\{escapeHtml\(a\.lastRun\)\}/, 'the last-run line must be escaped before it reaches innerHTML');
   assert.match(
     app,
-    /a\.lastRunError \? `[^`]*\$\{escapeHtml\(a\.lastRunError\)\}/,
+    /a\.failure \? `[^`]*\$\{escapeHtml\(a\.failure\)\}/,
     'the recorded failure reason has to be shown and escaped'
   );
 });
