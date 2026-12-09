@@ -92,8 +92,83 @@ test('foldUsageSample resets per-app month totals on month rollover', () => {
   const feb = new Date(2026, 1, 2);
   state = foldUsageSample(state, { total: 350, apps: [{ name: 'Safari', total: 150 }] }, feb);
   assert.equal(state.month, '2026-02');
-  assert.equal(state.monthTotal, 50, 'only the new-month delta counts');
-  assert.equal(state.apps.Safari, 30, 'per-app bucket reset to just the new-month delta');
+  // The 200→350 delta precedes the rollover, so it is banked to January and February starts
+  // from the new baseline instead of absorbing a delta that predates the month.
+  assert.equal(state.monthTotal, 0, 'February starts at zero');
+  assert.equal(state.history['2026-01-15'], 250, 'January keeps the delta before midnight');
+  assert.equal(state.apps.Safari, 30, 'per-app bucket counts only post-rollover bytes');
+  state = foldUsageSample(state, { total: 400, apps: [{ name: 'Safari', total: 180 }] }, feb);
+  assert.equal(state.monthTotal, 50, 'only post-rollover bytes count toward February');
+  assert.equal(state.apps.Safari, 60, 'per-app bucket keeps growing from the new baseline');
+});
+
+test('a sample that straddles midnight is banked to the day it moved the bytes', () => {
+  // The counter only ever reports a running total, so the sample taken just after midnight
+  // carries the last stretch of yesterday. A plain rollover threw that stretch away: the
+  // day's bar in the chart came up short and the month total never saw it.
+  let state = emptyState();
+  const lateNight = new Date(2026, 0, 15, 23, 50);
+  state = foldUsageSample(state, { total: 1000 }, lateNight);
+  state = foldUsageSample(state, { total: 4000 }, lateNight);
+  assert.equal(state.history['2026-01-15'], 3000);
+
+  const justAfterMidnight = new Date(2026, 0, 16, 0, 5);
+  state = foldUsageSample(state, { total: 5500 }, justAfterMidnight);
+  assert.equal(state.history['2026-01-15'], 4500, 'the straddling bytes land on the day they moved');
+  assert.equal(state.day, '2026-01-16');
+  assert.equal(state.dayTotal, 0, 'the new day starts empty');
+  assert.equal(state.monthTotal, 4500, 'the month keeps them');
+
+  // The next sample of the new day counts normally from the new baseline.
+  state = foldUsageSample(state, { total: 6000 }, new Date(2026, 0, 16, 0, 10));
+  assert.equal(state.history['2026-01-16'], 500);
+  assert.equal(state.monthTotal, 5000);
+});
+
+test('per-app byte counts also cross the day rollover instead of vanishing', () => {
+  let state = emptyState();
+  const late = new Date(2026, 0, 15, 23, 55);
+  // First sight of an app seeds a baseline, so its bytes only start counting from 400.
+  state = foldUsageSample(state, { total: 1000, apps: [{ name: 'Safari', total: 400 }] }, late);
+  state = foldUsageSample(state, { total: 3000, apps: [{ name: 'Safari', total: 900 }] }, late);
+  assert.equal(state.apps.Safari, 500);
+  // 900 → 1200 for Safari happened before midnight; the reset must not throw it away.
+  state = foldUsageSample(state, { total: 3500, apps: [{ name: 'Safari', total: 1200 }] },
+    new Date(2026, 0, 16, 0, 5));
+  assert.equal(state.apps.Safari, 1100, 'the same-month day roll keeps the per-app stretch');
+  assert.equal(state.history['2026-01-15'], 2500);
+  assert.equal(state.history['2026-01-16'] || 0, 0);
+  state = foldUsageSample(state, { total: 3700, apps: [{ name: 'Safari', total: 1300 }] },
+    new Date(2026, 0, 16, 0, 10));
+  assert.equal(state.apps.Safari, 1200, 'and keeps counting from there');
+});
+
+test('a month rollover keeps the bytes that happened before midnight', () => {
+  let state = emptyState();
+  const jan = new Date(2026, 0, 31, 23, 55);
+  state = foldUsageSample(state, { total: 100 }, jan);
+  state = foldUsageSample(state, { total: 900 }, jan);
+
+  // First sample of February: 900 → 1200 happened before midnight, so it belongs to January.
+  state = foldUsageSample(state, { total: 1200 }, new Date(2026, 1, 1, 0, 5));
+  assert.equal(state.month, '2026-02');
+  assert.equal(state.history['2026-01-31'], 1100, 'January keeps its last seconds');
+  assert.equal(state.monthTotal, 0, 'February starts clean');
+
+  state = foldUsageSample(state, { total: 1500 }, new Date(2026, 1, 1, 0, 10));
+  assert.equal(state.monthTotal, 300, 'only post-midnight bytes count toward February');
+  assert.equal(state.history['2026-02-01'], 300);
+});
+
+test('a counter reset across a rollover is not banked as usage', () => {
+  // A reboot between the last sample and the new day resets the interface counter; the
+  // smaller reading must not produce a negative or a bogus carry.
+  let state = emptyState();
+  state = foldUsageSample(state, { total: 5000 }, new Date(2026, 0, 15, 23, 50));
+  state = foldUsageSample(state, { total: 10 }, new Date(2026, 0, 16, 0, 5));
+  assert.equal(state.history['2026-01-15'] || 0, 0);
+  assert.equal(state.dayTotal, 0);
+  assert.equal(state.lastTotal, 10);
 });
 
 test('perAppUsage resolves full process names via the pid (nettop truncates them)', async () => {

@@ -262,21 +262,56 @@ export function emptyState() {
 export function foldUsageSample(state, { total = 0, apps = [] } = {}, now = new Date()) {
   const month = monthKey(now);
   const day = dayKey(now);
-  const delta = state.lastTotal == null ? 0 : total >= state.lastTotal ? total - state.lastTotal : total;
 
-  if (state.month !== month) {
-    state.month = month;
-    state.monthTotal = 0;
-    state.apps = {}; // per-app month-to-date resets with the month
+  // Roll the counters over BEFORE trusting lastTotal. A sample that straddles midnight (or
+  // the first of the month) carries the bytes moved in the old period, so a plain rollover
+  // dropped them: the last minutes of yesterday vanished from the daily history and the
+  // total the month reported came up short. Bank the leftover first, then re-baseline.
+  if (state.day !== day || state.month !== month) {
+    if (state.lastTotal != null && total >= state.lastTotal) {
+      const carry = total - state.lastTotal;
+      if (carry > 0 && state.day) {
+        state.history[state.day] = (state.history[state.day] || 0) + carry;
+        // Same month, new day: the month total survives the day roll, so add the carry to it.
+        // New month: the total is reset below and the carry stays in the history only.
+        if (state.month === month) state.monthTotal = (state.monthTotal || 0) + carry;
+        if (state.month === month) {
+          const now = new Map(apps.map((app) => [app?.name, Number(app?.total)]));
+          for (const [name, cur] of Object.entries(state.lastApps || {})) {
+            const current = now.get(name);
+            if (Number(cur) > 0 && current >= Number(cur)) {
+              state.apps[name] = (state.apps[name] || 0) + (current - Number(cur));
+            }
+          }
+        }
+      }
+    }
+    // Reset BEFORE finishSample adds the post-rollover deltas: the other way round, a new
+    // month wiped the bytes that legitimately happened after midnight.
+    if (state.month !== month) {
+      state.month = month;
+      state.monthTotal = 0;
+      state.apps = {}; // per-app month-to-date resets with the month
+    }
+    if (state.day !== day) {
+      state.day = day;
+      state.dayTotal = 0;
+    }
+    return finishSample(state, apps, total, now);
   }
-  if (state.day !== day) {
-    state.day = day;
-    state.dayTotal = 0;
-  }
+
+  const delta = state.lastTotal == null ? 0 : total >= state.lastTotal ? total - state.lastTotal : total;
   state.monthTotal += delta;
   state.dayTotal += delta;
   state.history[day] = (state.history[day] || 0) + delta;
+  return finishSample(state, apps, total, now);
+}
 
+/**
+ * Shared tail of a sample fold: per-app deltas, the baseline for the next sample, and the
+ * bounded history. Split out so the rollover path above folds the same way as a normal one.
+ */
+function finishSample(state, apps, total, now) {
   const currentApps = new Map();
   for (const app of apps) currentApps.set(app.name, app.total);
   for (const [name, cur] of currentApps) {
