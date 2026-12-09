@@ -128,6 +128,44 @@ function sseResponse(frames, { stallAfter = true } = {}) {
   return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
+test('a stream that fails with a stalled error body still reports the failure', async () => {
+  const { streamSse } = await import('../ui/lib/api.js');
+  await withFetch(
+    () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"error":'));
+            },
+          }),
+          { status: 500 }
+        )
+      ),
+    async () => {
+      const started = Date.now();
+      await assert.rejects(
+        () => streamSse('/api/sessions/x/run', {}, () => {}, undefined, { idleMs: 60 }),
+        /Stream request failed \(500\)/
+      );
+      assert.ok(Date.now() - started < 5000, 'reading the reason must be bounded too');
+    }
+  );
+});
+
+test('a stream that fails with a JSON message keeps the server reason', async () => {
+  const { streamSse } = await import('../ui/lib/api.js');
+  await withFetch(
+    () => Promise.resolve(new Response('{"error":"Ollama is not running"}', { status: 503 })),
+    async () => {
+      await assert.rejects(
+        () => streamSse('/api/sessions/x/run', {}, () => {}, undefined, { idleMs: 500 }),
+        /Ollama is not running/
+      );
+    }
+  );
+});
+
 test('a stream that delivers events then goes silent is reported, not awaited forever', async () => {
   const { streamSse } = await import('../ui/lib/api.js');
   const events = [];

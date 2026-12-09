@@ -151,21 +151,34 @@ export async function streamSse(url, body, onEvent, abortSignal, options = {}) {
     throw err;
   }
 
-  if (!res.ok) {
-    clearTimeout(idleTimer);
-    abortSignal?.removeEventListener?.('abort', cancel);
-    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    throw new Error(err.error || `Stream request failed (${res.status})`);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  armIdleWatch();
   const closeStream = () => {
     clearTimeout(idleTimer);
     abortSignal?.removeEventListener?.('abort', cancel);
   };
+
+  if (!res.ok) {
+    // An error status can still carry a body that never finishes. The idle watchdog is armed
+    // here for the same reason it guards the stream: without it the caller would wait forever
+    // just to read the reason a request failed, with no way out but quitting.
+    try {
+      const err = await Promise.race([
+        // No readable reason (an empty or stalled body): fall through to the one message
+        // shape below so every stream failure reads the same way.
+        readJsonWithDeadline(res, idleMs).catch(() => ({})),
+        dead,
+      ]);
+      throw new Error(err.error || `Stream request failed (${res.status})`);
+    } finally {
+      closeStream();
+    }
+  }
+
+  // Only after the error path: getReader() locks the body, and a locked body cannot be read
+  // as JSON — the server's own reason would then be lost behind the fallback message.
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  armIdleWatch();
 
   while (true) {
     let chunk;
