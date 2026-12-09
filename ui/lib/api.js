@@ -49,11 +49,34 @@ export async function apiRequest(url, options = {}) {
       ...(options.headers || {}),
     }),
   }, timeoutMs);
-  const data = await res.json().catch(() => ({}));
+  const data = await readJsonWithDeadline(res, timeoutMs);
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
+}
+
+/**
+ * Read a response body under the same deadline as the request itself. `fetch` resolving only
+ * means the headers arrived: a handler that starts a reply and stalls while writing it, or a
+ * half-open connection, leaves `res.json()` pending forever and the caller awaiting a reply
+ * that will never come. A body that cannot be parsed still resolves to `{}` as before.
+ */
+async function readJsonWithDeadline(res, timeoutMs) {
+  const body = res.json().catch(() => ({}));
+  if (!(timeoutMs > 0)) return body;
+  let timer = null;
+  const expiry = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s.`)),
+      timeoutMs
+    );
+  });
+  try {
+    return await Promise.race([body, expiry]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

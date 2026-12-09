@@ -40,6 +40,39 @@ test('apiRequest rejects instead of hanging when the server never answers', asyn
   );
 });
 
+test('apiRequest rejects when the body stalls after the headers arrive', async () => {
+  // fetch resolving only proves the headers landed. A handler that starts a reply and then
+  // stalls leaves res.json() pending, and without its own deadline the caller waits forever.
+  await withFetch(
+    () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"ok":'));
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      ),
+    async () => {
+      const started = Date.now();
+      await assert.rejects(() => apiRequest('/api/half-answer', { timeoutMs: 50 }), /Request timed out after 0s/);
+      assert.ok(Date.now() - started < 5000, 'the stalled body must not outlive the deadline');
+    }
+  );
+});
+
+test('apiRequest still returns the parsed body when the reply completes in time', async () => {
+  await withFetch(
+    () => Promise.resolve(new Response('{"ok":true,"items":[1,2]}', { status: 200 })),
+    async () => {
+      const data = await apiRequest('/api/fine', { timeoutMs: 2000 });
+      assert.deepEqual(data, { ok: true, items: [1, 2] });
+    }
+  );
+});
+
 test('a caller-supplied signal still cancels the request', async () => {
   await withFetch(
     (url, init) =>
