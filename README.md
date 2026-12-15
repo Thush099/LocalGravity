@@ -107,7 +107,7 @@ ollama pull qwen3.5:4b   # Fast daily driver on 16 GB Macs (~3 GB RAM)
 #                             # noticeably slower on busy 16 GB Macs
 ```
 
-Cloud provider keys can be added in **Models & Settings** (`⌘K` -> Settings) and are stored locally in `~/.localgravity/config.json` with `0600` permissions.
+Cloud provider keys can be added or cleared in **Models & Settings** (`⌘K` -> Settings) and are stored locally in `~/.localgravity/config.json` with `0600` permissions.
 
 ---
 

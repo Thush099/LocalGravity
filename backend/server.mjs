@@ -1551,12 +1551,11 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/models/config') {
         const body = await readJsonBody(req);
-        const current = await loadConfig(paths);
-        const nextKeys = { ...current.apiKeys };
+        const apiKeyPatch = Object.create(null);
         if (body.apiKeys && typeof body.apiKeys === 'object') {
           for (const [k, v] of Object.entries(body.apiKeys)) {
-            if (v === null) delete nextKeys[k];
-            else if (typeof v === 'string' && v.trim()) nextKeys[k] = v.trim();
+            if (v === null) apiKeyPatch[k] = null;
+            else if (typeof v === 'string' && v.trim()) apiKeyPatch[k] = v.trim();
           }
         }
         const patch = {
@@ -1573,7 +1572,7 @@ export function createAgentServer({
           ...(body.agendaLeadMinutes !== undefined
             ? { agendaLeadMinutes: Math.min(30, Math.max(1, Math.floor(Number(body.agendaLeadMinutes) || 5))) }
             : {}),
-          apiKeys: nextKeys,
+          ...(body.apiKeys && typeof body.apiKeys === 'object' ? { apiKeys: apiKeyPatch } : {}),
         };
         const updated = await saveConfig(patch, paths);
         // Apply the toggle immediately; previously it only took effect after a

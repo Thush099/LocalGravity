@@ -53,6 +53,54 @@ test('changing the selected model cancels its pending Ollama warm-up', async () 
   }
 });
 
+test('concurrent model config updates preserve settings and apply API key removals', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-config-concurrent-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'config-concurrent-test-token';
+  const srv = createAgentServer({ authToken, paths, agendaNotifications: false });
+
+  try {
+    const { port } = await srv.start();
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { 'Content-Type': 'application/json', 'X-Auth-Token': authToken };
+    const postConfig = (patch) => fetch(`${base}/api/models/config`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(patch),
+    });
+
+    const responses = await Promise.all([
+      postConfig({ thinking: true, apiKeys: { openrouter: 'first-key' } }),
+      postConfig({ safetyMode: 'off', apiKeys: { anthropic: 'second-key' } }),
+    ]);
+    assert.deepEqual(responses.map((response) => response.status), [200, 200]);
+
+    let saved = JSON.parse(await fs.readFile(paths.configFile, 'utf8'));
+    assert.equal(saved.thinking, true);
+    assert.equal(saved.safetyMode, 'off');
+    assert.deepEqual(saved.apiKeys, { openrouter: 'first-key', anthropic: 'second-key' });
+
+    const removed = await postConfig({ apiKeys: { openrouter: null } });
+    assert.equal(removed.status, 200);
+    saved = JSON.parse(await fs.readFile(paths.configFile, 'utf8'));
+    assert.deepEqual(saved.apiKeys, { anthropic: 'second-key' });
+
+    Object.defineProperty(saved.apiKeys, '__proto__', {
+      value: 'special-key', enumerable: true, configurable: true, writable: true,
+    });
+    await fs.writeFile(paths.configFile, JSON.stringify(saved));
+    const touched = new Date(Date.now() + 1000);
+    await fs.utimes(paths.configFile, touched, touched);
+    const removedSpecial = await postConfig(JSON.parse('{"apiKeys":{"__proto__":null}}'));
+    assert.equal(removedSpecial.status, 200);
+    saved = JSON.parse(await fs.readFile(paths.configFile, 'utf8'));
+    assert.equal(Object.hasOwn(saved.apiKeys, '__proto__'), false);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
 test('Ollama warm-up status reports pending, failed, and successful model loads', async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-warmup-status-'));
   const paths = getRuntimePaths(tmpHome);

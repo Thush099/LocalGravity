@@ -7,6 +7,7 @@ export const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$/;
 const writeQueues = new Map();
 const sessionSummariesCache = new Map();
 const configCache = new Map();
+const configSaveQueues = new Map();
 
 export const DEFAULT_CONFIG = {
   provider: 'ollama',
@@ -130,23 +131,33 @@ export async function loadConfig(paths = getRuntimePaths()) {
 }
 
 export async function saveConfig(patch, paths = getRuntimePaths()) {
-  const current = await loadConfig(paths);
-  const next = {
-    ...current,
-    ...patch,
-    apiKeys: {
-      ...current.apiKeys,
-      ...(patch?.apiKeys && typeof patch.apiKeys === 'object' ? patch.apiKeys : {}),
-    },
-  };
-  await atomicWriteJson(paths.configFile, next, 0o600);
+  const file = paths.configFile;
+  const previous = configSaveQueues.get(file) || Promise.resolve();
+  const save = previous.catch(() => {}).then(async () => {
+    const current = await loadConfig(paths);
+    const apiKeys = { ...current.apiKeys };
+    if (patch?.apiKeys && typeof patch.apiKeys === 'object') {
+      for (const [key, value] of Object.entries(patch.apiKeys)) {
+        if (value === null) delete apiKeys[key];
+        else apiKeys[key] = value;
+      }
+    }
+    const updated = { ...current, ...patch, apiKeys };
+    await atomicWriteJson(file, updated, 0o600);
+    try {
+      const st = await fs.stat(file);
+      configCache.set(file, { mtimeMs: st.mtimeMs, data: updated });
+    } catch {
+      configCache.delete(file);
+    }
+    return structuredClone(updated);
+  });
+  configSaveQueues.set(file, save);
   try {
-    const st = await fs.stat(paths.configFile);
-    configCache.set(paths.configFile, { mtimeMs: st.mtimeMs, data: next });
-  } catch {
-    configCache.delete(paths.configFile);
+    return await save;
+  } finally {
+    if (configSaveQueues.get(file) === save) configSaveQueues.delete(file);
   }
-  return structuredClone(next);
 }
 
 export async function saveSession(session, paths = getRuntimePaths()) {
