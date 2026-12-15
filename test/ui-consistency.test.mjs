@@ -38,6 +38,14 @@ test('every registry tool has a human-readable UI label', async () => {
   assert.deepEqual(missing, [], `tools missing HUMAN_TOOL_META labels: ${missing.join(', ')}`);
 });
 
+test('agent warning events are shown to the user', async () => {
+  const app = await readAppSource();
+  assert.match(
+    app,
+    /evt\.type === 'warning'\)\s*\{\s*showToast\(evt\.message \|\| 'A setting could not be saved\.'\);/,
+  );
+});
+
 test('friendlyError turns raw model failures into actionable messages', async () => {
   const app = await readAppSource();
   const block = extractBlock(app, 'const ERROR_HINTS = [', 'async function sendPrompt');

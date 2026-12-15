@@ -214,6 +214,52 @@ test('persisted tool messages carry the real ok flag for success and failure', a
   assert.equal(missing.ok, false, 'a failed tool result should persist ok: false');
 });
 
+test('runAgentTurn warns when the resolved model cannot be saved as the default', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-save-failure-'));
+  t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+  const paths = getRuntimePaths(tmpRoot);
+  await fs.mkdir(paths.configFile);
+
+  let resolveWarning;
+  const warning = new Promise((resolve) => {
+    resolveWarning = resolve;
+  });
+  const session = { id: 'model-save-failure', title: 'Model save failure', messages: [] };
+  const events = [];
+  const result = await runAgentTurn({
+    session,
+    userMessage: 'Summarize the current session.',
+    paths,
+    cwd: tmpRoot,
+    providerConfig: { provider: 'openai', model: 'requested-model' },
+    chatFn: async ({ onEvent }) => {
+      onEvent({ type: 'self_improved', resolvedModel: 'resolved-model' });
+      return { content: 'The turn completed.', toolCalls: [] };
+    },
+    onEvent: (event) => {
+      events.push(event);
+      if (event.type === 'warning') resolveWarning(event);
+    },
+  });
+
+  let timeout;
+  const warningEvent = await Promise.race([
+    warning,
+    new Promise((resolve) => {
+      timeout = setTimeout(() => resolve(null), 1000);
+    }),
+  ]);
+  clearTimeout(timeout);
+
+  assert.equal(result.status, 'completed');
+  assert.equal(session.model, 'resolved-model');
+  assert.match(warningEvent?.message || '', /could not be saved as the default/i);
+  assert.ok(
+    events.findIndex((event) => event.type === 'warning') < events.findIndex((event) => event.type === 'done'),
+    'the warning must be emitted before the done event closes the stream',
+  );
+});
+
 test('runAgentTurn does not persist narration as an answer when a tool is called', async (t) => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-tool-narration-'));
   t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));

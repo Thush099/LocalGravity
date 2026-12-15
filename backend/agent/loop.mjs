@@ -334,6 +334,7 @@ export async function runAgentTurn({
   const numCtx = Number(providerConfig.numCtx) || 8192;
   const tracker = new TurnStruggleTracker();
   const executedToolResults = [];
+  const pendingConfigSaves = [];
   let emptyOutputRetried = false;
 
   const [skills, knowledgeDocs, memoryDoc, learnedFixesExcerpt] = await Promise.all([
@@ -377,6 +378,7 @@ export async function runAgentTurn({
   try {
     for (let step = 0; step < maxSteps; step++) {
       if (abortSignal?.aborted) {
+        await Promise.all(pendingConfigSaves);
         onEvent?.({ type: 'done', status: 'cancelled' });
         return { session, status: 'cancelled' };
       }
@@ -422,7 +424,14 @@ export async function runAgentTurn({
         onEvent: (evt) => {
           if (evt?.type === 'self_improved' && evt.resolvedModel && persistSession) {
             session.model = evt.resolvedModel;
-            saveConfig({ model: evt.resolvedModel }, paths).catch(() => {});
+            pendingConfigSaves.push(
+              saveConfig({ model: evt.resolvedModel }, paths).catch(() => {
+                onEvent?.({
+                  type: 'warning',
+                  message: `The resolved model "${evt.resolvedModel}" could not be saved as the default. It may revert next time.`,
+                });
+              })
+            );
           }
           onEvent?.(evt);
         },
@@ -501,6 +510,7 @@ export async function runAgentTurn({
         }
         session.updatedAt = new Date().toISOString();
         if (persistSession) await saveSession(session, paths);
+        await Promise.all(pendingConfigSaves);
         onEvent?.({ type: 'done', status: 'completed', usage: assistantEntry.usage });
         return { session, status: 'completed' };
       }
@@ -585,6 +595,7 @@ export async function runAgentTurn({
       const calls = assistantEntry.toolCalls;
       for (let callIdx = 0; callIdx < calls.length; callIdx++) {
         if (abortSignal?.aborted) {
+          await Promise.all(pendingConfigSaves);
           onEvent?.({ type: 'done', status: 'cancelled' });
           return { session, status: 'cancelled' };
         }
@@ -769,6 +780,7 @@ export async function runAgentTurn({
     const maxStepsMsg = `Reached maximum step limit (${maxSteps}) for this turn.`;
     session.messages.push({ role: 'assistant', content: maxStepsMsg, createdAt: new Date().toISOString() });
     if (persistSession) await saveSession(session, paths);
+    await Promise.all(pendingConfigSaves);
     onEvent?.({ type: 'text_delta', text: `\n\n${maxStepsMsg}` });
     onEvent?.({ type: 'done', status: 'completed' });
     return { session, status: 'completed' };
@@ -776,6 +788,7 @@ export async function runAgentTurn({
     if (abortSignal?.aborted || err.name === 'AbortError') {
       session.updatedAt = new Date().toISOString();
       if (persistSession) await saveSession(session, paths).catch(() => {});
+      await Promise.all(pendingConfigSaves);
       onEvent?.({ type: 'done', status: 'cancelled' });
       return { session, status: 'cancelled' };
     }

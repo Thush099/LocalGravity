@@ -2912,6 +2912,8 @@ async function sendPrompt(overridePayload = null) {
             t.images = evt.images || [];
             t.durationMs = t.startedAt ? Date.now() - t.startedAt : null;
           }
+        } else if (evt.type === 'warning') {
+          showToast(evt.message || 'A setting could not be saved.');
         } else if (evt.type === 'self_improved') {
           if (evt.resolvedModel && state.config) {
             state.config.model = evt.resolvedModel;
