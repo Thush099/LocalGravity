@@ -56,6 +56,23 @@ test('Ollama warm-up requester releases its guard after status polling times out
   assert.equal(warmCalls, 2);
 });
 
+test('Ollama warm-up requester waits through the bounded startup and model-load window', async () => {
+  let statusCalls = 0;
+  const warmup = createOllamaWarmupRequester(
+    async () => ({ status: 'warming' }),
+    {
+      getStatus: async () => {
+        statusCalls++;
+        return { status: statusCalls === 230 ? 'loaded' : 'warming' };
+      },
+      sleep: async () => {},
+    }
+  );
+
+  assert.deepEqual(await warmup('qwen3.5:9b'), { status: 'loaded' });
+  assert.equal(statusCalls, 230);
+});
+
 test('Ollama warm-up requester shares a single in-flight request', async () => {
   let calls = 0;
   let resolveRequest;
