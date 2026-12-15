@@ -81,9 +81,14 @@ export function atomicWriteJson(filePath, data, mode = 0o644) {
       `.${path.basename(filePath)}.tmp-${process.pid}-${crypto.randomUUID()}`
     );
     const payload = JSON.stringify(data, null, 2) + '\n';
-    await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode });
-    await fs.chmod(tmpPath, mode);
-    await fs.rename(tmpPath, filePath);
+    try {
+      await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode });
+      await fs.chmod(tmpPath, mode);
+      await fs.rename(tmpPath, filePath);
+    } catch (error) {
+      await fs.unlink(tmpPath).catch(() => {});
+      throw error;
+    }
   });
   writeQueues.set(filePath, next);
   return next;

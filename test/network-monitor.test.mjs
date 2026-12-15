@@ -265,6 +265,8 @@ test('recordNetworkSample preserves prior usage if its state write is interrupte
       /simulated interrupted write/
     );
     assert.deepEqual(JSON.parse(await fs.readFile(stateFile, 'utf8')), prior);
+    const tempFiles = (await fs.readdir(home)).filter((name) => name.startsWith('.network-usage.json.tmp-'));
+    assert.deepEqual(tempFiles, [], 'failed writes remove their temporary file');
   } finally {
     fs.writeFile = originalWriteFile;
     if (originalPath === undefined) delete process.env.PATH;
