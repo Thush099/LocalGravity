@@ -107,7 +107,7 @@ ollama pull qwen3.5:4b   # Fast daily driver on 16 GB Macs (~3 GB RAM)
 #                             # noticeably slower on busy 16 GB Macs
 ```
 
-Cloud provider keys can be added or cleared in **Models & Settings** (`⌘K` -> Settings) and are stored locally in `~/.localgravity/config.json` with `0600` permissions.
+Cloud provider keys can be added or cleared in **Models & Settings** (`⌘K` -> Settings) and are stored locally in `~/.localgravity/config.json` with `0600` permissions. Before replacing a config containing malformed JSON or invalid UTF-8, LocalGravity preserves its original bytes in a mode-`0600` `config.json.corrupt-*` recovery file beside it. If the config cannot be read or the recovery copy cannot be created and secured, the settings save is aborted.
 
 ---
 

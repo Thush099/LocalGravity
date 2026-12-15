@@ -130,10 +130,42 @@ export async function loadConfig(paths = getRuntimePaths()) {
   }
 }
 
+async function preserveMalformedConfig(file) {
+  let raw;
+  try {
+    raw = await fs.readFile(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  try {
+    const text = raw.toString('utf8');
+    if (Buffer.from(text, 'utf8').equals(raw)) {
+      JSON.parse(text);
+      return;
+    }
+  } catch {
+    // Keep the original bytes before a settings save replaces an unreadable config.
+  }
+
+  const backupPath = `${file}.corrupt-${Date.now()}-${crypto.randomUUID()}`;
+  const handle = await fs.open(backupPath, 'wx', 0o600);
+  try {
+    await handle.writeFile(raw);
+    await handle.chmod(0o600);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await fs.unlink(backupPath).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+}
+
 export async function saveConfig(patch, paths = getRuntimePaths()) {
   const file = paths.configFile;
   const previous = configSaveQueues.get(file) || Promise.resolve();
   const save = previous.catch(() => {}).then(async () => {
+    await preserveMalformedConfig(file);
     const current = await loadConfig(paths);
     const apiKeys = { ...current.apiKeys };
     if (patch?.apiKeys && typeof patch.apiKeys === 'object') {
