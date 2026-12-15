@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getRuntimePaths } from './state/paths.mjs';
+import { atomicWriteJson } from './state/storage.mjs';
 
 const execFileAsync = promisify(execFile);
 const PER_APP_CACHE_TTL_MS = 25000;
@@ -381,8 +382,7 @@ export async function recordNetworkSample({ stateFile } = {}) {
   reconcileAppNames(state, apps);
   state = foldUsageSample(state, { total, apps }, new Date());
 
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, JSON.stringify(state));
+  await atomicWriteJson(file, state);
   return { ok: true, monthTotal: state.monthTotal, dayTotal: state.dayTotal };
 }
 

@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseNettop, parseNetstat, emptyState, foldUsageSample, perAppUsage, reconcileAppNames, speedTest, speedTestReport } from '../backend/network-monitor.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  parseNettop,
+  parseNetstat,
+  emptyState,
+  foldUsageSample,
+  perAppUsage,
+  reconcileAppNames,
+  recordNetworkSample,
+  speedTest,
+  speedTestReport,
+} from '../backend/network-monitor.mjs';
 
 // These fixtures are the real, unedited output of `nettop -P -L 1 -x -J bytes_in,bytes_out`
 // and `netstat -ib` captured from macOS, so the parsers are pinned to actual formats.
@@ -208,6 +221,58 @@ test('reconcileAppNames folds truncated nettop names into their full-name bucket
   assert.deepEqual(clean.apps, { Safari: 100 });
   assert.deepEqual(clean.lastApps, { Safari: 9 });
 });
+test('recordNetworkSample preserves prior usage if its state write is interrupted', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-network-state-'));
+  const bin = path.join(home, 'bin');
+  const stateFile = path.join(home, 'network-usage.json');
+  const originalPath = process.env.PATH;
+  const originalWriteFile = fs.writeFile;
+  const prior = {
+    ...emptyState(),
+    lastTotal: 100,
+    monthTotal: 10,
+    dayTotal: 10,
+    lastApps: { Safari: 50 },
+    apps: { Safari: 10 },
+  };
+
+  try {
+    await fs.mkdir(bin);
+    await fs.writeFile(stateFile, JSON.stringify(prior));
+    for (const [command, output] of [
+      [
+        'netstat',
+        `cat <<'EOF'\nName Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll\nen0 1500 <Link#1> 00:11:22:33:44:55 1 0 200 1 0 100 0\nEOF`,
+      ],
+      ['nettop', `cat <<'EOF'\n,bytes_in,bytes_out,\nSafari.123,200,100,\nEOF`],
+      ['ps', `cat <<'EOF'\n123 /Applications/Safari.app/Contents/MacOS/Safari\nEOF`],
+    ]) {
+      const commandPath = path.join(bin, command);
+      await fs.writeFile(commandPath, `#!/bin/sh\n${output}\n`);
+      await fs.chmod(commandPath, 0o755);
+    }
+    process.env.PATH = `${bin}${path.delimiter}${originalPath || ''}`;
+    fs.writeFile = async (file, ...args) => {
+      if (file === stateFile || path.basename(file).startsWith('.network-usage.json.tmp-')) {
+        await originalWriteFile(file, '{partial', 'utf8');
+        throw new Error('simulated interrupted write');
+      }
+      return originalWriteFile(file, ...args);
+    };
+
+    await assert.rejects(
+      () => recordNetworkSample({ stateFile }),
+      /simulated interrupted write/
+    );
+    assert.deepEqual(JSON.parse(await fs.readFile(stateFile, 'utf8')), prior);
+  } finally {
+    fs.writeFile = originalWriteFile;
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('speedTest reports failure instead of a fake near-zero measurement', async () => {
   const origFetch = globalThis.fetch;
   try {
