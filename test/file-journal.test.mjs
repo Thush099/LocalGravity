@@ -46,6 +46,50 @@ test('move_file is journaled and undo_file_moves restores the file', async (t) =
   assert.equal((await recentFileMoves(paths, 10)).length, 0);
 });
 
+test('a malformed move journal is preserved before new moves are recorded', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const originalJournal = Buffer.from('{"moves":["unreadable history"]');
+  await fs.mkdir(path.dirname(paths.fileJournalFile), { recursive: true });
+  await fs.writeFile(paths.fileJournalFile, originalJournal);
+  const source = path.join(home, 'note.txt');
+  const destination = path.join(home, 'sorted', 'note.txt');
+  await fs.writeFile(source, 'keep me');
+
+  const move = await executeToolCall({ name: 'move_file', args: { source, destination } }, { paths });
+  assert.equal(move.ok, true);
+
+  const backupPrefix = `${path.basename(paths.fileJournalFile)}.corrupt-`;
+  const backups = (await fs.readdir(path.dirname(paths.fileJournalFile)))
+    .filter((name) => name.startsWith(backupPrefix));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(await fs.readFile(path.join(path.dirname(paths.fileJournalFile), backups[0])), originalJournal);
+  assert.equal((await recentFileMoves(paths, 10)).length, 1);
+
+  const undo = await executeToolCall({ name: 'undo_file_moves', args: {} }, { paths });
+  assert.equal(undo.ok, true);
+  assert.equal(await fs.readFile(source, 'utf8'), 'keep me');
+  assert.equal(await exists(destination), false);
+});
+
+test('invalid UTF-8 journal bytes are preserved exactly once', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const originalJournal = Buffer.from([0x5b, 0xff, 0x5d]);
+  await fs.mkdir(path.dirname(paths.fileJournalFile), { recursive: true });
+  await fs.writeFile(paths.fileJournalFile, originalJournal);
+
+  assert.deepEqual(await recentFileMoves(paths, 10), []);
+  assert.deepEqual(await recentFileMoves(paths, 10), []);
+
+  const backupPrefix = `${path.basename(paths.fileJournalFile)}.corrupt-`;
+  const backups = (await fs.readdir(path.dirname(paths.fileJournalFile)))
+    .filter((name) => name.startsWith(backupPrefix));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(await fs.readFile(path.join(path.dirname(paths.fileJournalFile), backups[0])), originalJournal);
+  assert.equal(await exists(paths.fileJournalFile), false);
+});
+
 test('concurrent file moves all remain available to undo', async (t) => {
   const home = await makeTmp(t);
   const paths = getRuntimePaths(home);

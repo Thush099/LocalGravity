@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { moveFileTool } from '../tools/fs-tools.mjs';
@@ -11,13 +12,36 @@ const MAX_ENTRIES = 500;
 const journalQueues = new Map();
 
 async function readJournal(paths) {
+  let raw;
   try {
-    const raw = await fs.readFile(paths.fileJournalFile, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
+    raw = await fs.readFile(paths.fileJournalFile);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+
+  const text = raw.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(raw)) {
+    await preserveUnreadableJournal(paths.fileJournalFile);
     return [];
   }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    await preserveUnreadableJournal(paths.fileJournalFile);
+    return [];
+  }
+  if (Array.isArray(parsed)) return parsed;
+  await preserveUnreadableJournal(paths.fileJournalFile);
+  return [];
+}
+
+async function preserveUnreadableJournal(file) {
+  const backup = `${file}.corrupt-${Date.now()}-${crypto.randomUUID()}`;
+  await fs.rename(file, backup);
+  await fs.chmod(backup, 0o600);
 }
 
 async function writeJournal(paths, entries) {
@@ -58,7 +82,9 @@ export async function recordFileMoves(paths, moves) {
 }
 
 export async function recentFileMoves(paths, count = 10) {
-  return (await readJournal(paths)).slice(-Math.max(0, count));
+  return withJournalLock(paths, async () =>
+    (await readJournal(paths)).slice(-Math.max(0, count))
+  );
 }
 
 /**
