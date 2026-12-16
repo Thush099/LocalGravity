@@ -787,7 +787,14 @@ export async function runAgentTurn({
   } catch (err) {
     if (abortSignal?.aborted || err.name === 'AbortError') {
       session.updatedAt = new Date().toISOString();
-      if (persistSession) await saveSession(session, paths).catch(() => {});
+      if (persistSession) {
+        await saveSession(session, paths).catch((saveError) => {
+          onEvent?.({
+            type: 'warning',
+            message: `The cancelled turn could not be saved: ${saveError.message}. Its latest messages may be lost if you close LocalGravity.`,
+          });
+        });
+      }
       await Promise.all(pendingConfigSaves);
       onEvent?.({ type: 'done', status: 'cancelled' });
       return { session, status: 'cancelled' };
