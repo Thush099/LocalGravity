@@ -108,18 +108,26 @@ function minutesSinceMidnight(time) {
  * sorted by start time.
  */
 export function entriesForDate(entries, date = new Date()) {
+  const list = Array.isArray(entries) ? entries : [];
   const weekday = date.getDay();
   const isoDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  return (Array.isArray(entries) ? entries : [])
-    .filter(
-      (e) =>
-        e &&
-        e.enabled !== false &&
-        (e.date === isoDate || (!e.date && Array.isArray(e.days) && e.days.includes(weekday)))
-    )
-    .slice()
-    .sort((a, b) => minutesSinceMidnight(a.time) - minutesSinceMidnight(b.time))
+  const currentMinutes = date.getHours() * 60 + date.getMinutes();
+  const previousDate = new Date(date);
+  previousDate.setDate(previousDate.getDate() - 1);
+  const previousWeekday = previousDate.getDay();
+  const previousISODate = `${previousDate.getFullYear()}-${String(previousDate.getMonth() + 1).padStart(2, '0')}-${String(previousDate.getDate()).padStart(2, '0')}`;
+  const matchesDate = (e, day, iso) =>
+    e && e.enabled !== false &&
+    (e.date === iso || (!e.date && Array.isArray(e.days) && e.days.includes(day)));
+  const overnight = list
+    .filter((e) => matchesDate(e, previousWeekday, previousISODate))
+    .map((e) => ({ ...e, startMinutes: minutesSinceMidnight(e.time) - 1440 }))
+    .filter((e) => e.startMinutes + (e.durationMin || 0) > currentMinutes);
+  const today = list
+    .filter((e) => matchesDate(e, weekday, isoDate))
     .map((e) => ({ ...e, startMinutes: minutesSinceMidnight(e.time) }));
+  return [...overnight, ...today]
+    .sort((a, b) => a.startMinutes - b.startMinutes);
 }
 
 /**
