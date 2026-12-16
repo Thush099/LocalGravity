@@ -113,6 +113,20 @@ test('entriesForDate keeps overnight weekly and one-off blocks active after midn
   assert.deepEqual(entriesForDate(entries, wednesday).map((entry) => entry.id), ['weekly-late', 'one-off-late']);
 });
 
+test('concurrent schedule additions preserve both entries', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-sch-concurrent-'));
+  const paths = getRuntimePaths(home);
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+
+  const results = await Promise.all([
+    upsertScheduleEntry({ title: 'Concurrent A', time: '09:00', days: [1] }, paths),
+    upsertScheduleEntry({ title: 'Concurrent B', time: '10:00', days: [1] }, paths),
+  ]);
+
+  assert.ok(results.every((result) => result.ok));
+  assert.deepEqual((await loadSchedule(paths)).map((entry) => entry.title).sort(), ['Concurrent A', 'Concurrent B']);
+});
+
 test('schedule CRUD persists through the app runtime directory', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-schedule-'));
   const paths = getRuntimePaths(home);
