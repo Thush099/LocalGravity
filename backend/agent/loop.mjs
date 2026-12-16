@@ -337,6 +337,21 @@ export async function runAgentTurn({
   const pendingConfigSaves = [];
   let emptyOutputRetried = false;
 
+  const finishCancelledTurn = async () => {
+    session.updatedAt = new Date().toISOString();
+    if (persistSession) {
+      await saveSession(session, paths).catch((saveError) => {
+        onEvent?.({
+          type: 'warning',
+          message: `The cancelled turn could not be saved: ${saveError.message}. Its latest messages may be lost if you close LocalGravity.`,
+        });
+      });
+    }
+    await Promise.all(pendingConfigSaves);
+    onEvent?.({ type: 'done', status: 'cancelled' });
+    return { session, status: 'cancelled' };
+  };
+
   const [skills, knowledgeDocs, memoryDoc, learnedFixesExcerpt] = await Promise.all([
     listSkills(paths),
     listKnowledge(paths),
@@ -377,11 +392,7 @@ export async function runAgentTurn({
 
   try {
     for (let step = 0; step < maxSteps; step++) {
-      if (abortSignal?.aborted) {
-        await Promise.all(pendingConfigSaves);
-        onEvent?.({ type: 'done', status: 'cancelled' });
-        return { session, status: 'cancelled' };
-      }
+      if (abortSignal?.aborted) return await finishCancelledTurn();
 
       const compacted = await compactConversation(session.messages, {
         numCtx,
@@ -594,11 +605,7 @@ export async function runAgentTurn({
 
       const calls = assistantEntry.toolCalls;
       for (let callIdx = 0; callIdx < calls.length; callIdx++) {
-        if (abortSignal?.aborted) {
-          await Promise.all(pendingConfigSaves);
-          onEvent?.({ type: 'done', status: 'cancelled' });
-          return { session, status: 'cancelled' };
-        }
+        if (abortSignal?.aborted) return await finishCancelledTurn();
 
         // Batch consecutive read-only, non-duplicate, allowed tool calls concurrently via Promise.all
         if (canRunConcurrently(calls[callIdx]) && callIdx + 1 < calls.length && canRunConcurrently(calls[callIdx + 1])) {
@@ -786,18 +793,7 @@ export async function runAgentTurn({
     return { session, status: 'completed' };
   } catch (err) {
     if (abortSignal?.aborted || err.name === 'AbortError') {
-      session.updatedAt = new Date().toISOString();
-      if (persistSession) {
-        await saveSession(session, paths).catch((saveError) => {
-          onEvent?.({
-            type: 'warning',
-            message: `The cancelled turn could not be saved: ${saveError.message}. Its latest messages may be lost if you close LocalGravity.`,
-          });
-        });
-      }
-      await Promise.all(pendingConfigSaves);
-      onEvent?.({ type: 'done', status: 'cancelled' });
-      return { session, status: 'cancelled' };
+      return await finishCancelledTurn();
     }
     tracker.struggles.push({
       type: 'turn_error',
