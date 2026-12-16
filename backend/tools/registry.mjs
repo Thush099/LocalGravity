@@ -4,7 +4,7 @@ import { invalidateKnowledgeCache, listKnowledge, readKnowledge, saveKnowledge, 
 import { readCappedText, safePublicFetch } from '../net-guard.mjs';
 import { invalidateSkillsCache, listSkills, readSkill, saveSkill } from '../skills-engine.mjs';
 import { getRuntimePaths } from '../state/paths.mjs';
-import { recordFileMove, undoFileMoves } from '../state/file-journal.mjs';
+import { recordFileMoves, undoFileMoves } from '../state/file-journal.mjs';
 import { runAppleScriptTool } from './applescript-tool.mjs';
 import { calculateTool } from './calc-tool.mjs';
 import { runCommandTool } from './exec-tool.mjs';
@@ -1101,9 +1101,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
           result.moved || (result.ok ? [{ from: result.from, to: result.to, createdDirs: result.createdDirs }] : []);
         // One opId per move_file call so a batch of moves undoes as a single unit.
         const moveOpId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-        for (const m of movedList) {
-          await recordFileMove(paths, { from: m.from, to: m.to, createdDirs: m.createdDirs, opId: moveOpId });
-        }
+        await recordFileMoves(paths, movedList.map((m) => ({ ...m, opId: moveOpId })));
         if (movedList.length > 0) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);

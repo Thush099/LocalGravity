@@ -46,6 +46,32 @@ test('move_file is journaled and undo_file_moves restores the file', async (t) =
   assert.equal((await recentFileMoves(paths, 10)).length, 0);
 });
 
+test('concurrent file moves all remain available to undo', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const moves = [];
+  for (let index = 0; index < 24; index += 1) {
+    const source = path.join(home, `source-${index}.txt`);
+    const destination = path.join(home, 'sorted', `source-${index}.txt`);
+    await fs.writeFile(source, `content-${index}`);
+    moves.push({ source, destination });
+  }
+
+  const results = await Promise.all(moves.map(({ source, destination }) =>
+    executeToolCall({ name: 'move_file', args: { source, destination } }, { paths })
+  ));
+  assert.ok(results.every((result) => result.ok));
+  assert.equal((await recentFileMoves(paths, 100)).length, moves.length);
+
+  const undo = await executeToolCall({ name: 'undo_file_moves', args: { count: moves.length } }, { paths });
+  assert.equal(undo.ok, true);
+  assert.match(undo.output, new RegExp(`Undid ${moves.length} moves`));
+  for (const [index, { source, destination }] of moves.entries()) {
+    assert.equal(await fs.readFile(source, 'utf8'), `content-${index}`);
+    assert.equal(await exists(destination), false);
+  }
+});
+
 test('undo_file_moves never clobbers a re-occupied original path', async (t) => {
   const home = await makeTmp(t);
   const paths = getRuntimePaths(home);

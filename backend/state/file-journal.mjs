@@ -8,6 +8,7 @@ import { moveFileTool } from '../tools/fs-tools.mjs';
  * restoring files to their original paths without ever clobbering what now lives there.
  */
 const MAX_ENTRIES = 500;
+const journalQueues = new Map();
 
 async function readJournal(paths) {
   try {
@@ -24,13 +25,33 @@ async function writeJournal(paths, entries) {
   await fs.writeFile(paths.fileJournalFile, JSON.stringify(entries.slice(-MAX_ENTRIES)));
 }
 
-/** Record a completed move so it can be undone. Best-effort: never fails the move itself. */
-export async function recordFileMove(paths, { from, to, createdDirs, opId }) {
-  if (!paths?.fileJournalFile) return;
+function withJournalLock(paths, operation) {
+  const file = paths?.fileJournalFile;
+  if (!file) return operation();
+  const previous = journalQueues.get(file) || Promise.resolve();
+  const next = previous.catch(() => {}).then(operation);
+  journalQueues.set(file, next);
+  return next.finally(() => {
+    if (journalQueues.get(file) === next) journalQueues.delete(file);
+  });
+}
+
+/** Record completed moves so they can be undone. Best-effort: never fails the move itself. */
+export async function recordFileMoves(paths, moves) {
+  if (!paths?.fileJournalFile || !moves.length) return;
   try {
-    const entries = await readJournal(paths);
-    entries.push({ ts: Date.now(), op: 'move', from, to, createdDirs: Array.isArray(createdDirs) ? createdDirs : [], opId: opId ?? null });
-    await writeJournal(paths, entries);
+    await withJournalLock(paths, async () => {
+      const entries = await readJournal(paths);
+      entries.push(...moves.map(({ from, to, createdDirs, opId }) => ({
+        ts: Date.now(),
+        op: 'move',
+        from,
+        to,
+        createdDirs: Array.isArray(createdDirs) ? createdDirs : [],
+        opId: opId ?? null,
+      })));
+      await writeJournal(paths, entries);
+    });
   } catch {
     // A journal write failure must not turn a successful move into an error.
   }
@@ -48,7 +69,11 @@ export async function recentFileMoves(paths, count = 10) {
  * entries are dropped from the journal, as are moves whose target is gone for good, so a
  * later undo advances to earlier moves instead of wedging on a stale entry.
  */
-export async function undoFileMoves(paths, count = null) {
+export function undoFileMoves(paths, count = null) {
+  return withJournalLock(paths, () => undoFileMovesUnlocked(paths, count));
+}
+
+async function undoFileMovesUnlocked(paths, count) {
   const entries = await readJournal(paths);
   // With no explicit count, reverse the whole most recent move operation: a single
   // move, or every file in the last batch (entries recorded together share an opId).
