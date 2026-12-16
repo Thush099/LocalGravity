@@ -260,6 +260,48 @@ test('runAgentTurn warns when the resolved model cannot be saved as the default'
   );
 });
 
+test('runAgentTurn warns when a failed turn cannot be persisted', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-error-save-failure-'));
+  t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+  const paths = getRuntimePaths(tmpRoot);
+  const session = { id: 'error-save-failure', title: 'Error save failure', messages: [] };
+  const events = [];
+  const sessionFile = path.join(paths.sessionsDir, `${session.id}.json`);
+  const originalRename = fs.rename;
+  let sessionWrites = 0;
+  fs.rename = async (source, destination, ...args) => {
+    if (destination === sessionFile && ++sessionWrites === 2) {
+      const error = new Error('disk full');
+      error.code = 'ENOSPC';
+      throw error;
+    }
+    return originalRename(source, destination, ...args);
+  };
+  let result;
+  try {
+    result = await runAgentTurn({
+      session,
+      userMessage: 'Keep this failed turn.',
+      paths,
+      providerConfig: { provider: 'ollama', model: 'qwen3.5:9b' },
+      chatFn: async () => {
+        throw new Error('Ollama unreachable');
+      },
+      onEvent: (event) => events.push(event),
+    });
+  } finally {
+    fs.rename = originalRename;
+  }
+
+  assert.equal(result.status, 'error');
+  assert.equal(result.error, 'Ollama unreachable');
+  assert.ok(events.some((event) => event.type === 'error' && event.message === 'Ollama unreachable'));
+  assert.ok(
+    events.some((event) => event.type === 'warning' && /failed turn could not be saved/i.test(event.message)),
+    'the user must be told that the failed turn was not persisted',
+  );
+});
+
 test('runAgentTurn does not persist narration as an answer when a tool is called', async (t) => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-tool-narration-'));
   t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));

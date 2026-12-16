@@ -805,8 +805,19 @@ export async function runAgentTurn({
       createdAt: new Date().toISOString(),
     });
     session.updatedAt = new Date().toISOString();
-    if (persistSession) await saveSession(session, paths).catch(() => {});
+    let persistenceError = null;
+    if (persistSession) {
+      await saveSession(session, paths).catch((saveError) => {
+        persistenceError = saveError;
+      });
+    }
     onEvent?.({ type: 'error', message: err.message });
+    if (persistenceError) {
+      onEvent?.({
+        type: 'warning',
+        message: `The failed turn could not be saved: ${persistenceError.message}. Its latest messages may be lost if you close LocalGravity.`,
+      });
+    }
     return { session, status: 'error', error: err.message };
   }
 }
