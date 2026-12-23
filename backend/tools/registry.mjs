@@ -10,7 +10,7 @@ import { recordFileMoves, undoFileMoves } from '../state/file-journal.mjs';
 import { runAppleScriptTool } from './applescript-tool.mjs';
 import { calculateTool } from './calc-tool.mjs';
 import { runCommandTool } from './exec-tool.mjs';
-import { buildCompactDiff, editFileTool, listDir, moveFileTool, normalizeMoveItem, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
+import { buildCompactDiff, editFileTool, fileText, listDir, moveFileTool, normalizeMoveItem, planEdit, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
 import { inspectMediaTool } from './media-tool.mjs';
 import { downloadMediaTool } from './download-tool.mjs';
 import { readDocumentTool } from './doc-tool.mjs';
@@ -1053,7 +1053,9 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   return { decision: 'ask', reason: `Tool "${name}" requires approval.` };
 }
 
-export async function generateToolPreview({ name: rawName, args: rawArgs = {} }) {
+/** Describe what an approved call would do. `cwd` is the session's working folder. */
+export async function generateToolPreview({ name: rawName, args: rawArgs = {} }, context = {}) {
+  const cwd = context.cwd || os.homedir();
   const normalized = normalizeToolCall({ name: rawName, arguments: rawArgs });
   const name = normalized.name;
   const args = normalized.arguments;
@@ -1061,7 +1063,7 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} })
   if (name === 'run_command') return String(args.command || '');
   if (name === 'move_file') {
     return moveFilePairs(args)
-      .map(({ source, destination }) => `Move ${expandUserPath(source || '')} -> ${expandUserPath(destination || '')}`)
+      .map(({ source, destination }) => `Move ${expandUserPath(source || '', cwd)} -> ${expandUserPath(destination || '', cwd)}`)
       .join('\n');
   }
   if (name === 'undo_file_moves') {
@@ -1072,21 +1074,20 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} })
   if (name === 'open_url') return String(args.url || '');
   if (name === 'manage_notes') return `Apple Note "${String(args.title || '')}"\n\n${String(args.body || '').slice(0, 500)}`;
   if (name === 'write_file') {
-    const resolved = expandUserPath(args.path || '');
+    const resolved = expandUserPath(args.path || '', cwd);
     let oldContent = '';
     try {
       oldContent = await fs.readFile(resolved, 'utf8');
     } catch {
       oldContent = '';
     }
-    return buildCompactDiff(oldContent, String(args.content ?? ''), resolved);
+    return buildCompactDiff(oldContent, fileText(args.content), resolved);
   }
   if (name === 'edit_file') {
-    const resolved = expandUserPath(args.path || '');
+    const resolved = expandUserPath(args.path || '', cwd);
     try {
-      const oldContent = await fs.readFile(resolved, 'utf8');
-      const nextContent = oldContent.replaceAll(String(args.target || ''), () => String(args.replacement ?? ''));
-      return buildCompactDiff(oldContent, nextContent, resolved);
+      const plan = planEdit(await fs.readFile(resolved), args, resolved);
+      return plan.error || buildCompactDiff(plan.original, plan.updated, resolved);
     } catch {
       return `Edit ${resolved}`;
     }
