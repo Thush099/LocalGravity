@@ -174,8 +174,10 @@ test('every css variable and animation in use is defined', () => {
 });
 
 test('reduced motion stops every endless animation', () => {
-  const reduced = [...styles.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join('\n');
-  const endless = [...styles.matchAll(/\n([^\n{}]+) \{[^{}]*animation: [^;]*infinite/g)].map((m) => m[1].trim());
+  const reduced = [...styles.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)];
+  const endless = [...styles.matchAll(/\n([^\n{}]+) \{[^{}]*animation: [^;]*infinite/g)];
   assert.ok(endless.length > 3, 'the scan should find the pulsing dots');
-  assert.deepEqual(endless.filter((selector) => !reduced.includes(selector)), []);
+  // Equal selectors: the later rule wins, so the reduced one has to come after the animation.
+  const stopped = ({ 1: selector, index }) => reduced.some((block) => block.index > index && block[1].includes(selector.trim()));
+  assert.deepEqual(endless.filter((rule) => !stopped(rule)).map((rule) => rule[1].trim()), []);
 });
