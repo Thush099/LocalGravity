@@ -34,6 +34,7 @@ jobs:
         run: npm run check
 
       - name: Build and verify macOS app bundle
+        timeout-minutes: 5
         env:
           APP_BUNDLE_OVERRIDE: ${{ runner.temp }}/LocalGravity-CI.app
           LOCALGRAVITY_ADHOC_SIGNING: '1'

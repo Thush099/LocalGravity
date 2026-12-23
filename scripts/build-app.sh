@@ -16,18 +16,25 @@ else
   APP_BUNDLE="${FALLBACK_BUNDLE}"
 fi
 
-# A previous fallback build can leave a second, older copy registered with
-# LaunchServices. That makes Launchpad show LocalGravity twice, so prune it
-# whenever we are installing the canonical /Applications bundle.
-if [ "${APP_BUNDLE}" = "${DEFAULT_BUNDLE}" ] && [ -d "${FALLBACK_BUNDLE}" ]; then
-  echo "Removing stale duplicate bundle: ${FALLBACK_BUNDLE}"
-  if [ -x "${LSREGISTER}" ]; then
-    "${LSREGISTER}" -u "${FALLBACK_BUNDLE}" 2>/dev/null || true
+# Build beside the target and swap it in only once it is complete and signed, so a
+# failed build never costs the user their working app.
+TARGET_DIR="$(dirname "${APP_BUNDLE}")"
+mkdir -p "${TARGET_DIR}"
+STAGE_DIR="$(mktemp -d "${TARGET_DIR}/.${APP_NAME}-build.XXXXXX")"
+cleanup() {
+  # Whatever went wrong, put the previous version back before throwing the rest away.
+  if [ -e "${STAGE_DIR}/previous.app" ] && [ ! -e "${APP_BUNDLE}" ]; then
+    mv "${STAGE_DIR}/previous.app" "${APP_BUNDLE}" || {
+      echo "error: your previous version is at ${STAGE_DIR}/previous.app" >&2
+      return
+    }
   fi
-  rm -rf "${FALLBACK_BUNDLE}"
-fi
+  rm -rf "${STAGE_DIR}"
+}
+trap cleanup EXIT
+STAGED_BUNDLE="${STAGE_DIR}/${APP_NAME}.app"
 
-CONTENTS="${APP_BUNDLE}/Contents"
+CONTENTS="${STAGED_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
 ENTITLEMENTS="${REPO_ROOT}/native/LocalGravity.entitlements"
@@ -38,7 +45,6 @@ if [ ! -f "${REPO_ROOT}/build/AppIcon.icns" ]; then
   node "${REPO_ROOT}/scripts/generate-icon.mjs" "${REPO_ROOT}/build/AppIcon.icns"
 fi
 
-rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 swiftc -O -strict-concurrency=complete \
@@ -122,12 +128,12 @@ fi
 # grant WKWebView JIT, AppleScript automation, and unsigned Node-module loading.
 CODESIGN_FLAGS=(--force --deep --options runtime --entitlements "${ENTITLEMENTS}")
 if [ -n "${SIGN_IDENTITY}" ]; then
-  codesign "${CODESIGN_FLAGS[@]}" --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+  codesign "${CODESIGN_FLAGS[@]}" --sign "${SIGN_IDENTITY}" "${STAGED_BUNDLE}"
 else
   if [ "${LOCALGRAVITY_ADHOC_SIGNING:-0}" != "1" ]; then
     echo "warning: no signing identity; folder permissions will need granting again after a rebuild" >&2
   fi
-  codesign "${CODESIGN_FLAGS[@]}" --sign - "${APP_BUNDLE}" || true
+  codesign "${CODESIGN_FLAGS[@]}" --sign - "${STAGED_BUNDLE}" || true
 fi
 
 # Notarization needs a Developer ID Application certificate plus stored notary
@@ -136,19 +142,39 @@ fi
 # credential-free and no secret is ever stored in the repo.
 if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
   echo "Notarizing with keychain profile '${APPLE_NOTARY_PROFILE}'..."
-  NOTARY_ZIP="${APP_BUNDLE}.zip"
-  ditto -c -k --keepParent "${APP_BUNDLE}" "${NOTARY_ZIP}"
+  NOTARY_ZIP="${STAGED_BUNDLE}.zip"
+  ditto -c -k --keepParent "${STAGED_BUNDLE}" "${NOTARY_ZIP}"
   xcrun notarytool submit "${NOTARY_ZIP}" --keychain-profile "${APPLE_NOTARY_PROFILE}" --wait
-  xcrun stapler staple "${APP_BUNDLE}"
+  xcrun stapler staple "${STAGED_BUNDLE}"
   rm -f "${NOTARY_ZIP}"
   echo "Notarization complete and stapled."
 else
   echo "Skipping notarization (set APPLE_NOTARY_PROFILE to enable). Build is Hardened-Runtime signed."
 fi
 
-if [ -x "${LSREGISTER}" ]; then
+if [ -e "${APP_BUNDLE}" ]; then
+  mv "${APP_BUNDLE}" "${STAGE_DIR}/previous.app"
+fi
+mv "${STAGED_BUNDLE}" "${APP_BUNDLE}"
+
+# A previous fallback build can leave a second, older copy registered with
+# LaunchServices. That makes Launchpad show LocalGravity twice, so prune it
+# whenever we are installing the canonical /Applications bundle.
+if [ "${APP_BUNDLE}" = "${DEFAULT_BUNDLE}" ] && [ -d "${FALLBACK_BUNDLE}" ]; then
+  echo "Removing stale duplicate bundle: ${FALLBACK_BUNDLE}"
+  if [ -x "${LSREGISTER}" ]; then
+    "${LSREGISTER}" -u "${FALLBACK_BUNDLE}" 2>/dev/null || true
+  fi
+  rm -rf "${FALLBACK_BUNDLE}"
+fi
+
+# Test and CI builds go elsewhere and are thrown away, so macOS should not list them as apps.
+if [ -z "${APP_BUNDLE_OVERRIDE:-}" ] && [ -x "${LSREGISTER}" ]; then
   "${LSREGISTER}" -f "${APP_BUNDLE}" 2>/dev/null || true
 fi
 
 echo "Installed: ${APP_BUNDLE}"
 du -sh "${APP_BUNDLE}"
+if [ "${APP_BUNDLE}" = "${DEFAULT_BUNDLE}" ] && pgrep -x "${APP_NAME}" >/dev/null 2>&1; then
+  echo "${APP_NAME} is open: quit and reopen it to use this version."
+fi
