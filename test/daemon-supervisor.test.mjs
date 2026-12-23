@@ -25,8 +25,11 @@ test('shouldStartDaemon only manages the local daemon when it is down and memory
 });
 
 test('shouldReclaimModelMemory only fires under real pressure and never mid-run', () => {
-  // Heavy swap + idle → reclaim
-  assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 2.9 * GB, ramUsedPercent: 70 }), true);
+  // Heavy swap + RAM nearly full + idle → reclaim
+  assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 2.9 * GB, ramUsedPercent: 82 }), true);
+
+  // Swap stays in use long after a crunch, so on its own it says nothing about memory now
+  assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 3.6 * GB, ramUsedPercent: 61 }), false);
 
   // High RAM + idle → reclaim
   assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 0, ramUsedPercent: 92 }), true);

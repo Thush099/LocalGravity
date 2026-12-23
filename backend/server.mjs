@@ -399,6 +399,7 @@ export function createAgentServer({
   pullOllamaModelFn = pullOllamaModel,
   runAgentTurnFn = runAgentTurn,
   gatherBriefingFn = null,
+  collectMetricsFn = collectSystemMetrics,
 } = {}) {
   const token = authToken || process.env.AUTH_TOKEN || crypto.randomBytes(32).toString('hex');
   const activeRuns = new Map();
@@ -416,6 +417,7 @@ export function createAgentServer({
   let lastSpeedMbps = null;
   const metricsHistory = [];
   let lastMemoryReclaimAt = 0;
+  let lastWarmupAt = 0;
   const previewArtifacts = new Map();
   let activeSpeakProc = null;
   const stopSpeaking = () => {
@@ -539,7 +541,7 @@ export function createAgentServer({
     // /api/system/metrics. Collect once if that cache is still empty so a fresh launch
     // surfaces RAM pressure instead of silently skipping the suggestion.
     if (!cachedMetrics) {
-      await collectSystemMetrics()
+      await collectMetricsFn()
         .then((m) => {
           if (m) {
             cachedMetrics = m;
@@ -745,16 +747,17 @@ export function createAgentServer({
         const now = Date.now();
         if (!cachedMetrics || now - cachedMetricsAt > 2000) {
           if (!inFlightMetrics) {
-            inFlightMetrics = collectSystemMetrics()
+            inFlightMetrics = collectMetricsFn()
               .then((m) => {
                 cachedMetrics = m;
                 cachedMetricsAt = Date.now();
+                const storageFree = storageFreePercentFromMetrics(m);
                 metricsHistory.push({
                   t: m.timestamp,
                   cpu: m.cpu?.percent ?? null,
                   mem: m.memory?.usedPercent ?? null,
                   gpu: m.gpu?.utilizationPercent ?? null,
-                  disk: m.disks?.[0]?.usedPercent ?? null,
+                  disk: storageFree === null ? null : 100 - storageFree,
                   swapPct: m.memory?.swap?.usedPercent ?? 0,
                 });
                 if (metricsHistory.length > 60) metricsHistory.shift();
@@ -768,11 +771,13 @@ export function createAgentServer({
         }
         // Conservative idle memory-reclaim (rate-limited): under real pressure,
         // unload models that are only sitting in RAM so the system stops swapping.
-        // They reload lazily on the next local task; never fires mid-run.
+        // They reload lazily on the next local task; never fires mid-run. A warm-up means a
+        // prompt is being written, so leave that model alone for five minutes too.
         if (
           cachedMetrics &&
+          Date.now() - lastWarmupAt > 300000 &&
           shouldReclaimModelMemory({
-            hasActiveRun: activeRuns.size > 0,
+            hasActiveRun: activeRuns.size > 0 || modelWarmups.size > 0,
             swapUsedBytes: cachedMetrics.memory?.swap?.usedBytes ?? 0,
             ramUsedPercent: cachedMetrics.memory?.usedPercent ?? 0,
           }) &&
@@ -1662,6 +1667,7 @@ export function createAgentServer({
             )
             .catch(() => modelWarmupStatuses.set(cfg.model, 'failed'))
             .finally(() => {
+              lastWarmupAt = Date.now();
               if (modelWarmups.get(cfg.model) === warmup) {
                 modelWarmups.delete(cfg.model);
                 modelWarmupControllers.delete(cfg.model);
