@@ -64,3 +64,18 @@ test('unfinished or orphaned thinking never reaches the reply', () => {
   });
   assert.deepEqual(extractInlineThinking('<think>a</think>Yes.'), { cleanedText: 'Yes.', thinkingText: 'a' });
 });
+
+test('a reply that only talks about these tags is left alone', () => {
+  for (const text of [
+    'Qwen starts a call with `<function=name>` and then lists the parameters.',
+    'Wrap the call in a <tool_call> tag, then close it.',
+  ]) {
+    assert.deepEqual(parse(text), { cleanedText: text, toolCalls: [] });
+  }
+  for (const text of [
+    'The model ends its reasoning with `</think>` and then answers.',
+    'Some models print `<think>` before they reason. You can hide it.',
+  ]) {
+    assert.deepEqual(extractInlineThinking(text), { cleanedText: text, thinkingText: '' });
+  }
+});

@@ -153,7 +153,8 @@ export function extractInlineThinking(text) {
   const thoughts = [];
   // Chat templates often open the thinking block themselves, so the reply can start inside
   // it: everything before a closing tag that has no opening tag is thinking.
-  const orphanClose = /^((?:(?!<think>)[\s\S])*?)<\/think>/i.exec(input);
+  // Backticks mean the reply is talking about the tag, not using it.
+  const orphanClose = /^((?:(?!<think>)[\s\S])*?)(?<!`)<\/think>(?!`)/i.exec(input);
   if (orphanClose) {
     if (orphanClose[1].trim()) thoughts.push(orphanClose[1].trim());
     input = input.slice(orphanClose[0].length);
@@ -164,7 +165,7 @@ export function extractInlineThinking(text) {
     return '';
   });
   // A block that never closes was cut off mid-thought; none of it is an answer.
-  cleaned = cleaned.replace(/<think>([\s\S]*)$/i, (_m, inner) => {
+  cleaned = cleaned.replace(/(?<!`)<think>(?!`)([\s\S]*)$/i, (_m, inner) => {
     if (inner.trim()) thoughts.push(inner.trim());
     return '';
   });
@@ -232,8 +233,13 @@ export function extractFallbackToolCalls(text, tools = []) {
   const fnTagRe = /<function=([a-zA-Z0-9_]+)>([\s\S]*?)(?:<\/function>|(?=<function=)|$)/gi;
   const jsonFenceRe = /```json\s*\r?\n([\s\S]*?)\r?\n```/gi;
 
+  // A missing closing tag is forgiven only when arguments follow; otherwise the reply is
+  // explaining the format, and treating that as a call would eat the rest of the answer.
+  const isOnlyMentioned = (full, inner) => !/<\/(?:function|tool_call)>\s*$/i.test(full) && !/<parameter=|<function=|^\s*\{/i.test(inner);
+
   const collectFunctionTags = (source) =>
-    source.replace(fnTagRe, (_full, fnName, inner) => {
+    source.replace(fnTagRe, (full, fnName, inner) => {
+      if (isOnlyMentioned(full, inner)) return full;
       const name = fnName.trim();
       const xmlArgs = parseXmlArguments(name, inner, tools);
       const parsed = xmlArgs ? { arguments: xmlArgs } : safeParseArguments(inner.trim());
@@ -246,7 +252,8 @@ export function extractFallbackToolCalls(text, tools = []) {
       return '';
     });
 
-  let cleanedText = input.replace(tagRe, (_full, inner) => {
+  let cleanedText = input.replace(tagRe, (full, inner) => {
+    if (isOnlyMentioned(full, inner)) return full;
     if (/<function=/i.test(inner)) collectFunctionTags(inner);
     else toolCalls.push(parseToolBlock(inner));
     return '';
