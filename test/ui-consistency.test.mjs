@@ -190,6 +190,23 @@ test('every icon-only button has a spoken name', async () => {
   assert.deepEqual(unnamed, []);
 });
 
+test('every form label belongs to a field, so clicking it works and it is read out', async () => {
+  const source = (await readIndexSource()) + (await readAppSource());
+  const loose = [...source.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label>/g)].filter(([, attributes, body]) => {
+    if (/<(input|select|textarea)\b/.test(body)) return false;
+    const id = attributes.match(/\bfor="([^"]+)"/)?.[1];
+    return !id || !source.includes(`id="${id}"`);
+  });
+  assert.deepEqual(loose.map(([html]) => html), []);
+});
+
+test('a dialog starts in its first field, not on the close button', async () => {
+  const app = await readAppSource();
+  const start = app.indexOf('function openModal(');
+  const body = app.slice(start, app.indexOf('\n}', start));
+  assert.match(body, /\(\$\('#modal-body'\)\.querySelector\(FIRST_FIELD\) \|\| \$\('#modal-close-btn'\)\)\?\.focus\(\)/);
+});
+
 test('a task in the sidebar opens from a real button, separate from its pin, rename and delete', async () => {
   const app = await readAppSource();
   const start = app.indexOf('function renderSessionItemHtml(');

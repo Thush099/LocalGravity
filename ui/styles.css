@@ -2342,7 +2342,7 @@ button, input, textarea, select {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.text-input:focus, .select-input:focus {
+.text-input:focus, .select-input:focus, .form-field textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--accent) 22%, transparent);
 }
@@ -2655,10 +2655,11 @@ button, input, textarea, select {
 
 .form-field textarea {
   min-height: 180px;
-  background: var(--bg-elevated);
+  background: var(--bg-surface);
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  padding: 9px;
+  border-radius: 10px;
+  padding: 9px 12px;
+  outline: none;
   font-family: var(--font-mono);
   font-size: 12.5px;
   resize: vertical;

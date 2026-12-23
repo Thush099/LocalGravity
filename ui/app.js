@@ -1656,7 +1656,7 @@ function pickWorkspaceFolder() {
     'Project Working Folder',
     `
     <div class="form-field">
-      <label>Absolute folder path</label>
+      <label for="m-cwd-input">Absolute folder path</label>
       <input id="m-cwd-input" class="text-input" value="${escapeHtml(state.activeSession?.cwd || '')}" placeholder="/Users/you/Projects/my-app" />
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -1691,7 +1691,7 @@ function openRenameSessionModal(session) {
     'Rename Conversation',
     `
     <div class="form-field">
-      <label>Title</label>
+      <label for="m-session-title">Title</label>
       <input id="m-session-title" class="text-input" value="${escapeHtml(session.title || '')}" placeholder="Conversation title" />
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -3588,13 +3588,15 @@ function trapTabKey(container, e) {
   }
 }
 
+const FIRST_FIELD = ':is(input, select, textarea):not([readonly], [disabled], [type="hidden"])';
+
 function openModal(title, htmlContent) {
   modalReturnFocusEl = document.activeElement;
   $('#modal-title').textContent = title;
   $('#modal-body').innerHTML = htmlContent;
   $('#modal-backdrop').classList.remove('hidden');
   setShellInert(true);
-  $('#modal-close-btn')?.focus();
+  ($('#modal-body').querySelector(FIRST_FIELD) || $('#modal-close-btn'))?.focus();
 }
 
 function closeModal() {
@@ -3614,19 +3616,19 @@ function openSkillModal(existing) {
     isNew ? 'Create New Skill' : `Edit Skill: ${existing.meta.slug}`,
     `
     <div class="form-field">
-      <label>Slug (lowercase letters, numbers, hyphens)</label>
+      <label for="m-skill-name">Slug (lowercase letters, numbers, hyphens)</label>
       <input id="m-skill-name" class="text-input" value="${escapeHtml(existing?.meta?.slug || '')}" ${isNew ? '' : 'readonly'} placeholder="e.g. instagram-reel-export" />
     </div>
     <div class="form-field">
-      <label>Description (when should the agent use this?)</label>
+      <label for="m-skill-desc">Description (when should the agent use this?)</label>
       <input id="m-skill-desc" class="text-input" value="${escapeHtml(existing?.meta?.description || '')}" placeholder="One-line trigger description" />
     </div>
     <div class="form-field">
-      <label>Triggers (comma separated)</label>
+      <label for="m-skill-triggers">Triggers (comma separated)</label>
       <input id="m-skill-triggers" class="text-input" value="${escapeHtml((existing?.meta?.triggers || []).join(', '))}" placeholder="reel, export, instagram" />
     </div>
     <div class="form-field">
-      <label>Instructions (Markdown)</label>
+      <label for="m-skill-body">Instructions (Markdown)</label>
       <textarea id="m-skill-body">${escapeHtml(existing?.content || '# Workflow Steps\n\n1. ')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3664,11 +3666,11 @@ function openKnowledgeUrlModal() {
     `
     <p class="section-hint">Fetches a public page or raw text file and saves its readable text as a Knowledge Base document.</p>
     <div class="form-field">
-      <label>URL</label>
+      <label for="m-know-url">URL</label>
       <input id="m-know-url" class="text-input" placeholder="https://example.com/article" />
     </div>
     <div class="form-field">
-      <label>Title (optional)</label>
+      <label for="m-know-url-title">Title (optional)</label>
       <input id="m-know-url-title" class="text-input" placeholder="Defaults to the site hostname" />
     </div>
     <div class="modal-footer">
@@ -3761,19 +3763,19 @@ function openKnowledgeModal(existing) {
     isNew ? 'New Knowledge Document' : `Edit Knowledge: ${existing.title}`,
     `
     <div class="form-field">
-      <label>Document ID</label>
+      <label for="m-know-name">Document ID</label>
       <input id="m-know-name" class="text-input" value="${escapeHtml(existing?.name || '')}" ${isNew ? '' : 'readonly'} placeholder="e.g. brand-guidelines" />
     </div>
     <div class="form-field">
-      <label>Title</label>
+      <label for="m-know-title">Title</label>
       <input id="m-know-title" class="text-input" value="${escapeHtml(existing?.title || '')}" placeholder="Human readable title" />
     </div>
     <div class="form-field">
-      <label>Tags (comma separated)</label>
+      <label for="m-know-tags">Tags (comma separated)</label>
       <input id="m-know-tags" class="text-input" value="${escapeHtml((existing?.tags || []).join(', '))}" placeholder="branding, video, preferences" />
     </div>
     <div class="form-field">
-      <label>Knowledge Content (Markdown or Plain Text)</label>
+      <label for="m-know-body">Knowledge Content (Markdown or Plain Text)</label>
       <textarea id="m-know-body">${escapeHtml(existing?.content || '')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3810,11 +3812,11 @@ function openAutomationModal(prefill = {}) {
     'Create Automation',
     `
     <div class="form-field">
-      <label>Name</label>
+      <label for="m-auto-name">Name</label>
       <input id="m-auto-name" class="text-input" value="${escapeHtml(prefill.name || '')}" placeholder="e.g. Weekly Downloads Cleanup" />
     </div>
     <div class="form-field">
-      <label>Prompt</label>
+      <label for="m-auto-prompt">Prompt</label>
       <textarea id="m-auto-prompt">${escapeHtml(prefill.prompt || '')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3852,17 +3854,17 @@ function openScheduleModal(auto) {
       <span>Enable background launchd schedule</span>
     </label>
     <div class="form-field">
-      <label>Frequency</label>
+      <label for="m-sched-freq">Frequency</label>
       <select id="m-sched-freq" class="select-input">
         <option value="daily" ${sched.frequency === 'daily' ? 'selected' : ''}>Daily</option>
         <option value="hourly" ${sched.frequency === 'hourly' ? 'selected' : ''}>Hourly</option>
       </select>
     </div>
     <div class="form-field">
-      <label>Daily Time (Hour 0-23 : Minute)</label>
+      <label for="m-sched-hour">Daily Time (Hour 0-23 : Minute)</label>
       <div style="display:flex;gap:8px;">
         <input id="m-sched-hour" class="text-input" type="number" min="0" max="23" value="${sched.hour ?? 9}" />
-        <input id="m-sched-min" class="text-input" type="number" min="0" max="59" value="${sched.minute ?? 0}" />
+        <input id="m-sched-min" class="text-input" type="number" aria-label="Minute" min="0" max="59" value="${sched.minute ?? 0}" />
       </div>
     </div>
     <div class="warning-box">
@@ -3908,7 +3910,7 @@ function openImportUrlModal() {
       The skill is validated and saved into <code>~/.localgravity/skills/</code>.
     </p>
     <div class="form-field">
-      <label>Skill URLs</label>
+      <label for="m-skill-urls">Skill URLs</label>
       <textarea id="m-skill-urls" placeholder="https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md"></textarea>
     </div>
     <div class="modal-footer">
