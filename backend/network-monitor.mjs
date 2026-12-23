@@ -27,7 +27,8 @@ const EXEC_TIMEOUT_MS = 8000;
 /**
  * Parse `nettop -P -L 1 -x -J bytes_in,bytes_out` output into per-process rows.
  * Lines look like `mDNSResponder.668,47408350,21873529,`; the header is
- * `,bytes_in,bytes_out,`. Counters are cumulative since the process started.
+ * `,bytes_in,bytes_out,`. Each figure covers only the connections the process has open right
+ * now: bytes from a closed connection leave it, and a process with none open has no row.
  */
 export function parseNettop(text) {
   const rows = [];
@@ -100,7 +101,7 @@ async function processNamesByPid(execFileFn) {
   }
 }
 
-/** Per-process network usage (cumulative since each process started), largest first. */
+/** Network usage per app over the connections it has open now, largest first. */
 export async function perAppUsage({ limit = 12, execFileFn = execFileAsync, bypassCache = false } = {}) {
   const isDefaultExec = execFileFn === execFileAsync;
   if (!bypassCache && isDefaultExec && perAppCache && Date.now() - perAppCache.at < PER_APP_CACHE_TTL_MS) {
@@ -116,7 +117,9 @@ export async function perAppUsage({ limit = 12, execFileFn = execFileAsync, bypa
   const run = (async () => {
     try {
       const [{ stdout }, pidNames] = await Promise.all([
-        execFileFn('nettop', ['-P', '-L', '1', '-x', '-J', 'bytes_in,bytes_out'], {
+        // -n skips looking up a name for every address, which can take 30 s. "external" leaves
+        // out loopback, such as this app talking to Ollama.
+        execFileFn('nettop', ['-n', '-P', '-L', '1', '-x', '-t', 'external', '-J', 'bytes_in,bytes_out'], {
           timeout: EXEC_TIMEOUT_MS,
           maxBuffer: 8 * 1024 * 1024,
         }),
@@ -158,12 +161,18 @@ export async function interfaceCounters() {
   return parseNetstat(stdout);
 }
 
-/** Total internet bytes (in + out) over the physical interfaces, cumulative since boot. */
+/**
+ * Bytes (in + out) per Wi-Fi and Ethernet interface since boot. One that is down keeps its
+ * counter, so it stays in: leaving it out would look like a reset.
+ */
+async function physicalInterfaceBytes() {
+  const rows = (await interfaceCounters()).filter((r) => isPhysicalInterface(r.interface));
+  return Object.fromEntries(rows.map((r) => [r.interface, r.bytesIn + r.bytesOut]));
+}
+
+/** Total Wi-Fi and Ethernet bytes (in + out), cumulative since boot. */
 export async function totalInterfaceBytes() {
-  const rows = await interfaceCounters();
-  return rows
-    .filter((r) => r.up && isPhysicalInterface(r.interface))
-    .reduce((sum, r) => sum + r.bytesIn + r.bytesOut, 0);
+  return sumValues(await physicalInterfaceBytes());
 }
 
 /**
@@ -224,6 +233,10 @@ export async function speedTest({ seconds = 4, streams = 3 } = {}) {
   };
 }
 
+function sumValues(totals) {
+  return Object.values(totals || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
+}
+
 function usageStateFile(stateFile) {
   return stateFile || path.join(getRuntimePaths().root, 'network-usage.json');
 }
@@ -239,7 +252,8 @@ export function emptyState() {
   return {
     month: monthKey(new Date()),
     day: dayKey(new Date()),
-    lastTotal: null,
+    countedSince: Date.now(),
+    lastInterfaces: {},
     lastApps: {},
     monthTotal: 0,
     dayTotal: 0,
@@ -249,81 +263,83 @@ export function emptyState() {
 }
 
 /**
- * Record one usage sample: fold the interface-counter delta and per-app deltas into the
- * running day/month totals. Counters reset on reboot, so a smaller-than-last reading is
- * treated as a reset and its value becomes the new delta. Persists to disk.
+ * Bytes moved since the last sample, per interface so that one going away cannot look like all
+ * of them resetting. A counter that ran backwards restarted from zero (a reboot, or a USB
+ * adapter plugged in again). An interface seen for the first time only sets its baseline.
  */
+function interfaceUsage(last, interfaces) {
+  let grown = 0;
+  let restarted = 0;
+  for (const [name, bytes] of Object.entries(interfaces)) {
+    if (last[name] == null) continue;
+    if (bytes >= last[name]) grown += bytes - last[name];
+    else restarted += bytes;
+  }
+  return { grown, restarted };
+}
+
 /**
  * Fold one usage sample's counters into the running state. Pure and testable: takes the
- * current interface total plus per-app cumulative counters and a timestamp, and returns
- * the updated state. First sight of the total or an app seeds a zero baseline so existing
- * bytes are never miscounted as new usage; a counter that runs backwards (a reboot or app
- * restart) is treated as a reset and its current value becomes the new delta.
+ * current counter of each interface plus the per-app figures and a timestamp, and returns
+ * the updated state. First sight of an interface or an app seeds a zero baseline so existing
+ * bytes are never miscounted as new usage. Pass `apps: null` when the per-app reading failed.
  */
-export function foldUsageSample(state, { total = 0, apps = [] } = {}, now = new Date()) {
+export function foldUsageSample(state, { interfaces = {}, apps = [] } = {}, now = new Date()) {
   const month = monthKey(now);
   const day = dayKey(now);
+  const { grown, restarted } = interfaceUsage(state.lastInterfaces, interfaces);
 
-  // Roll the counters over BEFORE trusting lastTotal. A sample that straddles midnight (or
+  // Roll the counters over BEFORE counting. A sample that straddles midnight (or
   // the first of the month) carries the bytes moved in the old period, so a plain rollover
   // dropped them: the last minutes of yesterday vanished from the daily history and the
   // total the month reported came up short. Bank the leftover first, then re-baseline.
   if (state.day !== day || state.month !== month) {
-    if (state.lastTotal != null && total >= state.lastTotal) {
-      const carry = total - state.lastTotal;
-      if (carry > 0 && state.day) {
-        state.history[state.day] = (state.history[state.day] || 0) + carry;
-        // Same month, new day: the month total survives the day roll, so add the carry to it.
-        // New month: the total is reset below and the carry stays in the history only.
-        if (state.month === month) state.monthTotal = (state.monthTotal || 0) + carry;
-        if (state.month === month) {
-          const now = new Map(apps.map((app) => [app?.name, Number(app?.total)]));
-          for (const [name, cur] of Object.entries(state.lastApps || {})) {
-            const current = now.get(name);
-            if (Number(cur) > 0 && current >= Number(cur)) {
-              state.apps[name] = (state.apps[name] || 0) + (current - Number(cur));
-            }
-          }
-        }
-      }
+    if (grown > 0 && state.day) {
+      state.history[state.day] = (state.history[state.day] || 0) + grown;
+      // Same month, new day: the month total survives the day roll, so add the carry to it.
+      // New month: the total is reset below and the carry stays in the history only.
+      if (state.month === month) state.monthTotal = (state.monthTotal || 0) + grown;
     }
     // Reset BEFORE finishSample adds the post-rollover deltas: the other way round, a new
     // month wiped the bytes that legitimately happened after midnight.
     if (state.month !== month) {
       state.month = month;
       state.monthTotal = 0;
+      state.countedSince = now.getTime();
       state.apps = {}; // per-app month-to-date resets with the month
     }
     if (state.day !== day) {
       state.day = day;
       state.dayTotal = 0;
     }
-    return finishSample(state, apps, total, now);
+    return finishSample(state, apps, interfaces, now);
   }
 
-  const delta = state.lastTotal == null ? 0 : total >= state.lastTotal ? total - state.lastTotal : total;
+  const delta = grown + restarted;
   state.monthTotal += delta;
   state.dayTotal += delta;
   state.history[day] = (state.history[day] || 0) + delta;
-  return finishSample(state, apps, total, now);
+  return finishSample(state, apps, interfaces, now);
 }
 
 /**
  * Shared tail of a sample fold: per-app deltas, the baseline for the next sample, and the
  * bounded history. Split out so the rollover path above folds the same way as a normal one.
  */
-function finishSample(state, apps, total, now) {
-  const currentApps = new Map();
-  for (const app of apps) currentApps.set(app.name, app.total);
-  for (const [name, cur] of currentApps) {
-    const prev = state.lastApps[name];
-    // First sight of an app seeds a baseline (delta 0), matching the interface counter,
-    // so a long-running app's pre-existing bytes are never miscounted as this month's.
-    const appDelta = prev == null ? 0 : cur >= prev ? cur - prev : cur;
-    state.apps[name] = (state.apps[name] || 0) + appDelta;
+function finishSample(state, apps, interfaces, now) {
+  if (apps) {
+    const currentApps = new Map(apps.map((app) => [app.name, app.total]));
+    for (const [name, cur] of currentApps) {
+      // First sight of an app seeds a baseline (delta 0), matching the interface counter,
+      // so a long-running app's pre-existing bytes are never miscounted as this month's.
+      // A smaller figure means a connection closed; the rest of it was counted before.
+      const appDelta = Math.max(0, cur - (state.lastApps[name] ?? cur));
+      state.apps[name] = (state.apps[name] || 0) + appDelta;
+    }
+    state.lastApps = Object.fromEntries(currentApps);
   }
-  state.lastApps = Object.fromEntries(currentApps);
-  state.lastTotal = total;
+  // Keep the baseline of an interface that is missing now; it may come back.
+  state.lastInterfaces = { ...state.lastInterfaces, ...interfaces };
   state.lastSample = now.getTime();
 
   // Keep the daily history bounded to roughly two months.
@@ -332,18 +348,21 @@ function finishSample(state, apps, total, now) {
   return state;
 }
 
+const NETTOP_NAME_CHARS = 15;
+
 /**
  * Before process names were resolved from nettop's .pid, long names were folded into the
  * running totals cut off at 15 chars, so a key like "DeepAI Code Hel" sat next to its full
  * form "DeepAI Code Helper" and split a month's totals across both spellings. Fold each
- * truncated key into the full name that starts with it. Pure: mutates and returns state.
+ * key of exactly that length into the full name that starts with it; a shorter key is a whole
+ * name. Pure: mutates and returns state.
  */
 export function reconcileAppNames(state, apps = []) {
   const fullNames = [...new Set(apps.map((a) => a.name))];
   const rename = new Map();
   for (const bucket of [state.apps, state.lastApps]) {
     for (const key of Object.keys(bucket || {})) {
-      if (fullNames.includes(key) || rename.has(key)) continue;
+      if (key.length !== NETTOP_NAME_CHARS || fullNames.includes(key) || rename.has(key)) continue;
       const match = fullNames.find((f) => f.startsWith(key) && f !== key);
       if (match) rename.set(key, match);
     }
@@ -364,47 +383,70 @@ export function reconcileAppNames(state, apps = []) {
 }
 
 /**
+ * Older files kept one baseline for all interfaces together, so Wi-Fi going off or an adapter
+ * being unplugged could count everything since boot again. Nothing in the file shows whether
+ * that happened: keep the recorded days and count this month's totals afresh.
+ */
+function upgradeUsageState(saved) {
+  return saved.lastInterfaces ? saved : { history: saved.history || {} };
+}
+
+/**
  * Record one live usage sample: gather current interface + per-app counters and fold
  * them into the persisted running totals.
  */
 export async function recordNetworkSample({ stateFile } = {}) {
   const file = usageStateFile(stateFile);
-  const total = await totalInterfaceBytes();
-  const { apps } = await perAppUsage({ limit: 400 });
+  const interfaces = await physicalInterfaceBytes();
+  const { ok, apps } = await perAppUsage({ limit: 400 });
 
   let state = emptyState();
   try {
-    state = { ...emptyState(), ...JSON.parse(await fs.readFile(file, 'utf8')) };
+    state = { ...emptyState(), ...upgradeUsageState(JSON.parse(await fs.readFile(file, 'utf8'))) };
   } catch {
     // No prior state yet — first sample seeds the baseline with a zero delta.
   }
 
   reconcileAppNames(state, apps);
-  state = foldUsageSample(state, { total, apps }, new Date());
+  state = foldUsageSample(state, { interfaces, apps: ok ? apps : null }, new Date());
 
   await atomicWriteJson(file, state);
   return { ok: true, monthTotal: state.monthTotal, dayTotal: state.dayTotal };
 }
 
-export async function networkUsageSummary({ stateFile } = {}) {
+/**
+ * This month and today so far. `monthTotal` is all Wi-Fi and Ethernet traffic, local network
+ * included, counted since `countedSince`. `tracedTotal` is the part seen on an app's open
+ * connections, and `untracedTotal` is the rest: mostly connections that opened and closed
+ * between two samples.
+ */
+export async function networkUsageSummary({ stateFile, now = new Date() } = {}) {
   const file = usageStateFile(stateFile);
+  let state = {};
   try {
-    const state = JSON.parse(await fs.readFile(file, 'utf8'));
-    const apps = Object.entries(state.apps || {})
-      .map(([name, total]) => ({ name, total }))
-      .sort((a, b) => b.total - a.total);
-    return {
-      ok: true,
-      month: state.month,
-      monthTotal: state.monthTotal || 0,
-      dayTotal: state.dayTotal || 0,
-      apps,
-      history: state.history || {},
-      lastSample: state.lastSample || null,
-    };
+    state = upgradeUsageState(JSON.parse(await fs.readFile(file, 'utf8')));
   } catch {
-    return { ok: true, month: monthKey(new Date()), monthTotal: 0, dayTotal: 0, apps: [], history: {}, lastSample: null };
+    // Nothing recorded yet.
   }
+  // The file still describes the last sample, which may be from yesterday or last month.
+  const sameMonth = state.month === monthKey(now);
+  const monthTotal = (sameMonth && state.monthTotal) || 0;
+  const apps = Object.entries((sameMonth && state.apps) || {})
+    .map(([name, total]) => ({ name, total }))
+    .sort((a, b) => b.total - a.total);
+  const tracedTotal = sumValues(sameMonth && state.apps);
+  return {
+    ok: true,
+    month: monthKey(now),
+    monthTotal,
+    tracedTotal,
+    untracedTotal: Math.max(0, monthTotal - tracedTotal),
+    countedSince: (sameMonth && state.countedSince) || null,
+    dayTotal: (state.day === dayKey(now) && state.dayTotal) || 0,
+    apps,
+    history: state.history || {},
+    lastSample: state.lastSample || null,
+  };
 }
 
 function formatBytes(bytes) {
@@ -431,13 +473,13 @@ export async function networkUsageReport({ include_apps = true, limit = 8 } = {}
 
   const lines = [];
   lines.push(`Network usage — this month: ${formatBytes(summary.monthTotal)} · today: ${formatBytes(summary.dayTotal)}`);
-  lines.push('(month/day totals accumulate while LocalGravity is running)');
+  lines.push('(all Wi-Fi and Ethernet traffic, including the local network)');
   if (appsRes.apps.length > 0) {
-    lines.push('', 'Top talkers (bytes since each app started):');
+    lines.push('', 'Top talkers (connections open right now):');
     for (const a of appsRes.apps) lines.push(`  ${formatBytes(a.total).padStart(9)}  ${a.name}`);
   }
   if (summary.apps.length > 0) {
-    lines.push('', `Most data this month (tracked while LocalGravity runs):`);
+    lines.push('', `Most data this month (${formatBytes(summary.tracedTotal)} could be traced to an app):`);
     for (const a of summary.apps.slice(0, Math.min(Number(limit) || 8, 25))) {
       lines.push(`  ${formatBytes(a.total).padStart(9)}  ${a.name}`);
     }
