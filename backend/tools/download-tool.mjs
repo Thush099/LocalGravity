@@ -56,7 +56,7 @@ export async function downloadMediaTool(args = {}, { cwd } = {}) {
   const rawDir = String(args.output_dir || '').trim();
   const outDir = path.resolve(
     cwd || os.homedir(),
-    rawDir ? expandUserPath(rawDir) : path.join(os.homedir(), 'Downloads'),
+    rawDir ? expandUserPath(rawDir, cwd) : path.join(os.homedir(), 'Downloads'),
   );
   try {
     await fs.mkdir(outDir, { recursive: true });

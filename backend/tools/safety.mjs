@@ -581,8 +581,9 @@ export function expandUserPath(targetPath, baseCwd) {
  * Determine whether a file write targets LocalGravity's internal skills/knowledge directories.
  */
 export function classifyFileWrite(targetPath, skillsDir, knowledgeDir) {
-  const resolved = path.resolve(expandUserPath(targetPath));
-  const allowedRoots = [skillsDir, knowledgeDir].filter(Boolean).map((d) => path.resolve(d));
+  // Real paths, so a link inside a managed folder cannot reach outside it.
+  const resolved = realPath(path.resolve(expandUserPath(targetPath)));
+  const allowedRoots = [skillsDir, knowledgeDir].filter(Boolean).map((d) => realPath(path.resolve(d)));
   const insideManaged = allowedRoots.some(
     (root) => resolved === root || resolved.startsWith(root + path.sep)
   );

@@ -992,7 +992,8 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   if (name === 'write_file' || name === 'edit_file') {
-    const fileInfo = classifyFileWrite(args.path || '', skillsDir, knowledgeDir);
+    const target = expandUserPath(args.path || '', cwd);
+    const fileInfo = classifyFileWrite(target, skillsDir, knowledgeDir);
     if (fileInfo.autoAllowInAskMode) {
       return { decision: 'allow' };
     }
@@ -1003,15 +1004,18 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     }
     return safetyMode === 'auto'
       ? { decision: 'allow' }
-      : { decision: 'ask', reason: `Modify file: ${expandUserPath(args.path || '')}` };
+      : { decision: 'ask', reason: `Modify file: ${target}` };
   }
 
   if (name === 'move_file') {
     // A move touches both paths: frictionless only when every source and destination is app-managed.
-    const pairs = moveFilePairs(args);
+    const pairs = moveFilePairs(args).map(({ source, destination }) => ({
+      source: expandUserPath(source || '', cwd),
+      destination: expandUserPath(destination || '', cwd),
+    }));
     const allManaged = pairs.every(({ source, destination }) => {
-      const sourceInfo = classifyFileWrite(source || '', skillsDir, knowledgeDir);
-      const destInfo = classifyFileWrite(destination || '', skillsDir, knowledgeDir);
+      const sourceInfo = classifyFileWrite(source, skillsDir, knowledgeDir);
+      const destInfo = classifyFileWrite(destination, skillsDir, knowledgeDir);
       return sourceInfo.autoAllowInAskMode && destInfo.autoAllowInAskMode;
     });
     if (allManaged) {
@@ -1027,7 +1031,7 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     }
     const shown = pairs
       .slice(0, 5)
-      .map(({ source, destination }) => `${expandUserPath(source || '')} -> ${expandUserPath(destination || '')}`);
+      .map(({ source, destination }) => `${source} -> ${destination}`);
     const suffix = pairs.length > shown.length ? ` (+${pairs.length - shown.length} more)` : '';
     return {
       decision: 'ask',
@@ -1118,17 +1122,18 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
   const name = normalized.name;
   const args = normalized.arguments;
   const paths = context.paths || getRuntimePaths();
+  const cwd = context.cwd || os.homedir();
 
   try {
     switch (name) {
       case 'list_dir':
-        return await listDir(args, { cwd: context.cwd });
+        return await listDir(args, { cwd });
       case 'read_file':
-        return await readFileTool(args, { cwd: context.cwd });
+        return await readFileTool(args, { cwd });
       case 'read_document':
-        return await readDocumentTool(args, { cwd: context.cwd });
+        return await readDocumentTool(args, { cwd });
       case 'write_file': {
-        const result = await writeFileTool(args, { cwd: context.cwd });
+        const result = await writeFileTool(args, { cwd });
         if (result.ok) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);
@@ -1136,7 +1141,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return result;
       }
       case 'edit_file': {
-        const result = await editFileTool(args, { cwd: context.cwd });
+        const result = await editFileTool(args, { cwd });
         if (result.ok) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);
@@ -1144,7 +1149,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return result;
       }
       case 'move_file': {
-        const result = await moveFileTool(args, { cwd: context.cwd });
+        const result = await moveFileTool(args, { cwd });
         const movedList =
           result.moved || (result.ok ? [{ from: result.from, to: result.to, createdDirs: result.createdDirs }] : []);
         // One opId per move_file call so a batch of moves undoes as a single unit.
@@ -1172,13 +1177,13 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       }
       case 'search_files':
         return await searchFilesTool(args, {
-          cwd: context.cwd,
+          cwd,
           privateKind: privatePathMatcher({ dataDir: paths.root }),
         });
       case 'run_command': {
         const result = await runCommandTool({
           ...args,
-          cwd: args.cwd || context.cwd,
+          cwd: args.cwd ? expandUserPath(String(args.cwd), cwd) : cwd,
           onStdout: context.onStdout,
           onStderr: context.onStderr,
           abortSignal: context.abortSignal,
@@ -1207,7 +1212,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'set_reminder':
         return await setReminderTool(args);
       case 'spotlight_search':
-        return await spotlightSearchTool(args);
+        return await spotlightSearchTool(args, { cwd });
       case 'take_screenshot':
         return await takeScreenshotTool(args);
       case 'manage_notes':
@@ -1215,9 +1220,9 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'open_url':
         return await openUrlTool(args);
       case 'git_op':
-        return await gitTool(args, { cwd: context.cwd });
+        return await gitTool(args, { cwd });
       case 'sqlite_query':
-        return await sqliteTool(args, { cwd: context.cwd });
+        return await sqliteTool(args, { cwd });
       case 'docker_op':
         return await dockerTool(args);
       case 'delegate_task':
@@ -1227,9 +1232,9 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'search_web':
         return await searchWebTool(args, { fetchFn: context.fetchFn || globalThis.fetch });
       case 'inspect_media':
-        return await inspectMediaTool(args, { cwd: context.cwd });
+        return await inspectMediaTool(args, { cwd });
       case 'download_media':
-        return await downloadMediaTool(args, { cwd: context.cwd });
+        return await downloadMediaTool(args, { cwd });
       case 'system_stats': {
         const metrics = await collectSystemMetrics();
         if (args.include_processes === false) metrics.processes = [];

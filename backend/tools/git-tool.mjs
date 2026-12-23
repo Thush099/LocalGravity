@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import path from 'node:path';
-import fs from 'node:fs/promises';
+import { expandUserPath } from './safety.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -11,7 +10,7 @@ const execFileAsync = promisify(execFile);
 export async function gitTool(args = {}, opts = {}) {
   const { action = 'status', directory, message, branch, remote, count = 20 } = args;
   try {
-    const cwd = path.resolve(opts.cwd || process.cwd(), directory || '.');
+    const cwd = expandUserPath(directory || '.', opts.cwd);
     switch (action) {
       case 'status': {
         const { stdout } = await execFileAsync('git', ['status', '-s'], { cwd });
