@@ -354,3 +354,60 @@ test('a file move does not drag screenshot capture along', () => {
   assert.ok(names.includes('move_file'));
   assert.ok(!names.includes('take_screenshot'), 'moving saved screenshots does not capture the screen');
 });
+const toolNamesFor = (userMessage) =>
+  selectToolsForTurn(TOOL_DEFINITIONS, { provider: 'ollama', userMessage }).map((t) => t.function.name);
+
+test('questions about what is using memory or battery reach the system monitor, not the knowledge base', () => {
+  for (const message of [
+    'What apps are using the most memory right now?',
+    'which app is eating my RAM',
+    'what is draining my battery',
+    'show me the memory hogs',
+  ]) {
+    const names = toolNamesFor(message);
+    assert.ok(names.includes('system_stats'), `${message} -> ${names.join(',') || '(none)'}`);
+    assert.ok(!names.includes('save_skill'), `${message} should not load skill tools`);
+  }
+});
+
+test('asking the agent to remember something still reaches the knowledge tools', () => {
+  for (const message of ['remember that I prefer dark mode', 'save this to memory', 'what is in your memory about me']) {
+    const names = toolNamesFor(message);
+    assert.ok(names.includes('save_knowledge'), `${message} -> ${names.join(',') || '(none)'}`);
+  }
+});
+
+test('British and American spellings select the same tools', () => {
+  for (const [british, american] of [
+    ['organise my downloads into folders', 'organize my downloads into folders'],
+    ['Reorganise the photos in this folder', 'Reorganize the photos in this folder'],
+    ['analyse this folder', 'analyze this folder'],
+    ['summarise my unread emails', 'summarize my unread emails'],
+  ]) {
+    assert.deepEqual(toolNamesFor(british), toolNamesFor(american), british);
+  }
+  assert.ok(toolNamesFor('organise my downloads').includes('move_file'));
+});
+
+test('questions about recent real-world events reach web search', () => {
+  for (const message of [
+    'Who won the most recent Formula 1 race?',
+    'who won the match last night',
+    'what is the current price of bitcoin',
+    'when is the next iPhone release date',
+  ]) {
+    const names = toolNamesFor(message);
+    assert.ok(names.includes('search_web'), `${message} -> ${names.join(',') || '(none)'}`);
+  }
+});
+
+test('timeless questions stay tool-free', () => {
+  for (const message of [
+    'what is the capital of france',
+    'who won the second world war',
+    'Explain what a closure is in JavaScript in two sentences.',
+    'how does memory work in the brain',
+  ]) {
+    assert.deepEqual(toolNamesFor(message), [], message);
+  }
+});

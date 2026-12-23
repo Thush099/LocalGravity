@@ -1,3 +1,14 @@
+// The patterns below are written in American spelling. Without this, "organise my downloads"
+// missed the file-moving tools that "organize my downloads" gets.
+const BRITISH_SPELLING_RE =
+  /\b((?:re)?(?:organ|summar|human|optim|priorit|categor|minim|maxim|custom|synchron|visual))is(e|ed|es|er|ing|ation)\b/gi;
+
+export function normaliseSpelling(text) {
+  return String(text || '')
+    .replace(BRITISH_SPELLING_RE, '$1iz$2')
+    .replace(/\banalys(e|ed|es|ing)\b/gi, 'analyz$1');
+}
+
 const MEDIA_EXT_RE = /\.(?:png|jpe?g|webp|heic|gif|tiff?|bmp|mp4|mov|mkv|webm|m4v|avi)$/i;
 
 // Actionable requests get a small tool core even when no domain pattern matched, so the
@@ -116,7 +127,7 @@ const DOMAIN_TOOL_GROUPS = [
   {
     tools: ['system_stats'],
     pattern:
-      /\b(?:system\s+stats|system\s+monitor|cpu|memory\s+usage|ram|gpu|disk\s+space|top\s+processes|slow\s+mac|activity\s+monitor)\b|\b(?:battery|power|charge|charging|uptime|storage|free\s+(?:space|memory|ram)|slow|sluggish|overheat\w*|fans?|(?:cpu|gpu|core|system)\s+temperature)\b|\b(?:how(?:'s| is)\s+(?:my|the)|my|the|this)\s+(?:mac|computer|machine|laptop|system|pc)\b/i,
+      /\b(?:system\s+stats|system\s+monitor|cpu|memory\s+usage|ram|gpu|disk\s+space|top\s+processes|slow\s+mac|activity\s+monitor)\b|\b(?:battery|power|charge|charging|uptime|storage|free\s+(?:space|memory|ram)|slow|sluggish|overheat\w*|fans?|(?:cpu|gpu|core|system)\s+temperature)\b|\b(?:how(?:'s| is)\s+(?:my|the)|my|the|this)\s+(?:mac|computer|machine|laptop|system|pc)\b|\b(?:using|eating|hogging|draining|consuming|taking)\b.{0,40}\b(?:memory|cpu|battery)\b|\bmemory\s+(?:hogs?|pressure)\b/i,
   },
   {
     tools: ['network_usage', 'speed_test'],
@@ -210,7 +221,7 @@ const DOMAIN_TOOL_GROUPS = [
   {
     tools: ['search_knowledge', 'read_knowledge', 'save_knowledge', 'read_skill', 'save_skill', 'self_improve'],
     pattern:
-      /\b(?:knowledge|memory|remember|preference|preferences|guide|learn|mistake|self[- ]?improve|reprogram|skill|teach)\b|\b(?:save|add|update|record)\s+(?:a\s+|this\s+)?(?:note|knowledge|memory|preference)\b|\binstall\s+(?:a\s+)?(?:skill|tool|capability|plugin)\b/i,
+      /\b(?:knowledge|remember|preference|preferences|guide|learn|mistake|self[- ]?improve|reprogram|skill|teach)\b|\b(?:save|add|update|record)\s+(?:a\s+|this\s+)?(?:note|knowledge|memory|preference)\b|\binstall\s+(?:a\s+)?(?:skill|tool|capability|plugin)\b|\b(?:to|your|saved|persistent|long[- ]term)\s+memory\b/i,
   },
   {
     tools: ['run_command'],
@@ -223,6 +234,13 @@ const DOMAIN_TOOL_GROUPS = [
     // handed the model a calculator schema for a system-setting request.
     pattern:
       /\b(?:calculate|calc|compute|math|arithmetic|equation|sqrt|log)\b|\b(?:sum|average|mean|percent\w*|convert)\s+of\b|\d+\s*%\s*(?:of|off)\b|\d+\s*[+\-*/^]\s*\d+/i,
+  },
+  {
+    // Results, prices and office-holders change after a model is trained, so answering from
+    // memory is a guess. "Most recent"/"last night" separate them from settled history.
+    tools: ['search_web', 'fetch_url'],
+    pattern:
+      /\b(?:who|what|when|which|where)\b.{0,60}\b(?:most\s+recent|last\s+(?:night|week|weekend|month)|yesterday'?s|this\s+(?:season|year)|release\s+date|(?:current|live)\s+(?:price|score|standings|ceo|president|prime\s+minister|champion)|price\s+of|exchange\s+rate|stock\s+price)\b/i,
   },
   {
     tools: ['search_web', 'fetch_url', 'open_url'],
@@ -284,7 +302,7 @@ export function selectToolsForTurn(
     selected.add('inspect_media');
   }
 
-  const combinedText = recentTextParts.join('\n');
+  const combinedText = normaliseSpelling(recentTextParts.join('\n'));
   for (const group of DOMAIN_TOOL_GROUPS) {
     if (group.pattern.test(combinedText)) {
       for (const name of group.tools) selected.add(name);
