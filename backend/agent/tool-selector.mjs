@@ -75,6 +75,9 @@ const GENERAL_KIT = ['spotlight_search', 'list_dir', 'read_file', 'run_command']
 // People have endless words for "delete", but few for what is on a computer, so look for those.
 const COMPUTER_THING_RE =
   /\b(?:files?|folders?|director(?:y|ies)|screen\s?shots?|photos?|pictures?|images?|videos?|clips?|recordings?|documents?|docs?|spreadsheets?|slides?|pdfs?|downloads?|installers?|attachments?|backups?|desktop|trash|disk|drive|usb|apps?|programs?|process(?:es)?|browsers?|tabs|terminal|printers?|screen|wallpaper|keyboard|mouse|trackpad|speakers?|headphones|macs?|macbook|laptop|computer|python|node|homebrew|brew|git|docker|port\s+\d+|localhost|server|logins?|sign(?:ed)?\s+(?:me\s+)?(?:in|out))\b/i;
+// A request to change LocalGravity itself.
+export const OWN_SOURCE_RE =
+  /\blocal\s?gravity\b|\b(?:upgrade|reprogram|improve|update|modify|fix|change|extend)\s+(?:yourself|your\s+(?:own\s+)?(?:code|source|ui|interface|tools?))\b/i;
 const ABOUT_THINGS_RE = /^\s*(?:explain|describe|define|compare|what(?:'s|\s+is|\s+are|\s+does)\s+(?:an?|the\s+(?:difference|point|best|history))\b|(?:recommend|suggest)\b)/i;
 const ORDER_RE = /^\s*(?:(?:please|can\s+you|could\s+you|now)[,\s]+)*(?:get\s+rid|dig\s+(?:out|up)|fetch|print|swap|scan|install|uninstall|back\s*up)\b/im;
 const OWN_THINGS_RE =
@@ -357,7 +360,7 @@ const DOMAIN_TOOL_GROUPS = [
 function needsGeneralKit(orders) {
   return orders
     .split('\n')
-    .some((line) => ORDER_RE.test(line) || OWN_THINGS_RE.test(line) || (COMPUTER_THING_RE.test(line) && !ABOUT_THINGS_RE.test(line)));
+    .some((line) => ORDER_RE.test(line) || OWN_THINGS_RE.test(line) || ((COMPUTER_THING_RE.test(line) || OWN_SOURCE_RE.test(line)) && !ABOUT_THINGS_RE.test(line)));
 }
 
 /**

@@ -13,7 +13,7 @@ import { executeToolCall, evaluateToolSafety, generateToolPreview, TOOL_DEFINITI
 import { compactConversation, estimateMessagesTokens, estimateToolsTokens, fitMessagesToBudget } from './compactor.mjs';
 import { buildSystemPrompt, buildTurnContext, SKILL_STEPS_CHARS } from './prompt.mjs';
 import { selectRelevantSkills } from './skill-match.mjs';
-import { compactToolDefinitions, selectToolsForTurn } from './tool-selector.mjs';
+import { compactToolDefinitions, OWN_SOURCE_RE, selectToolsForTurn } from './tool-selector.mjs';
 import { answerDirectSystemStatus, answerDirectWeather, answerDirectLargeFiles } from './direct-status.mjs';
 import { isHereListRequest, matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
 import {
@@ -451,7 +451,8 @@ export async function runAgentTurn({
     knowledgeDocs: canUse('read_knowledge') ? knowledgeDocs : [],
     memoryContent: memoryDoc?.content || '',
     learnedFixesContent: learnedFixesExcerpt,
-    repoPath: getRepoPath(),
+    // Named only when it is wanted: a small model given this path saves the user's files there.
+    repoPath: session.messages.some((m) => m.role === 'user' && OWN_SOURCE_RE.test(m.content)) ? getRepoPath() : '',
     safetyMode,
     isHeadless,
     allowAutoRun,
