@@ -9,6 +9,12 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+/** Read a yes/no argument: a model may send "false" as text, which is truthy in JS. */
+function isTrue(value, fallback = false) {
+  if (value === undefined || value === null || value === '') return fallback;
+  return value === true || /^(?:true|1|yes)$/i.test(String(value));
+}
+
 export function buildCompactDiff(oldText, newText, filePath) {
   const oldLines = oldText.split('\n');
   const newLines = newText.split('\n');
@@ -117,8 +123,14 @@ export async function readFileTool({ path: filePath, start_line = 1, end_line },
   };
 }
 
-export async function writeFileTool({ path: filePath, content, overwrite = true }, opts = {}) {
+export async function writeFileTool({ path: filePath, content, overwrite }, opts = {}) {
   const resolved = expandUserPath(filePath, opts.cwd);
+  if (content === undefined || content === null) {
+    return {
+      ok: false,
+      output: `write_file needs "content"; nothing was written to ${resolved}. Send the full text, or content: "" for an empty file.`,
+    };
+  }
   let oldContent = '';
   let existed = false;
   try {
@@ -127,11 +139,11 @@ export async function writeFileTool({ path: filePath, content, overwrite = true 
   } catch {
     existed = false;
   }
-  if (existed && !overwrite) {
+  if (existed && !isTrue(overwrite, true)) {
     return { ok: false, output: `File already exists and overwrite=false: ${resolved}` };
   }
   await fs.mkdir(path.dirname(resolved), { recursive: true });
-  const nextContent = String(content ?? '');
+  const nextContent = typeof content === 'object' ? `${JSON.stringify(content, null, 2)}\n` : String(content);
   await fs.writeFile(resolved, nextContent, 'utf8');
   const diff = buildCompactDiff(oldContent, nextContent, resolved);
   return {
@@ -185,7 +197,7 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
   // On a case-insensitive volume "A.txt" -> "a.txt" resolves to the same inode.
   // Treating that as an overwrite deleted the source before renaming it.
   const sameFile = Boolean(destStat && srcStat.dev === destStat.dev && srcStat.ino === destStat.ino);
-  if (destStat && !sameFile && !overwrite) {
+  if (destStat && !sameFile && !isTrue(overwrite)) {
     return { ok: false, output: `Destination already exists and overwrite=false: ${resolvedDest}` };
   }
   if (destStat && !sameFile && (srcStat.isDirectory() || destStat.isDirectory())) {
@@ -272,8 +284,7 @@ function tryWhitespaceNormalizedReplace(original, target, replacement) {
 }
 
 export async function editFileTool({ path: filePath, target, replacement, replace_all }, opts = {}) {
-  // Coerce explicitly: a model may send "false" as a string, which is truthy in JS.
-  const replaceAll = replace_all === true || replace_all === 'true' || replace_all === 1 || replace_all === '1';
+  const replaceAll = isTrue(replace_all);
   const resolved = expandUserPath(filePath, opts.cwd);
   if (String(target ?? '') === String(replacement ?? '')) {
     return { ok: false, output: `Replacement is identical to the target; ${resolved} would not change.` };
