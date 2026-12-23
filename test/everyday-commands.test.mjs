@@ -134,6 +134,12 @@ test('look-alikes of everyday commands still ask', async (t) => {
     'sort *',
     'uniq notes.txt out.txt',
     'uniq *.txt',
+    'echo x | uniq - out.txt',
+    'uniq -c - out.txt',
+    'uniq -- notes.txt out.txt',
+    'uniq -- -a out.txt',
+    'git describe --exec=x',
+    'git describe --out=x',
     "sed -n 'w out.txt' notes.txt",
     "sed -n '1p;w out.txt' notes.txt",
     "sed -i '' 's/a/b/' notes.txt",
@@ -190,6 +196,28 @@ test('changing folder or repository inside a command is followed', async (t) => 
   assert.equal(level('cd ~ && cat .localgravity/config.json'), 'blocked');
 });
 
+test('a cd that is skipped or fails cannot hide where a command runs', async (t) => {
+  const { home, level } = await makeHome(t);
+  await fs.mkdir(path.join(home, 'locked'), { mode: 0o000 });
+  await fs.writeFile(path.join(home, 'proj', 'src', 'id_test'), 'harmless');
+  for (const command of [
+    'cd ~/.ssh || cd ~/proj/src; cat id_test',
+    'cd ~/.ssh; ls /nonexist && cd ~/proj/src; cat id_test',
+    'cd ~/.ssh; cd ~/locked; cat ../proj/src/id_test id_test',
+    'cd ~/.ssh && cd ~/locked && ls; cat id_test',
+    'cd src; ls',
+    'cd src || ls',
+    'ls; cd src',
+  ]) {
+    assert.notEqual(level(command), 'readonly', command);
+  }
+  // Where the command says plainly what it opens, that still asks in every mode.
+  assert.equal(level('cd ~/.ssh; cat id_test'), 'private');
+  // Each step here only runs when the one before it worked.
+  assert.equal(level('cd src && cat id_test && ls | head'), 'readonly');
+  assert.equal(level('ls; pwd || ls'), 'readonly');
+});
+
 test('reading a whole folder asks when it holds keys or passwords', async (t) => {
   const { level } = await makeHome(t);
   for (const command of [
@@ -212,6 +240,9 @@ test('reading a whole folder asks when it holds keys or passwords', async (t) =>
     'ls | grep -r KEY ../site',
     'diff -r ../site src',
     'diff ~ src',
+    'diff -r --to-file=../site src',
+    'diff -r --from-file=../site src',
+    'diff -r --from-file ../site src',
     'git diff --no-index src ../site',
     'git diff --no-index src ~',
   ]) {

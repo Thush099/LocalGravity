@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,6 +38,13 @@ async function makeHome(t) {
   await write('proj/.env.example', 'API_KEY=your-key-here');
   await write('proj/web/.env.production', 'API_KEY=web');
   await write('proj/web/app.js', 'use(process.env.API_KEY)');
+  await write('proj/server.pem', '-----BEGIN PRIVATE KEY-----');
+  await write('proj/deploy.key', 'key');
+  await write('proj/talk.key', 'PK\x03\x04 a Keynote presentation');
+  execFileSync('mkfifo', [path.join(home, 'proj', 'pipe.key')]);
+  await write('proj/app.db', '');
+  await write('Library/Messages/chat.db', '');
+  await fs.symlink(path.join(home, 'Library', 'Messages'), path.join(home, 'proj', 'messages'));
   await write('dotfiles/zshrc', 'alias c=d');
   await fs.symlink(path.join(home, 'dotfiles', 'zshrc'), path.join(home, '.zprofile'));
   await fs.symlink(path.join(home, 'proj', '.env'), path.join(home, 'proj', 'options.cfg'));
@@ -82,7 +90,22 @@ test('opening keys and credentials asks first, and is blocked when nobody can an
     { name: 'read_file', args: { path: '~/.python_history' } },
     { name: 'read_file', args: { path: '~/.node_repl_history' } },
     { name: 'download_media', args: { url: 'https://example.com/a', output_dir: '~/.ssh' } },
+    { name: 'read_file', args: { path: 'server.pem' } },
+    { name: 'read_file', args: { path: 'deploy.key' } },
+    { name: 'read_file', args: { path: 'pipe.key' } },
+    { name: 'read_file', args: { path: 'backup/id_ed25519' } },
+    { name: 'read_file', args: { path: 'identity.p12' } },
+    // Messages, browsing history and sign-in cookies live in databases under ~/Library.
+    { name: 'sqlite_query', args: { db_path: '~/Library/Messages/chat.db', query: 'SELECT 1' } },
+    { name: 'sqlite_query', args: { db_path: '~/library/Safari/History.db', query: 'SELECT 1' } },
+    { name: 'sqlite_query', args: { db_path: 'messages/chat.db', query: 'SELECT 1' } },
+    { name: 'sqlite_query', args: { db_path: '~/Library/Application Support/Firefox/Profiles/a/cookies.sqlite', query: 'SELECT 1' } },
+    { name: 'sqlite_query', args: { db_path: '~/Library/Messages/chat.db', query: 'DELETE FROM message' } },
+    { name: 'sqlite_query', args: { db_path: '~/.aws/cache.db', query: 'SELECT 1' } },
     ...[
+      'cat server.pem',
+      'cat deploy.key',
+      'grep -r KEY .',
       'cat .env',
       'cat ./web/.env.production',
       'cat .env*',
@@ -158,6 +181,10 @@ test('ordinary dotfiles, listings and look-alike names stay prompt-free', async 
     { name: 'read_file', args: { path: '~/.localgravity/knowledge/MEMORY.md' } },
     { name: 'read_file', args: { path: 'config.json' } },
     { name: 'read_file', args: { path: '~/.ssh-notes.md' } },
+    { name: 'sqlite_query', args: { db_path: 'app.db', query: 'SELECT 1' } },
+    { name: 'read_document', args: { path: 'talk.key' } },
+    { name: 'read_file', args: { path: 'server.pub' } },
+    { name: 'read_file', args: { path: 'i18n.keys' } },
     { name: 'read_file', args: { path: '.env.example' } },
     { name: 'read_file', args: { path: '.env.sample' } },
     { name: 'read_file', args: { path: 'web/.env.template' } },
@@ -195,6 +222,8 @@ test('a search over a wider folder leaves keys and settings out of its results',
   const project = await executeToolCall({ name: 'search_files', args: { root: '~/proj', query: 'API_KEY' } }, { paths });
   assert.match(project.output, /app\.js/);
   assert.doesNotMatch(project.output, /API_KEY=(?:project|local|web)/);
+  const pem = await executeToolCall({ name: 'search_files', args: { root: '~/proj', query: 'PRIVATE KEY' } }, { paths });
+  assert.match(pem.output, /No matches/);
   // Once the user has approved the private folder itself, the search works there.
   const keys = await executeToolCall({ name: 'search_files', args: { root: '~/.ssh', query: 'private' } }, { paths });
   assert.match(keys.output, /id_test/);

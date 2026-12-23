@@ -28,7 +28,7 @@ import {
 } from './macos-tool.mjs';
 import { searchWebTool } from './web-tool.mjs';
 import { updatePlanTool } from './plan-tool.mjs';
-import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, gitRepoRunsPrograms, privatePathMatcher, runsLater } from './safety.mjs';
+import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, gitRepoRunsPrograms, isLibraryPath, privatePathMatcher, runsLater } from './safety.mjs';
 import {
   deleteScheduleEntry,
   entriesForDate,
@@ -969,6 +969,11 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   if (name === 'sqlite_query') {
+    const database = expandUserPath(String(args.db_path || ''), cwd);
+    if (isLibraryPath(database)) {
+      const reason = `This database can hold messages, browsing history or sign-in cookies: ${database}.`;
+      return gateSensitive(reason, String(args.query || ''), isHeadless);
+    }
     if (isReadOnlyQuery(args.query)) return { decision: 'allow' };
     // Dot-commands can run programs and write any file, so this asks in Auto mode too.
     return gateSensitive('This query can change the database or other files.', String(args.query || ''), isHeadless);

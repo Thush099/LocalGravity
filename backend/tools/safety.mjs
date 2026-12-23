@@ -25,6 +25,8 @@ const PRIVATE_HOME_PATHS = [
 // Project passwords. The example files are meant to be shared and hold no real ones.
 const ENV_FILE = /^\.env(?!\.(?:example|sample|template|dist)$)(?:\..+)?$/;
 
+const KEY_FILE = /\.(?:pem|key|p12|pfx)$|^id_(?:rsa|dsa|ecdsa|ed25519)$/;
+
 // Files that macOS, the shell or git runs without being asked, so a change to one acts
 // long after the approval that made it.
 const STARTUP_HOME_PATHS = [
@@ -61,11 +63,38 @@ const bothForms = (target) => [path.resolve(target), realPath(target)].map((form
 const homeForms = (names) => names.flatMap((name) => bothForms(path.join(os.homedir(), name)));
 const isInside = (forms, roots) => forms.some((form) => roots.some((root) => form === root || form.startsWith(root + path.sep)));
 
+/** Whether a file is private by its name alone, wherever it is. */
+function isPrivateFile(target) {
+  const name = path.basename(target).toLowerCase();
+  if (!KEY_FILE.test(name)) return ENV_FILE.test(name);
+  // Keynote presentations end in .key too. They are zip files or folders.
+  return !name.endsWith('.key') || !(isFolder(target) || startsWith(target, 'PK'));
+}
+
+function startsWith(file, text) {
+  let handle;
+  try {
+    // Opening a pipe would wait for ever.
+    if (!fs.statSync(file).isFile()) return false;
+    handle = fs.openSync(file, 'r');
+    const start = Buffer.alloc(text.length);
+    fs.readSync(handle, start, 0, start.length, 0);
+    return start.toString('latin1') === text;
+  } catch {
+    return false;
+  } finally {
+    if (handle !== undefined) fs.closeSync(handle);
+  }
+}
+
 /** Whether writing to a path changes something that later runs without being asked. */
 export function runsLater(target) {
   const forms = bothForms(target);
   return isInside(forms, homeForms(STARTUP_HOME_PATHS)) || forms.some((form) => GIT_STARTUP_PATH.test(form));
 }
+
+/** Messages, browsing history and sign-in cookies are databases under ~/Library. */
+export const isLibraryPath = (target) => isInside(bothForms(target), homeForms(['Library']));
 
 /**
  * Build a check that names what a path would open: 'settings' for LocalGravity's own
@@ -81,7 +110,7 @@ export function privatePathMatcher({ cwd = os.homedir(), dataDir } = {}) {
     if (forms.some((form) => settingsDirs.includes(path.dirname(form)) && /^\.?config\.json/.test(path.basename(form)))) {
       return 'settings';
     }
-    return isInside(forms, privateRoots) || forms.some((form) => ENV_FILE.test(path.basename(form))) ? 'private' : null;
+    return isInside(forms, privateRoots) || forms.some(isPrivateFile) ? 'private' : null;
   };
 }
 
@@ -135,7 +164,8 @@ const VERSION_VERBS = new Set([
 ]);
 const SHORT_VERSION_FLAGS = { node: '-v', npm: '-v', python: '-V', python3: '-V', ffmpeg: '-version' };
 
-const SAFE_GIT_SUBVERBS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'blame', 'ls-files', 'describe']);
+const SAFE_GIT_SUBVERBS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'blame', 'ls-files']);
+const GIT_DESCRIBE_FLAGS = /^--(?:tags|all|long|always|dirty|contains|exact-match|first-parent|(?:abbrev|match|exclude|candidates)=.*)$/;
 const SAFE_GIT_BRANCH_FLAGS = new Set([
   '--list',
   '-l',
@@ -241,7 +271,7 @@ function splitCommandSegments(command) {
  * else is left for parsePlainWords to judge.
  */
 function splitPlainCommands(line) {
-  const parts = [{ text: '', piped: false }];
+  const parts = [{ text: '', piped: false, before: '' }];
   let quote = '';
   let startsWord = true;
   for (let i = 0; i < line.length; i++) {
@@ -264,7 +294,7 @@ function splitPlainCommands(line) {
         if (ch === '&' ? !doubled : line[i + 1] === '&') return null;
         const piped = ch === '|' && !doubled;
         part.piped ||= piped;
-        parts.push({ text: '', piped });
+        parts.push({ text: '', piped, before: doubled ? ch + ch : ch });
         if (doubled) i++;
         startsWord = true;
         continue;
@@ -281,7 +311,8 @@ export const isFolder = (target) => fs.statSync(target, { throwIfNoEntry: false 
 
 /**
  * Read a command line as a list of simple commands, each with its words and the folder it
- * would run in, following `cd` and `git -C`. Returns null when any part is unclear.
+ * would run in, following `cd` and `git -C`. Returns null when any part is unclear, and
+ * `sure: false` when a `cd` could be skipped or fail and leave later parts in another folder.
  */
 function parseCommands(line, startCwd) {
   const parts = splitPlainCommands(line);
@@ -310,7 +341,9 @@ function parseCommands(line, startCwd) {
     }
     commands.push({ words, cwd: folder });
   }
-  return commands;
+  // Only `&&` stops at a cd that failed.
+  const changesFolder = commands.some(({ words: [verb] }) => verb.text === 'cd');
+  return { commands, sure: !changesFolder || parts.every(({ before }) => ['', '&&', '|'].includes(before)) };
 }
 
 /**
@@ -473,15 +506,18 @@ function wordPaths({ text, glob }, cwd) {
   return glob === -1 ? [absolute] : expandWildcards(absolute);
 }
 
+/** Paths attached to a flag or name: `--file=path`, `-fpath`, or `HEAD:path` for git. */
+function attachedPaths({ text }, cwd) {
+  const parts = ['=', ':'].filter((mark) => text.includes(mark)).map((mark) => text.slice(text.indexOf(mark) + 1));
+  if (/^-[^-]./.test(text)) parts.push(text.slice(2));
+  return parts.filter(Boolean).flatMap((part) => wordPaths({ text: part, glob: -1 }, cwd));
+}
+
 /** What the paths a word could name would open: 'settings', 'private' or null. */
 function privateWord(word, matcher, cwd) {
-  const { text } = word;
   const paths = wordPaths(word, cwd);
   if (!paths) return 'private';
-  // Paths can also be attached: `--file=path`, `-fpath`, or `HEAD:path` for git.
-  const attached = ['=', ':'].filter((mark) => text.includes(mark)).map((mark) => text.slice(text.indexOf(mark) + 1));
-  if (/^-[^-]./.test(text)) attached.push(text.slice(2));
-  const kinds = [...paths, ...attached.filter(Boolean).flatMap((part) => wordPaths({ text: part, glob: -1 }, cwd))].map(matcher);
+  const kinds = [...paths, ...attachedPaths(word, cwd)].map(matcher);
   return kinds.includes('settings') ? 'settings' : kinds.find(Boolean) || null;
 }
 
@@ -506,7 +542,7 @@ function foldersRead([verb, ...args], cwd) {
   } else if (verb.text !== 'diff') {
     return [];
   }
-  return [...folders, ...named.flatMap((word) => wordPaths(word, cwd) || []).filter(isFolder)];
+  return [...folders, ...named.flatMap((word) => [...(wordPaths(word, cwd) || []), ...attachedPaths(word, cwd)]).filter(isFolder)];
 }
 
 /** Whether a folder holds private files at any depth, or too many files to be sure. */
@@ -528,7 +564,7 @@ function holdsPrivateFiles(top, matcher) {
       const full = path.join(folder, entry.name);
       if (entry.isDirectory()) pending.push(full);
       if (entry.isSymbolicLink() && isFolder(full)) return true;
-      if ((entry.isSymbolicLink() || /^\.env|^\.?config\.json/i.test(entry.name)) && matcher(full)) return true;
+      if ((entry.isSymbolicLink() || /^\.?config\.json/i.test(entry.name) || isPrivateFile(full)) && matcher(full)) return true;
     }
   }
   return false;
@@ -636,6 +672,7 @@ export function gitRepoRunsPrograms(cwd) {
 // Subcommands that only list when used this way.
 const GIT_LISTS = {
   branch: (texts) => texts.every((text) => SAFE_GIT_BRANCH_FLAGS.has(text)),
+  describe: (texts) => texts.every((text) => !text.startsWith('-') || GIT_DESCRIBE_FLAGS.test(text)),
   remote: (texts) => texts.every((text) => text === '-v' || text === '--verbose'),
   stash: (texts) => texts[0] === 'list',
   tag: (texts) => texts.length === 0 || (/^(?:-l|--list)$/.test(texts[0]) && !texts.slice(1).some((text) => text.startsWith('-'))),
@@ -645,7 +682,7 @@ function restrictGit(args, cwd) {
   const sub = args[0]?.text || '';
   const rest = args.slice(1);
   if (Object.hasOwn(GIT_LISTS, sub)) {
-    if (!GIT_LISTS[sub](rest.map(({ text }) => text))) return `Mutating git ${sub} command requires approval.`;
+    if (!GIT_LISTS[sub](rest.map(({ text }) => text))) return `This use of git ${sub} requires approval.`;
   } else if (!SAFE_GIT_SUBVERBS.has(sub)) {
     return 'Mutating git command requires approval.';
   }
@@ -713,9 +750,11 @@ const RESTRICTED_VERBS = {
   },
   sort: (args) =>
     onlyFlags(args, SORT_READ_FLAGS) && !args.some(mayExpandToFlag) ? null : 'sort writing a file requires approval.',
-  // A second plain word is a file that uniq writes.
+  // A second plain word is a file that uniq writes. A lone `-` counts as one, and after `--`
+  // everything does.
   uniq: (args) =>
-    args.filter(({ text }) => !text.startsWith('-')).length <= 1 && args.every(({ glob }) => glob === -1)
+    args.filter(({ text }) => text === '-' || !text.startsWith('-')).length <= 1 &&
+    args.every(({ text, glob }) => glob === -1 && text !== '--')
       ? null
       : 'uniq writing a file requires approval.',
   sed: ([flag, script, ...files]) =>
@@ -753,7 +792,7 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
     }
   }
 
-  const commands = parseCommands(raw, cwd);
+  const { commands, sure } = parseCommands(raw, cwd) || {};
   const opening = commands?.filter(({ words }) => !NAMES_ONLY_VERBS.has(words[0].text));
   const matcher = privatePathMatcher({ cwd, dataDir });
   const opened = (opening || []).flatMap(({ words, cwd: folder }) => [
@@ -766,10 +805,16 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
   if (!commands) {
     return { level: 'risky', reason: 'Shell chaining, redirection, expansion or substitution requires approval.' };
   }
+  const opensPrivate = { level: 'private', reason: 'This opens a file that can hold keys or passwords.' };
+  if (!sure) {
+    return opened.includes('private')
+      ? opensPrivate
+      : { level: 'risky', reason: 'A cd joined with ; or || may not take effect, so this requires approval. Join the parts with && instead.' };
+  }
   const verdicts = commands.map((simple) => classifyPlainWords(simple.words, extraAllowedVerbs, simple.cwd));
   const risky = verdicts.find(({ level }) => level !== 'readonly');
   if (risky) return risky;
-  if (opened.includes('private')) return { level: 'private', reason: 'This opens a file that can hold keys or passwords.' };
+  if (opened.includes('private')) return opensPrivate;
   if (opening.some(({ words, cwd: folder }) => foldersRead(words, folder).some((dir) => holdsPrivateFiles(dir, matcher)))) {
     return {
       level: 'private',
