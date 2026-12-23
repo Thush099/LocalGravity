@@ -3329,7 +3329,9 @@ button, input, textarea, select {
   .app-shell {
     grid-template-columns: 232px minmax(0, 1fr);
   }
+}
 
+@media (max-width: 1270px) {
   /* One row while the names keep a usable width: long ones are cut short, and the actions
      that also have a slash command and a palette entry step aside. */
   .workspace-header {
