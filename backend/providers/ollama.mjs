@@ -7,6 +7,7 @@ import {
   extractFallbackToolCalls,
   extractInlineThinking,
   readResponseLines,
+  refuseCutOffCall,
   safeParseArguments,
 } from './tool-parser.mjs';
 
@@ -489,6 +490,7 @@ export async function streamOllamaChat({
   const nativeCalls = [];
   let usage = {};
   let emittedAny = false;
+  let truncated = false;
 
   const consumeStream = async (res) => {
     await readResponseLines(res, (line) => {
@@ -524,6 +526,7 @@ export async function streamOllamaChat({
         }
       }
       if (chunk.done) {
+        truncated = chunk.done_reason === 'length';
         usage = {
           promptTokens: chunk.prompt_eval_count || 0,
           completionTokens: chunk.eval_count || 0,
@@ -564,15 +567,16 @@ export async function streamOllamaChat({
   }
 
   if (nativeCalls.length > 0) {
-    return { content, thinking: thinkingText, toolCalls: nativeCalls, usage, resolvedModel: activeModel };
+    return { content, thinking: thinkingText, toolCalls: nativeCalls, usage, truncated, resolvedModel: activeModel };
   }
 
   const fallback = extractFallbackToolCalls(content, tools);
   return {
     content: fallback.toolCalls.length > 0 ? fallback.cleanedText : content,
     thinking: thinkingText,
-    toolCalls: fallback.toolCalls,
+    toolCalls: refuseCutOffCall(fallback.toolCalls, truncated),
     usage,
+    truncated,
     resolvedModel: activeModel,
   };
 }

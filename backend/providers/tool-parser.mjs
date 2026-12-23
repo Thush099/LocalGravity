@@ -227,7 +227,7 @@ function parseXmlArguments(name, inner, tools) {
 export function extractFallbackToolCalls(text, tools = []) {
   const input = String(text || '');
   const toolCalls = [];
-  const tagRe = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  const tagRe = /<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/gi;
   const fenceRe = /```tool_call\s*\r?\n([\s\S]*?)\r?\n```/gi;
   const fnTagRe = /<function=([a-zA-Z0-9_]+)>([\s\S]*?)(?:<\/function>|(?=<function=)|$)/gi;
   const jsonFenceRe = /```json\s*\r?\n([\s\S]*?)\r?\n```/gi;
@@ -285,6 +285,19 @@ export function extractFallbackToolCalls(text, tools = []) {
   cleanedText = cleanedText.replace(/\n{3,}/g, '\n\n').trim();
 
   return { cleanedText, toolCalls };
+}
+
+/**
+ * When a reply runs out of room inside a tool call, JSON repair would happily close the
+ * unfinished arguments and, for example, write half a file. Refuse that last call instead.
+ */
+export function refuseCutOffCall(toolCalls, truncated) {
+  if (!truncated || toolCalls.length === 0) return toolCalls;
+  const last = toolCalls.at(-1);
+  return [
+    ...toolCalls.slice(0, -1),
+    { ...last, parseError: 'The reply was cut off before this call was finished, so nothing was run' },
+  ];
 }
 
 export function safeParseArguments(rawArgs) {

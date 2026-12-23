@@ -3,6 +3,7 @@ import { fetchWithRetry } from './http-retry.mjs';
 import {
   extractFallbackToolCalls,
   extractInlineThinking,
+  refuseCutOffCall,
   readResponseLines,
   safeParseArguments,
 } from './tool-parser.mjs';
@@ -168,6 +169,7 @@ export async function streamOpenAIChat({
   let thinkingText = '';
   const toolAcc = new Map();
   let usage = {};
+  let truncated = false;
 
   await readResponseLines(res, (line) => {
     if (!line.startsWith('data:')) return;
@@ -188,6 +190,7 @@ export async function streamOpenAIChat({
       };
     }
 
+    if (chunk.choices?.[0]?.finish_reason === 'length') truncated = true;
     const delta = chunk.choices?.[0]?.delta;
     if (!delta) return;
 
@@ -221,7 +224,7 @@ export async function streamOpenAIChat({
     }
   }, { idleTimeoutMs, stallDetail: CLOUD_STALL_DETAIL });
 
-  if (/<think>/i.test(content)) {
+  if (/<\/?think>/i.test(content)) {
     const inline = extractInlineThinking(content);
     content = inline.cleanedText;
     if (inline.thinkingText) {
@@ -241,14 +244,15 @@ export async function streamOpenAIChat({
           ...(parsed.parseError ? { parseError: parsed.parseError } : {}),
         };
       });
-    return { content, thinking: thinkingText, toolCalls, usage };
+    return { content, thinking: thinkingText, toolCalls: refuseCutOffCall(toolCalls, truncated), usage, truncated };
   }
 
   const fallback = extractFallbackToolCalls(content, tools);
   return {
     content: fallback.toolCalls.length > 0 ? fallback.cleanedText : content,
     thinking: thinkingText,
-    toolCalls: fallback.toolCalls,
+    toolCalls: refuseCutOffCall(fallback.toolCalls, truncated),
     usage,
+    truncated,
   };
 }
