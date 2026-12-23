@@ -95,7 +95,7 @@ npm run check
 npm run build:app
 ```
 
-`npm run build:app` compiles the Swift host, bundles the backend and UI, applies ad-hoc code signing, and installs `/Applications/LocalGravity.app` (or `build/LocalGravity.app` if `/Applications` is not writable). Open LocalGravity from Spotlight or Launchpad.
+`npm run build:app` compiles the Swift host, bundles the backend and UI, applies ad-hoc code signing, and installs `/Applications/LocalGravity.app` (or `build/LocalGravity.app` if `/Applications` is not writable). The new version replaces the old one only once it is complete, so a failed build leaves your app as it was. Open LocalGravity from Spotlight or Launchpad.
 
 For local inference and optional media tools:
 
@@ -124,6 +124,15 @@ Cloud provider keys can be added or cleared in **Models & Settings** (`⌘K` -> 
 - **Honest endings:** A reply that runs out of room is marked as cut off and offers `Continue`, a tool call that was cut off is refused instead of half-run, and a turn that reaches its step limit ends with a summary of what is done and what is left.
 - **Smaller-model suggestion:** When memory is tight and a clearly smaller model is installed, the dashboard offers to switch to it. It never switches by itself.
 
+### Teaching It Your Way
+LocalGravity does not retrain the model. It learns by keeping what you teach it as plain files in `~/.localgravity/` and handing the model the right piece at the right moment.
+
+- **Skills:** Write down how you want a job done, once. When a later request matches, by its everyday wording, plurals, British spelling or a small typo, the steps are sent to the local model with that request and the tools they name are offered.
+- **Memory:** "Remember that…", "always…" and "call me…" add one fact to `MEMORY.md` without touching the others. "Forget that…" and "that's wrong…" remove or replace just that one.
+- **Knowledge:** Notes you save are looked up on your Mac, and the best-matching passage is included when a question is about them. A cloud model only sees a note if it opens it with a tool.
+- **Lessons:** What fixed a failed step is kept in `LEARNED_FIXES.md`. Rules you teach come first and are never pushed out by automatic ones. Common kinds of keys and passwords are removed before a lesson is saved.
+- **Imports:** Skills written for other tools are read as they are, and an import never replaces a skill you already have.
+
 ### Split-Pane Artifact Canvas, Workspaces & Chat UX
 - **Live Split-Pane Artifact Canvas:** Any HTML or SVG block renders live next to the conversation inside `/preview-sandbox/:id` with an isolated `<iframe sandbox="allow-scripts">` origin and zero parent DOM or API access. Switch between Preview and syntax-highlighted Code views, browse multiple artifacts from a single chat, copy source, or export to disk via macOS Save panel.
 - **Per-Chat Project Folders & Conversation Control:** Pick any local directory from the workspace header (`NSOpenPanel` in the Mac app) to scope tools cleanly to that repository. Inline **Edit & re-run** truncates and replays from that prompt, **Regenerate** reruns clean from the previous turn, **Branch** forks the conversation into a separate session up to any message, and sidebar **Pin / Rename** keeps key threads at the top.
@@ -134,7 +143,7 @@ Cloud provider keys can be added or cleared in **Models & Settings** (`⌘K` -> 
 - **36 Built-In Mac & Web Tools:** Files (`list_dir`, `read_file`, `write_file`, `edit_file`, `move_file`, `undo_file_moves`, `search_files`, `spotlight_search`, `run_command` — file moves are journaled and reversible, with a read-only `organize_plan` preview first that sorts loose files by filename and content into folders like Screenshots, Installers, Fonts, and Logs — not just by extension), web & knowledge (`search_web`, `fetch_url`, `open_url`, `MEMORY.md` & Knowledge CRUD), media & screen (`take_screenshot`, `inspect_media`), and macOS automation (`manage_notes`, clipboard, notifications, apps, Shortcuts, AppleScript, reminders, calculator, plan updates, system stats, and timetable CRUD).
 
 ### Security & Runtime Hardening
-- **Authenticated loopback API:** Fresh 32-byte per-launch `X-Auth-Token` bound strictly to `127.0.0.1` on an ephemeral port (also required on `/api/artifacts/stage`, `/api/chat/speak`, and session mutations).
+- **Authenticated loopback API:** Fresh 32-byte per-launch `X-Auth-Token` bound strictly to `127.0.0.1` on a free port (also required on `/api/artifacts/stage`, `/api/chat/speak`, and session mutations).
 - **Isolated Artifact Sandbox & CSRF defenses:** Mutating routes reject foreign `Origin` headers. The main UI enforces strict `script-src 'self'; frame-src 'self'` CSP, while `/preview-sandbox/:id` enforces `sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'` so previewed widgets cannot read parent state or local endpoints.
 - **Unified SSRF & redirect protection (`backend/net-guard.mjs`):** Blocks loopback, RFC1918, CGNAT, link-local/cloud metadata (`169.254.169.254`), `.local`/`.internal`, and IPv6 private/IPv4-mapped hosts; resolves each hostname first so public-looking names that point at private addresses (`localtest.me`, `127.0.0.1.nip.io`) are refused before connecting; and validates every `3xx` redirect hop manually across `search_web`, `fetch_url`, skill URL imports, and knowledge URL imports.
 - **Approval gate & child supervision:** **Ask** mode pauses mutating tools for user approval with editable previews, and known catastrophic command chains are blocked. Swift supervises the Node server via `stdin` pipe + `LOCALGRAVITY_PARENT_PID` and cleans up any active `/usr/bin/say` child on exit.
