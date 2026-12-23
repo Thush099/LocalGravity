@@ -221,6 +221,7 @@ const state = {
   suggestions: [],
   attachments: [],
   isRunning: false,
+  isStarting: false, // a send is waiting for its chat to be created
   runningSessionId: null,
   runAbort: null,
   runStartedAt: 0,
@@ -2490,14 +2491,20 @@ async function sendPrompt(overridePayload = null) {
   }
 
   if (!state.activeSession) {
-    const created = await apiRequest('/api/sessions', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: text.slice(0, 48) || 'New Task',
-        mode: $('#composer-mode-select')?.value || 'auto',
-      }),
-    });
-    state.activeSession = created.session;
+    if (state.isStarting) return; // a second Enter while the first is still creating the chat
+    state.isStarting = true;
+    try {
+      const created = await apiRequest('/api/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: text.slice(0, 48) || 'New Task',
+          mode: $('#composer-mode-select')?.value || 'auto',
+        }),
+      });
+      state.activeSession = created.session;
+    } finally {
+      state.isStarting = false;
+    }
     syncSessionToolbar();
   }
 
@@ -2619,12 +2626,14 @@ async function sendPrompt(overridePayload = null) {
       }
     );
   } catch (err) {
-    if (err.name !== 'AbortError') showToast(err.message);
     // The turn ended without its done event (dead stream, provider crash). An unreachable
     // provider usually leaves the model resident but wedged, so drop it: the next prompt
     // reloads a clean copy instead of streaming into the same stall.
-    // Never load a model just to evict one: only a model that is already running is evicted.
-    if (state.config?.provider === 'ollama' && (state.health?.ollama?.runningModels || []).length > 0) {
+    // Never load a model just to evict one: only a model that is already running is evicted,
+    // and never because the user pressed Stop, when the model is healthy.
+    const stopped = err.name === 'AbortError';
+    if (!stopped) showToast(err.message);
+    if (!stopped && state.config?.provider === 'ollama' && (state.health?.ollama?.runningModels || []).length > 0) {
       unloadOllamaMemory().catch(() => {});
     }
   } finally {
@@ -4475,9 +4484,10 @@ function wireEvents() {
 
     const teachBtn = e.target.closest('.teach-skill-btn');
     if (teachBtn) {
-      $('#prompt-input').value =
-        'Distill the exact working workflow we just completed into a reusable SKILL.md using save_skill.';
-      sendPrompt();
+      await sendPrompt({
+        text: 'Distill the exact working workflow we just completed into a reusable SKILL.md using save_skill.',
+        attachments: [],
+      });
       return;
     }
 
@@ -4517,8 +4527,7 @@ function wireEvents() {
       }
       const lastUser = [...(state.activeSession?.messages || [])].reverse().find((m) => m.role === 'user');
       if (lastUser?.content) {
-        $('#prompt-input').value = lastUser.content;
-        await sendPrompt();
+        await sendPrompt({ text: lastUser.content, attachments: lastUser.attachments || [] });
       }
       return;
     }
@@ -4670,8 +4679,7 @@ function wireEvents() {
       if (!auto) return;
       try {
         await createNewTask();
-        $('#prompt-input').value = auto.prompt;
-        await sendPrompt();
+        await sendPrompt({ text: auto.prompt, attachments: [] });
       } catch (err) {
         // Creating the task can fail before sendPrompt installs its own stream handler.
         showToast(err.message || 'Could not start automation');
@@ -5361,6 +5369,15 @@ function wireAppFocusReporting() {
   report();
 }
 
+// Many buttons await a request with no handler of their own. Without this a failed one did
+// nothing at all, which reads as a dead button.
+function wireFailureReporting() {
+  window.addEventListener('unhandledrejection', (e) => {
+    if (e.reason?.name === 'AbortError') return;
+    showToast(e.reason?.message ? `That did not work: ${e.reason.message}` : 'That did not work. Please try again.');
+  });
+}
+
 async function init() {
   try {
     loadShortcutOverrides();
@@ -5377,6 +5394,7 @@ async function init() {
   wireEvents();
   wireStatTiles();
   wireAppFocusReporting();
+  wireFailureReporting();
   tickClock();
   setInterval(tickClock, 30000);
   await Promise.all([refreshHealth(), loadSessions(), loadSkills().catch(() => {})]);
