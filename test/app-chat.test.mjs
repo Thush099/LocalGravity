@@ -104,3 +104,125 @@ appTest('Teach as skill and running an automation leave the draft alone', {
   assert.equal(app.$('#prompt-input').value, draft);
   assert.equal(app.state.attachments.length, 1);
 });
+
+const twoChats = {
+  sessions: [
+    { id: 'A', mode: 'code', cwd: '/work/a' },
+    { id: 'B', mode: 'plan', cwd: '/work/b' },
+  ],
+};
+
+/** Queue a follow-up behind the current run, the way typing it in the composer does. */
+async function queue(app, text) {
+  app.$('#prompt-input').value = text;
+  await app.sendPrompt();
+}
+
+appTest('a queued follow-up runs in its own chat while another chat stays open', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'first');
+  await queue(app, 'follow-up for A');
+  await app.openSession('B');
+  app.$('#prompt-input').value = 'draft for B';
+  run.end();
+  await finished;
+
+  const next = await until(() => app.runs[1], 'the queued run');
+  assert.equal(next.sessionId, 'A');
+  assert.equal(next.body.message, 'follow-up for A');
+  assert.equal(next.body.mode, 'code', "the run must use the mode chosen in A, not the one showing in B");
+  assert.equal(next.body.cwd, '/work/a');
+  assert.equal(app.state.activeSession.id, 'B', 'the chat being read must not be swapped away');
+  assert.equal(app.state.activeSession.messages.length, 0);
+  assert.equal(app.$('#prompt-input').value, 'draft for B');
+  next.end();
+  await until(() => !app.state.isRunning, 'the queued run to end');
+});
+
+appTest('a queued follow-up whose chat cannot be opened is kept, never sent elsewhere', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'first');
+  await queue(app, 'only for A');
+  await app.openSession('B');
+  app.saved.delete('A');
+  run.end();
+  await finished;
+  await until(() => app.toasts().some((text) => /queued message/i.test(text)), 'an explanation');
+  assert.equal(app.runs.length, 1);
+  assert.equal(app.state.queuedMessages[0].text, 'only for A');
+  assert.match(app.$('#queued-text').textContent, /only for A/);
+});
+
+appTest('a queued instant action stays an instant action', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'first');
+  await app.sendPrompt({ text: 'System health', attachments: [], instantAction: 'system_health' });
+  run.end();
+  await finished;
+  const next = await until(() => app.runs[1], 'the queued run');
+  assert.equal(next.body.instantAction, 'system_health');
+});
+
+appTest('Stop holds the queue until the user sends it', twoChats, async (app) => {
+  await app.openSession('A');
+  const { finished } = await startRun(app, 'first');
+  await queue(app, 'second');
+  await app.$('#stop-btn').click();
+  await finished;
+  await pause(30);
+  assert.equal(app.runs.length, 1, 'Stop must not start the queued message');
+  assert.equal(app.$('#queued-bar').classList.contains('hidden'), false);
+  assert.match(app.$('#queued-text').textContent, /Not sent.*second/);
+
+  const other = await startRun(app, 'something else');
+  other.run.end();
+  await other.finished;
+  await pause(30);
+  assert.equal(app.runs.length, 2, 'a held message must not follow a later run by itself');
+
+  app.$('#queued-now-btn').click();
+  const held = await until(() => app.runs[2], 'the held message to be sent');
+  assert.equal(held.body.message, 'second');
+  assert.equal(app.$('#queued-bar').classList.contains('hidden'), true);
+});
+
+appTest('Send now stops the reply and sends the queue in order', twoChats, async (app) => {
+  await app.openSession('A');
+  const { finished } = await startRun(app, 'first');
+  await queue(app, 'second');
+  await queue(app, 'third');
+  await app.$('#queued-now-btn').click();
+  await finished;
+  const second = await until(() => app.runs[1], 'the message sent now');
+  assert.equal(second.body.message, 'second');
+  second.end();
+  const third = await until(() => app.runs[2], 'the message after it');
+  assert.equal(third.body.message, 'third');
+});
+
+appTest('a message typed with no chat open gets a new chat even while another runs', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'first');
+  app.state.activeSession = null;
+  await queue(app, 'unrelated');
+  run.end();
+  await finished;
+  const next = await until(() => app.runs[1], 'the queued run');
+  assert.equal(next.sessionId, 'new-1');
+});
+
+appTest('a reply waiting for approval in another chat says so', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'first');
+  const call = { type: 'tool_call', toolCallId: 't1', name: 'run_command', arguments: {} };
+  run.send(call);
+  run.send({ type: 'approval_required', toolCallId: 't1', reason: 'r', preview: 'p' });
+  await until(() => app.state.liveAssistantMsg.tools[0]?.status === 'wait', 'the approval');
+  assert.deepEqual(app.toasts(), [], 'the open chat already shows the approval');
+  await app.openSession('B');
+  run.send({ ...call, toolCallId: 't2' });
+  run.send({ type: 'approval_required', toolCallId: 't2', reason: 'r', preview: 'p' });
+  await until(() => app.toasts().some((text) => /"A" is waiting for your approval/.test(text)), 'the notice');
+  run.end();
+  await finished;
+});

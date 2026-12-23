@@ -2407,7 +2407,8 @@ function renderQueuedBar() {
   bar.classList.remove('hidden');
   const count = state.queuedMessages.length;
   const next = state.queuedMessages[0];
-  const prefix = count > 1 ? `Queued (${count} · next)` : 'Queued next';
+  const label = next.held ? 'Not sent' : 'Queued';
+  const prefix = count > 1 ? `${label} (${count} · next)` : `${label}${next.held ? '' : ' next'}`;
   $('#queued-text').textContent = `${prefix}: ${next.text || '(attached files)'}`;
 }
 
@@ -2464,11 +2465,47 @@ async function sendPrompt(overridePayload = null) {
 
   if (!text && attachPaths.length === 0) return;
 
+  // A queued message carries its own chat. That chat need not be the one on screen, so it is
+  // never swapped in: the user may be reading, or typing, somewhere else.
+  let session = state.activeSession;
+  if (overridePayload?.sessionId && session?.id !== overridePayload.sessionId) {
+    try {
+      session = (await apiRequest(`/api/sessions/${encodeURIComponent(overridePayload.sessionId)}`)).session;
+    } catch (err) {
+      state.queuedMessages.unshift({ ...overridePayload, held: true });
+      renderQueuedBar();
+      showToast(`The queued message was not sent, because its chat could not be opened: ${err.message}`);
+      return;
+    }
+  }
+
+  if (!session) {
+    if (state.isStarting) return; // a second Enter while the first is still creating the chat
+    state.isStarting = true;
+    try {
+      const created = await apiRequest('/api/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: text.slice(0, 48) || 'New Task',
+          mode: $('#composer-mode-select')?.value || 'auto',
+        }),
+      });
+      session = created.session;
+      state.activeSession = session;
+    } finally {
+      state.isStarting = false;
+    }
+    syncSessionToolbar();
+  }
+
+  const mode = overridePayload?.mode || $('#composer-mode-select')?.value || session.mode || 'auto';
   if (state.isRunning) {
     state.queuedMessages.push({
       text,
       attachments: attachPaths,
-      sessionId: overridePayload?.sessionId || state.activeSession?.id || state.runningSessionId || null,
+      sessionId: session.id,
+      mode,
+      instantAction: overridePayload?.instantAction,
     });
     if (!overridePayload) {
       input.value = '';
@@ -2481,34 +2518,8 @@ async function sendPrompt(overridePayload = null) {
     return;
   }
 
-  if (overridePayload?.sessionId && state.activeSession?.id !== overridePayload.sessionId) {
-    try {
-      const loaded = await apiRequest(`/api/sessions/${encodeURIComponent(overridePayload.sessionId)}`);
-      state.activeSession = loaded.session;
-    } catch {
-      // Fall back to active session
-    }
-  }
-
-  if (!state.activeSession) {
-    if (state.isStarting) return; // a second Enter while the first is still creating the chat
-    state.isStarting = true;
-    try {
-      const created = await apiRequest('/api/sessions', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: text.slice(0, 48) || 'New Task',
-          mode: $('#composer-mode-select')?.value || 'auto',
-        }),
-      });
-      state.activeSession = created.session;
-    } finally {
-      state.isStarting = false;
-    }
-    syncSessionToolbar();
-  }
-
-  const runSessionId = state.activeSession.id;
+  const runSessionId = session.id;
+  const isOnScreen = () => state.activeSession?.id === runSessionId;
   if (!overridePayload) {
     input.value = '';
     input.style.height = 'auto';
@@ -2516,7 +2527,7 @@ async function sendPrompt(overridePayload = null) {
     renderAttachments();
   }
 
-  state.activeSession.messages.push({
+  session.messages.push({
     role: 'user',
     content: text,
     attachments: attachPaths,
@@ -2550,7 +2561,7 @@ async function sendPrompt(overridePayload = null) {
   hideSlashMenu();
   renderSidebarBadges();
   renderSessionsList();
-  renderMessages(true);
+  if (isOnScreen()) renderMessages(true);
 
   try {
     await streamSse(
@@ -2562,8 +2573,8 @@ async function sendPrompt(overridePayload = null) {
         model: state.config?.model,
         thinking: state.config?.thinking,
         safetyMode: state.config?.safetyMode,
-        cwd: state.activeSession?.cwd || undefined,
-        mode: $('#composer-mode-select')?.value || state.activeSession?.mode || 'auto',
+        cwd: session.cwd || undefined,
+        mode,
         instantAction: overridePayload?.instantAction || undefined,
       },
       (evt) => {
@@ -2571,23 +2582,26 @@ async function sendPrompt(overridePayload = null) {
         applyRunEvent(state.liveAssistantMsg, evt);
         if (evt.type === 'warning') {
           showToast(evt.message || 'A setting could not be saved.');
+        } else if (evt.type === 'approval_required') {
+          if (!isOnScreen()) showToast(`"${session.title || 'Another chat'}" is waiting for your approval`);
         } else if (evt.type === 'self_improved') {
           if (evt.resolvedModel && state.config) {
             state.config.model = evt.resolvedModel;
             updateHeaderControls();
           }
         } else if (evt.type === 'context_stats') {
-          if (state.activeSession?.id === runSessionId) {
+          if (isOnScreen()) {
             state.contextTokens = Number(evt.tokens) || 0;
             updateContextMeter(state.contextTokens, evt.numCtx || state.config?.numCtx);
           }
           return;
         } else if (evt.type === 'compacted') {
+          if (!isOnScreen()) return;
           if (Number.isFinite(evt.passes)) state.compactionPasses += evt.passes;
           if (Number.isFinite(evt.tokensBefore)) state.compactionTokensBefore += evt.tokensBefore;
           if (Number.isFinite(evt.tokensAfter)) state.compactionTokensAfter += evt.tokensAfter;
           updateContextSavings();
-          if (state.activeSession?.id === runSessionId && Number.isFinite(evt.tokensAfter)) {
+          if (Number.isFinite(evt.tokensAfter)) {
             state.contextTokens = evt.tokensAfter;
             updateContextMeter(state.contextTokens, state.config?.numCtx);
           }
@@ -2648,10 +2662,10 @@ async function sendPrompt(overridePayload = null) {
     $('#stop-btn').classList.add('hidden');
     renderSidebarBadges();
 
-    if (state.activeSession?.id === runSessionId) {
+    if (isOnScreen()) {
       try {
         const refreshed = await apiRequest(`/api/sessions/${encodeURIComponent(runSessionId)}`);
-        if (state.activeSession?.id === runSessionId) {
+        if (isOnScreen()) {
           state.activeSession = refreshed.session;
           syncSessionToolbar();
         }
@@ -2668,12 +2682,23 @@ async function sendPrompt(overridePayload = null) {
       renderSessionsList();
     }
 
-    if (state.queuedMessages.length > 0) {
-      const nextPayload = state.queuedMessages.shift();
-      renderQueuedBar();
-      sendPrompt(nextPayload);
-    }
+    // Messages held back by Stop wait for "Send now"; the rest follow on by themselves.
+    const next = state.queuedMessages.findIndex((message) => !message.held);
+    if (next !== -1) sendQueued(next);
   }
+}
+
+function sendQueued(index) {
+  const [payload] = state.queuedMessages.splice(index, 1);
+  renderQueuedBar();
+  sendPrompt(payload);
+}
+
+/** End the reply that is streaming. The run's own cleanup then resets the page. */
+async function cancelRun() {
+  if (!state.isRunning) return;
+  state.runAbort?.abort();
+  await apiRequest(`/api/sessions/${encodeURIComponent(state.runningSessionId)}/cancel`, { method: 'POST' }).catch(() => {});
 }
 
 // Model Switcher Popover
@@ -4970,19 +4995,19 @@ function wireEvents() {
     if (target) openArtifactInCanvas(target);
   });
   $('#stop-btn').addEventListener('click', async () => {
-    state.runAbort?.abort();
-    const targetId = state.runningSessionId || state.activeSession?.id;
-    if (targetId) {
-      await apiRequest(`/api/sessions/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' }).catch(() => {});
-    }
+    // Stop means stop: a queued message must not start the moment this reply ends.
+    for (const message of state.queuedMessages) message.held = true;
+    renderQueuedBar();
+    await cancelRun();
   });
   $('#queued-now-btn').addEventListener('click', async () => {
-    if (!state.queuedMessages || state.queuedMessages.length === 0) return;
-    state.runAbort?.abort();
-    const targetId = state.runningSessionId || state.activeSession?.id;
-    if (targetId) {
-      await apiRequest(`/api/sessions/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' }).catch(() => {});
+    if (state.queuedMessages.length === 0) return;
+    if (!state.isRunning) {
+      sendQueued(0);
+      return;
     }
+    state.queuedMessages[0].held = false;
+    await cancelRun();
   });
   $('#queued-cancel-btn').addEventListener('click', () => {
     state.queuedMessages = [];
