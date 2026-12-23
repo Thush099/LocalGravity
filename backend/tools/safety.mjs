@@ -107,9 +107,34 @@ const READONLY_VERBS = new Set([
   'uname',
   'system_profiler',
   'uptime',
+  'vm_stat',
+  'true',
+  'echo',
+  'basename',
+  'dirname',
+  'realpath',
+  'readlink',
+  'grep',
+  'egrep',
+  'fgrep',
+  'cut',
+  'tr',
+  'diff',
+  'cmp',
+  'md5',
+  'shasum',
+  // Only reached when parseCommands could follow where it leads.
+  'cd',
 ]);
 
-const SAFE_GIT_SUBVERBS = new Set(['status', 'log', 'diff', 'show', 'rev-parse']);
+// Asking one of these for its version is harmless. Tools that let the current folder pick
+// which program answers, such as yarn, go and cargo, are left out.
+const VERSION_VERBS = new Set([
+  'node', 'npm', 'python', 'python3', 'pip', 'pip3', 'git', 'docker', 'brew', 'sqlite3', 'gh', 'curl', 'make', 'clang', 'gcc',
+]);
+const SHORT_VERSION_FLAGS = { node: '-v', npm: '-v', python: '-V', python3: '-V', ffmpeg: '-version' };
+
+const SAFE_GIT_SUBVERBS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'blame', 'ls-files', 'describe']);
 const SAFE_GIT_BRANCH_FLAGS = new Set([
   '--list',
   '-l',
@@ -136,6 +161,7 @@ const FIND_READ_FLAGS =
 const FFPROBE_READ_FLAGS =
   /^-(?:v|loglevel|hide_banner|show_(?:format|streams|entries|frames|packets|chapters|programs|error)|select_streams|of|print_format|output_format|pretty|unit|prefix|sexagesimal|byte_binary_prefix|count_frames|count_packets|read_intervals|i|version)$/;
 const SYSCTL_READ_FLAGS = /^-[AabdehilNnoqXx]+$/;
+const SORT_READ_FLAGS = /^-[bdfghimnrsuVcC]*(?:[kt].*)?$/;
 const MDLS_READ_FLAGS = /^-(?:name|raw|nullMarker)$/;
 
 const CATASTROPHIC_PATTERNS = [
@@ -206,6 +232,84 @@ function splitCommandSegments(command) {
     .split(/(?:&&|\|\||[;\n|]|`\s*|\$\(|\=\()/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/**
+ * Split a command line at `|`, `&&`, `||` and `;`, leaving out redirections that only hide
+ * or merge messages. Returns null at any other redirection or a background `&`. Everything
+ * else is left for parsePlainWords to judge.
+ */
+function splitPlainCommands(line) {
+  const parts = [{ text: '', piped: false }];
+  let quote = '';
+  let startsWord = true;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    const part = parts.at(-1);
+    if (ch === '\\' && quote !== "'") {
+      part.text += ch + (line[++i] ?? '');
+      startsWord = false;
+      continue;
+    }
+    if (!quote) {
+      const redirect = startsWord && /^(?:[12]?>\/dev\/null|2>&1)(?=[ \t|;&]|$)/.exec(line.slice(i));
+      if (redirect) {
+        i += redirect[0].length - 1;
+        continue;
+      }
+      if (ch === '<' || ch === '>') return null;
+      if ('|&;'.includes(ch)) {
+        const doubled = line[i + 1] === ch;
+        if (ch === '&' ? !doubled : line[i + 1] === '&') return null;
+        const piped = ch === '|' && !doubled;
+        part.piped ||= piped;
+        parts.push({ text: '', piped });
+        if (doubled) i++;
+        startsWord = true;
+        continue;
+      }
+    }
+    if (quote ? ch === quote : ch === '"' || ch === "'") quote = quote ? '' : ch;
+    part.text += ch;
+    startsWord = !quote && (ch === ' ' || ch === '\t');
+  }
+  return parts;
+}
+
+const isFolder = (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
+/**
+ * Read a command line as a list of simple commands, each with its words and the folder it
+ * would run in, following `cd` and `git -C`. Returns null when any part is unclear.
+ */
+function parseCommands(line, startCwd) {
+  const parts = splitPlainCommands(line);
+  if (!parts) return null;
+  let cwd = startCwd;
+  const commands = [];
+  for (const { text, piped } of parts) {
+    let words = parsePlainWords(text, cwd);
+    if (!words?.length) return null;
+    let folder = cwd;
+    if (words[0].text === 'cd') {
+      const target = words[1] ?? { text: os.homedir(), glob: -1 };
+      if (piped || words.length > 2 || target.glob !== -1 || /^[-+]/.test(target.text)) return null;
+      // The shell starts in the real folder, then keeps the names of links it goes through.
+      folder = path.resolve(commands.some(({ words: [verb] }) => verb.text === 'cd') ? cwd : realPath(cwd), target.text);
+      if (!isFolder(folder)) return null;
+      cwd = folder;
+    }
+    while (words[0].text === 'git' && words.length > 1) {
+      const [, option, value] = words;
+      if (option.text === '--no-pager') words = [words[0], ...words.slice(2)];
+      else if (option.text === '-C' && value?.glob === -1) {
+        folder = realPath(path.isAbsolute(value.text) ? value.text : `${folder}/${value.text}`);
+        words = [words[0], ...words.slice(3)];
+      } else break;
+    }
+    commands.push({ words, cwd: folder });
+  }
+  return commands;
 }
 
 /**
@@ -328,7 +432,8 @@ function tokenizeCommand(command) {
 
 // Verbs that print names and sizes but never what is inside a file.
 const NAMES_ONLY_VERBS = new Set([
-  'ls', 'll', 'stat', 'du', 'df', 'find', 'which', 'whereis', 'type', 'wc', 'mdls', 'mdfind', 'sips', 'ffprobe',
+  'ls', 'll', 'stat', 'du', 'df', 'find', 'which', 'whereis', 'type', 'wc', 'mdls', 'mdfind', 'sips', 'ffprobe', 'cd', 'echo',
+  'basename', 'dirname', 'realpath', 'readlink',
 ]);
 const MAX_WILDCARD_PATHS = 5000;
 
@@ -361,17 +466,71 @@ function expandWildcards(target) {
   return found;
 }
 
+/** The paths a word names, or null when there are too many to check. */
+function wordPaths({ text, glob }, cwd) {
+  const absolute = path.isAbsolute(text) ? text : `${cwd}/${text}`;
+  return glob === -1 ? [absolute] : expandWildcards(absolute);
+}
+
 /** What the paths a word could name would open: 'settings', 'private' or null. */
 function privateWord(word, matcher, cwd) {
   const { text } = word;
-  const absolute = path.isAbsolute(text) ? text : `${cwd}/${text}`;
-  const paths = word.glob === -1 ? [absolute] : expandWildcards(absolute);
+  const paths = wordPaths(word, cwd);
   if (!paths) return 'private';
   // Paths can also be attached: `--file=path`, `-fpath`, or `HEAD:path` for git.
-  for (const mark of ['=', ':']) if (text.includes(mark)) paths.push(text.slice(text.indexOf(mark) + 1));
-  if (/^-[^-]./.test(text)) paths.push(text.slice(2));
-  const kinds = paths.filter(Boolean).map(matcher);
+  const attached = ['=', ':'].filter((mark) => text.includes(mark)).map((mark) => text.slice(text.indexOf(mark) + 1));
+  if (/^-[^-]./.test(text)) attached.push(text.slice(2));
+  const kinds = [...paths, ...attached.filter(Boolean).flatMap((part) => wordPaths({ text: part, glob: -1 }, cwd))].map(matcher);
   return kinds.includes('settings') ? 'settings' : kinds.find(Boolean) || null;
+}
+
+const GREP_RECURSES = /^-[a-zA-Z]*[rRd]|^--(?:r|di|de)/;
+const GREP_TAKES_VALUE = /^-[a-zA-Z]*[ABCDdefm]$|^--\w[^=]*$/;
+
+/** The folders whose every file a command would read. */
+function foldersRead([verb, ...args], cwd) {
+  let named = args;
+  const folders = [];
+  if (/^[ef]?grep$/.test(verb.text)) {
+    if (!args.some(({ text }) => GREP_RECURSES.test(text))) return [];
+    // Without a path after the pattern, grep reads this folder. A word that may belong to
+    // the flag before it does not count as either.
+    const plain = args.filter(({ text }, i) => !text.startsWith('-') && !GREP_TAKES_VALUE.test(args[i - 1]?.text || ''));
+    if (plain.length < 2) folders.push(cwd);
+  } else if (verb.text === 'git' && args[0]?.text === 'diff') {
+    // Two paths, or --no-index, compare files on disk instead of what git has recorded.
+    named = args.slice(1);
+    const onDisk = named.filter((word) => wordPaths(word, cwd)?.some((target) => fs.existsSync(target)));
+    if (onDisk.length < 2 && !named.some(({ text }) => text.startsWith('--no-i'))) return [];
+  } else if (verb.text !== 'diff') {
+    return [];
+  }
+  return [...folders, ...named.flatMap((word) => wordPaths(word, cwd) || []).filter(isFolder)];
+}
+
+/** Whether a folder holds private files at any depth, or too many files to be sure. */
+function holdsPrivateFiles(top, matcher) {
+  if (matcher(top) || isInside(homeForms(PRIVATE_HOME_PATHS), bothForms(top))) return true;
+  let left = MAX_WILDCARD_PATHS;
+  const pending = [top];
+  while (pending.length > 0) {
+    const folder = pending.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    left -= entries.length;
+    if (left < 0) return true;
+    for (const entry of entries) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) pending.push(full);
+      if (entry.isSymbolicLink() && isFolder(full)) return true;
+      if ((entry.isSymbolicLink() || /^\.env|^\.?config\.json/i.test(entry.name)) && matcher(full)) return true;
+    }
+  }
+  return false;
 }
 
 /** True when a wildcard could expand to a file named like a flag, such as `-delete`. */
@@ -473,11 +632,19 @@ export function gitRepoRunsPrograms(cwd) {
   }
 }
 
+// Subcommands that only list when used this way.
+const GIT_LISTS = {
+  branch: (texts) => texts.every((text) => SAFE_GIT_BRANCH_FLAGS.has(text)),
+  remote: (texts) => texts.every((text) => text === '-v' || text === '--verbose'),
+  stash: (texts) => texts[0] === 'list',
+  tag: (texts) => texts.length === 0 || (/^(?:-l|--list)$/.test(texts[0]) && !texts.slice(1).some((text) => text.startsWith('-'))),
+};
+
 function restrictGit(args, cwd) {
   const sub = args[0]?.text || '';
   const rest = args.slice(1);
-  if (sub === 'branch') {
-    if (!rest.every(({ text }) => SAFE_GIT_BRANCH_FLAGS.has(text))) return 'Mutating git branch command requires approval.';
+  if (Object.hasOwn(GIT_LISTS, sub)) {
+    if (!GIT_LISTS[sub](rest.map(({ text }) => text))) return `Mutating git ${sub} command requires approval.`;
   } else if (!SAFE_GIT_SUBVERBS.has(sub)) {
     return 'Mutating git command requires approval.';
   }
@@ -543,6 +710,19 @@ const RESTRICTED_VERBS = {
     }
     return isDryRun || texts.slice(at).every((text) => text.startsWith('+')) ? null : 'Setting the clock requires approval.';
   },
+  sort: (args) =>
+    onlyFlags(args, SORT_READ_FLAGS) && !args.some(mayExpandToFlag) ? null : 'sort writing a file requires approval.',
+  // A second plain word is a file that uniq writes.
+  uniq: (args) =>
+    args.filter(({ text }) => !text.startsWith('-')).length <= 1 && args.every(({ glob }) => glob === -1)
+      ? null
+      : 'uniq writing a file requires approval.',
+  sed: ([flag, script, ...files]) =>
+    flag?.text === '-n' &&
+    /^\d+(?:,(?:\d+|\$))?p$/.test(script?.text || '') &&
+    !files.some((word) => word.text.startsWith('-') || mayExpandToFlag(word))
+      ? null
+      : 'sed other than printing lines, as in sed -n 1,20p, requires approval.',
   ps: (args) => (args.some(showsEnvironment) ? 'Process environments can hold secrets, so this requires approval.' : null),
 };
 
@@ -572,29 +752,40 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
     }
   }
 
-  const words = parsePlainWords(raw, cwd);
-  let opened = [];
-  if (!NAMES_ONLY_VERBS.has(words?.[0]?.text)) {
-    const matcher = privatePathMatcher({ cwd, dataDir });
-    opened = (words || []).map((word) => privateWord(word, matcher, cwd));
-    if (opened.includes('settings') || raw.toLowerCase().includes('.localgravity/config.json')) {
-      return { level: 'blocked', reason: SETTINGS_BLOCK_REASON };
-    }
+  const commands = parseCommands(raw, cwd);
+  const opening = commands?.filter(({ words }) => !NAMES_ONLY_VERBS.has(words[0].text));
+  const matcher = privatePathMatcher({ cwd, dataDir });
+  const opened = (opening || []).flatMap(({ words, cwd: folder }) => [
+    ...(words[0].text === 'git' ? [matcher(folder)] : []),
+    ...words.map((word) => privateWord(word, matcher, folder)),
+  ]);
+  if (opened.includes('settings') || (opening?.length !== 0 && raw.toLowerCase().includes('.localgravity/config.json'))) {
+    return { level: 'blocked', reason: SETTINGS_BLOCK_REASON };
   }
-  if (!words) {
+  if (!commands) {
     return { level: 'risky', reason: 'Shell chaining, redirection, expansion or substitution requires approval.' };
   }
-  const verdict = classifyPlainWords(words, extraAllowedVerbs, cwd);
-  return verdict.level === 'readonly' && opened.includes('private')
-    ? { level: 'private', reason: 'This opens a file that can hold keys or passwords.' }
-    : verdict;
+  const verdicts = commands.map((simple) => classifyPlainWords(simple.words, extraAllowedVerbs, simple.cwd));
+  const risky = verdicts.find(({ level }) => level !== 'readonly');
+  if (risky) return risky;
+  if (opened.includes('private')) return { level: 'private', reason: 'This opens a file that can hold keys or passwords.' };
+  if (opening.some(({ words, cwd: folder }) => foldersRead(words, folder).some((dir) => holdsPrivateFiles(dir, matcher)))) {
+    return {
+      level: 'private',
+      reason: 'This reads a whole folder that holds keys or passwords, or is too large to check. search_files leaves those out.',
+    };
+  }
+  return verdicts[0];
 }
 
 /** Classify one simple command, already split into plain words. */
 function classifyPlainWords(words, extraAllowedVerbs, cwd) {
   const verb = words[0]?.text || '';
   const args = words.slice(1);
-  const restriction = Object.hasOwn(RESTRICTED_VERBS, verb) ? RESTRICTED_VERBS[verb](args, cwd) : undefined;
+  const asksVersion =
+    args.length === 1 &&
+    (args[0].text === SHORT_VERSION_FLAGS[verb] || (args[0].text === '--version' && VERSION_VERBS.has(verb)));
+  const restriction = asksVersion ? null : Object.hasOwn(RESTRICTED_VERBS, verb) ? RESTRICTED_VERBS[verb](args, cwd) : undefined;
   if (restriction) return { level: 'risky', reason: restriction };
   if (restriction === null || READONLY_VERBS.has(verb) || extraAllowedVerbs.includes(verb)) {
     return { level: 'readonly', reason: `Read-only command (${verb}).` };
