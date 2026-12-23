@@ -214,6 +214,10 @@ Every push and pull request runs [`.github/workflows/ci.yml`](.github/workflows/
 
 `npm run bench` runs the deterministic on-device benchmark suite ([`scripts/bench.mjs`](scripts/bench.mjs)) and reports token efficiency (full vs compact tool schemas, context-compaction savings) and pipeline latency (tool selection and compaction on realistic workloads). Model inference latency is tracked live in the app via model-speed telemetry instead. The same measurements double as stress/regression tests in [`test/stress.test.mjs`](test/stress.test.mjs) — compaction of huge sessions, tool selection across 500+ prompt runs, schema compaction fidelity, and repeated tool-using agent-loop turns — so `npm test` guards them on every run.
 
+### Quality check
+
+`npm run eval` gives your local model small everyday tasks (create a file, fix a bug, sort a folder, read long files) and checks the result, not the wording ([`scripts/eval.mjs`](scripts/eval.mjs)). Tasks run in temporary folders, and changes anywhere else are refused. The default is three quick tasks. Run everything with `npm run eval -- --tasks all --timeout 180`, or compare models with `--model qwen3.5:4b`. It needs Ollama, so it is separate from `npm test`.
+
 ---
 
 ## Clean uninstall

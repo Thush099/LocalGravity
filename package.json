@@ -8,6 +8,7 @@
     "test": "node --test test/*.test.mjs",
     "check": "bash scripts/check.sh",
     "bench": "node scripts/bench.mjs",
+    "eval": "node scripts/eval.mjs",
     "start": "node backend/server.mjs",
     "build:app": "bash scripts/build-app.sh",
     "uninstall:app": "bash scripts/uninstall.sh"
