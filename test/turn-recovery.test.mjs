@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { compactConversation } from '../backend/agent/compactor.mjs';
-import { runAgentTurn } from '../backend/agent/loop.mjs';
+import { buildModelMessages, runAgentTurn } from '../backend/agent/loop.mjs';
 import { streamOllamaChat } from '../backend/providers/ollama.mjs';
 import { getRuntimePaths } from '../backend/state/paths.mjs';
 
@@ -138,4 +138,108 @@ test('thinking that is never sent back does not trigger a summary', async () => 
   ]).flat();
   const result = await compactConversation(messages, { numCtx: 8192, summarizeFn: async () => 'summary' });
   assert.equal(result.compacted, false);
+});
+
+test('tool calls that never got a result are answered when the history is sent again', () => {
+  const calls = ['a', 'b', 'c'].map((id) => ({ id, name: 'run_command', arguments: { command: id } }));
+  const session = [
+    { role: 'user', content: 'make three files' },
+    { role: 'assistant', content: '', toolCalls: calls },
+    { role: 'tool', toolCallId: 'b', toolName: 'run_command', ok: true, content: 'made b' },
+    { role: 'user', content: 'never mind' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'd', name: 'read_file', arguments: {} }] },
+  ];
+  const before = JSON.stringify(session);
+  for (const provider of ['ollama', 'openai', 'anthropic']) {
+    const sent = buildModelMessages('sys', session, provider).slice(2);
+    assert.deepEqual(
+      sent.map((m) => [m.role, m.toolCallId, m.content]),
+      [
+        ['assistant', undefined, ''],
+        ['tool', 'b', 'made b'],
+        ['tool', 'a', 'Cancelled by the user.'],
+        ['tool', 'c', 'Cancelled by the user.'],
+        ['user', undefined, 'never mind'],
+        ['assistant', undefined, ''],
+        ['tool', 'd', 'Cancelled by the user.'],
+      ],
+      provider
+    );
+  }
+  assert.equal(JSON.stringify(session), before, 'the saved conversation is not modified');
+});
+
+test('an empty reply is not sent back to the model', () => {
+  const sent = buildModelMessages('sys', [
+    { role: 'user', content: 'hello' },
+    { role: 'assistant', content: '', thinking: 'hmm' },
+    { role: 'user', content: 'again' },
+  ]);
+  assert.deepEqual(sent.map((m) => m.role), ['system', 'user', 'user']);
+});
+
+/** Run a turn whose model streams `events`, after which the user presses Stop. */
+async function stopAfter(t, events, { before = [] } = {}) {
+  const home = await tempHome(t);
+  const controller = new AbortController();
+  const session = { id: 'partial', messages: [] };
+  const earlier = scripted(before);
+  let step = 0;
+  const result = await runAgentTurn({
+    session,
+    userMessage: 'Explain how tides form',
+    paths: getRuntimePaths(home),
+    cwd: home,
+    providerConfig: { provider: 'ollama', safetyMode: 'auto' },
+    abortSignal: controller.signal,
+    chatFn: async (request) => {
+      step += 1;
+      if (step <= before.length) return earlier(request);
+      for (const event of events) request.onEvent(event);
+      controller.abort();
+      throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+    },
+  });
+  assert.equal(result.status, 'cancelled');
+  const saved = JSON.parse(await fs.readFile(path.join(getRuntimePaths(home).sessionsDir, 'partial.json'), 'utf8'));
+  return saved.messages.at(-1);
+}
+
+const text = (value) => ({ type: 'text_delta', text: value });
+
+test('Stop keeps the part of the reply that was already on screen', async (t) => {
+  const last = await stopAfter(t, [text('Tides form because '), text('the Moon pulls')]);
+  assert.equal(last.role, 'assistant');
+  assert.equal(last.content, 'Tides form because the Moon pulls');
+  assert.equal(last.stoppedEarly, true);
+});
+
+test('Stop adds no reply when nothing had been written', async (t) => {
+  assert.equal((await stopAfter(t, [{ type: 'thinking_delta', text: 'let me see' }])).role, 'user');
+  assert.equal((await stopAfter(t, [text(' \n')])).role, 'user');
+  assert.equal((await stopAfter(t, [text('Let me look that up'), { type: 'response_reset' }])).role, 'user');
+});
+
+test('Stop does not repeat text from an earlier step or save half a tool call', async (t) => {
+  const before = [{ name: 'list_dir', arguments: { path: '.' } }];
+  assert.equal((await stopAfter(t, [], { before })).role, 'tool');
+  const last = await stopAfter(t, [text('<think>plan</think>Reading it now.\n<tool_call>{"name": "read_f')], { before });
+  assert.equal(last.content, 'Reading it now.');
+});
+
+test('a reply cut short by an error keeps what was written', async (t) => {
+  const session = { id: 'error', messages: [] };
+  const result = await runAgentTurn({
+    session,
+    userMessage: 'Explain how tides form',
+    paths: getRuntimePaths(await tempHome(t)),
+    persistSession: false,
+    providerConfig: { provider: 'anthropic' },
+    chatFn: async ({ onEvent }) => {
+      onEvent(text('Tides form because'));
+      throw new Error('Overloaded');
+    },
+  });
+  assert.equal(result.status, 'error');
+  assert.deepEqual(session.messages.slice(1).map((m) => m.content), ['Tides form because', '> Error: Overloaded']);
 });

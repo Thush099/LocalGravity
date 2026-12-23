@@ -5,6 +5,7 @@ import { ensureKnowledgeSeeded, listKnowledge, readKnowledge } from '../knowledg
 import { streamAnthropicChat } from '../providers/anthropic.mjs';
 import { DEFAULT_OLLAMA_URL, streamOllamaChat } from '../providers/ollama.mjs';
 import { CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
+import { extractInlineThinking } from '../providers/tool-parser.mjs';
 import { listSkills, syncStarterSkills } from '../skills-engine.mjs';
 import { getRepoPath, getRuntimePaths } from '../state/paths.mjs';
 import { saveConfig, saveSession } from '../state/storage.mjs';
@@ -154,10 +155,25 @@ export function capToolOutput(rawContent, isRecent) {
   return `${content.slice(0, OLDER_TOOL_KEEP_HEAD)}\n... [earlier tool output truncated for speed]`;
 }
 
+/** The readable part of a reply that was cut short: no reasoning, no half-written tool call. */
+function readablePart(text) {
+  return extractInlineThinking(text).cleanedText.replace(/<(?:tool_call>|function=)[\s\S]*$/i, '').trim();
+}
+
 export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ollama') {
   const out = [{ role: 'system', content: systemPrompt }];
   const isAnthropic = provider === 'anthropic';
   let pendingToolImages = [];
+  let unanswered = new Map();
+
+  // Stop can leave calls without a result, and cloud providers then refuse the whole
+  // conversation, so every later message in that chat would fail.
+  const answerCancelledCalls = () => {
+    for (const [id, name] of unanswered) {
+      out.push({ role: 'tool', toolCallId: id, toolName: name, ok: false, content: 'Cancelled by the user.' });
+    }
+    unanswered = new Map();
+  };
 
   const flushImages = () => {
     if (!isAnthropic && pendingToolImages.length > 0) {
@@ -174,10 +190,15 @@ export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ol
   for (let idx = 0; idx < totalCount; idx++) {
     const msg = sessionMessages[idx];
     if (msg.role === 'system') continue;
+    // An empty reply says nothing, and Anthropic refuses a conversation that holds one.
+    if (msg.role === 'assistant' && !msg.toolCalls?.length && !String(msg.content || '').trim()) continue;
     if (msg.role !== 'tool') {
+      answerCancelledCalls();
       flushImages();
       out.push(msg);
+      unanswered = new Map((msg.toolCalls || []).map((tc) => [tc.id, tc.name]));
     } else {
+      unanswered.delete(msg.toolCallId);
       // Cap tool outputs before they reach the model: older ones aggressively (they only
       // need to stay recognisable), the most recent few generously but still bounded.
       const isRecentTool = idx >= totalCount - 4;
@@ -195,6 +216,7 @@ export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ol
       out.push(toolMsg);
     }
   }
+  answerCancelledCalls();
   flushImages();
   return out;
 }
@@ -337,7 +359,22 @@ export async function runAgentTurn({
   const pendingConfigSaves = [];
   let emptyOutputRetried = false;
 
+  /** Text of the reply being written right now, until the finished reply is saved. */
+  let writtenText = '';
+  const relay = (evt) => {
+    if (evt?.type === 'text_delta') writtenText += evt.text || '';
+    else if (evt?.type === 'response_reset') writtenText = '';
+    onEvent?.(evt);
+  };
+  /** Keep what the user already saw of a reply that will never be finished. */
+  const savePartialReply = () => {
+    const content = readablePart(writtenText);
+    writtenText = '';
+    if (content) session.messages.push({ role: 'assistant', content, stoppedEarly: true, createdAt: new Date().toISOString() });
+  };
+
   const finishCancelledTurn = async () => {
+    savePartialReply();
     session.updatedAt = new Date().toISOString();
     if (persistSession) {
       await saveSession(session, paths).catch((saveError) => {
@@ -423,9 +460,10 @@ export async function runAgentTurn({
         tools: [],
         signal: abortSignal,
         onEvent: (evt) => {
-          if (evt?.type === 'text_delta') onEvent?.(evt);
+          if (evt?.type === 'text_delta' || evt?.type === 'response_reset') relay(evt);
         },
       });
+      writtenText = '';
       return String(response?.content || '').trim();
     } catch (err) {
       if (abortSignal?.aborted) throw err;
@@ -488,9 +526,10 @@ export async function runAgentTurn({
               })
             );
           }
-          onEvent?.(evt);
+          relay(evt);
         },
       });
+      writtenText = '';
 
       const rawToolCalls = Array.isArray(response.toolCalls) ? response.toolCalls : [];
       const normalizedCalls = rawToolCalls.map((tc) => {
@@ -854,6 +893,7 @@ export async function runAgentTurn({
       lesson: `Runtime error "${err.message}": verify model availability and tool arguments before execution.`,
     });
     await persistTurnLearnings({ tracker, userMessage, paths }).catch(() => {});
+    savePartialReply();
     session.messages.push({
       role: 'assistant',
       content: `> Error: ${err.message}`,
