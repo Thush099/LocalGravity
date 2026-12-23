@@ -124,6 +124,13 @@ export function summarizeTelemetrySeries(history = []) {
   };
 }
 
+/** The System Monitor metrics, in the colors of their stat tiles. */
+export const TELEMETRY_SERIES = [
+  { key: 'cpu', label: 'CPU', color: 'var(--app-1)' },
+  { key: 'mem', label: 'Memory', color: 'var(--app-2)' },
+  { key: 'gpu', label: 'GPU', color: 'var(--app-3)' },
+];
+
 /**
  * Render multi-series SVG telemetry line chart for System Monitor (CPU, Memory, GPU).
  */
@@ -142,11 +149,7 @@ export function renderMultiSeriesChart(
   const innerW = w - padLeft - padRight;
   const innerH = h - padTop - padBottom;
 
-  const seriesMeta = [
-    { key: 'cpu', label: 'CPU', color: 'var(--accent)' },
-    { key: 'mem', label: 'Memory', color: 'var(--signal-green)' },
-    { key: 'gpu', label: 'GPU', color: 'var(--signal-amber)' },
-  ].filter((s) => activeSeries === 'all' || s.key === activeSeries);
+  const seriesMeta = TELEMETRY_SERIES.filter((s) => activeSeries === 'all' || s.key === activeSeries);
 
   const gridLevels = [0, 25, 50, 75, 100];
   const gridHtml = gridLevels
@@ -206,7 +209,7 @@ export function renderMultiSeriesChart(
     layers.push(`
       <path d="${areaD}" fill="url(#${gradId})" />
       <path d="${pathD}" fill="none" stroke="${s.color}" stroke-width="${activeSeries === s.key ? '2.4' : '2'}" stroke-linecap="round" stroke-linejoin="round" />
-      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4" fill="${s.color}" stroke="#0b0d11" stroke-width="1.5" />
+      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4" fill="${s.color}" stroke="var(--bg-surface)" stroke-width="1.5" />
     `);
   }
 
@@ -363,7 +366,7 @@ export function friendlyAppName(name) {
  * from the categorical palette so the mix reads at a glance; the longest tail is folded
  * into a muted "Other" arc. Returns the same shape as renderMemoryDonut.
  */
-export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'this month' } = {}) {
+export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'traced to apps' } = {}) {
   const s = Math.max(120, Number(size) || 176);
   const cx = s / 2;
   const cy = s / 2;
@@ -381,7 +384,7 @@ export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'this 
   // Fold the long tail so the legend reads as a few meaningful rows instead of a wall of
   // 0% slivers: keep apps that are at least ~1.5% of the month, up to a sane cap.
   const significant = list.filter((a) => a.bytes / Math.max(1, total) >= 0.015);
-  const shownMain = significant.slice(0, 6);
+  const shownMain = significant.slice(0, 4);
   const rest = list.filter((a) => !shownMain.includes(a));
   const shown = rest.length
     ? [...shownMain, { name: 'Other', bytes: rest.reduce((sum, a) => sum + a.bytes, 0), muted: true }]
@@ -407,17 +410,24 @@ export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'this 
     })
     .join('');
 
-  // Both lines sit off-centre, where the hole is narrower than its diameter. The stylesheet's
-  // sizes suit "44%"; a total such as "128.45 GB" has to shrink to stay inside the ring.
-  const holeWidth = (r - strokeW / 2) * 1.75;
-  const fitted = (text, maxSize) => `style="font-size:${Math.min(maxSize, holeWidth / (text.length * 0.6)).toFixed(1)}px"`;
+  // The text sits off-centre, where the hole is narrower than its diameter. The stylesheet's
+  // size suits "44%"; a total such as "128.45 GB" has to shrink to stay inside the ring, and
+  // a long caption takes a second line.
+  const holeWidth = (r - strokeW / 2) * 1.6;
   const totalText = formatBytes(total);
+  const totalSize = Math.min(17, holeWidth / (totalText.length * 0.6)).toFixed(1);
+  const lastSpace = centerLabel.lastIndexOf(' ');
+  const caption =
+    centerLabel.length * 11 * 0.6 > holeWidth && lastSpace > 0
+      ? [centerLabel.slice(0, lastSpace), centerLabel.slice(lastSpace + 1)]
+      : [centerLabel];
+  const top = cy - 3 - (caption.length - 1) * 6;
 
   const svg = `<svg viewBox="0 0 ${s} ${s}" class="donut-svg" role="img" aria-label="Network usage by app">
     <circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="none" stroke="currentColor" stroke-opacity="0.1" stroke-width="${strokeW}" />
     ${arcsHtml}
-    <text x="${cx}" y="${(cy - 3).toFixed(1)}" text-anchor="middle" class="donut-pct" ${fitted(totalText, 22)}>${escapeHtml(totalText)}</text>
-    <text x="${cx}" y="${(cy + 14).toFixed(1)}" text-anchor="middle" class="donut-sub" ${fitted(centerLabel, 11)}>${escapeHtml(centerLabel)}</text>
+    <text x="${cx}" y="${top.toFixed(1)}" text-anchor="middle" class="donut-pct" style="font-size:${totalSize}px">${escapeHtml(totalText)}</text>
+    ${caption.map((line, i) => `<text x="${cx}" y="${(top + 17 + i * 12).toFixed(1)}" text-anchor="middle" class="donut-sub" style="font-size:11px">${escapeHtml(line)}</text>`).join('')}
   </svg>`;
 
   const legendHtml = segments
@@ -472,12 +482,13 @@ export function renderNetworkHistoryChart(history = {}, { month = '', width = 52
     })
     .join('');
 
-  const labelDays = [1, Math.ceil(daysInMonth / 2), daysInMonth];
-  const labels = labelDays
-    .map((d) => {
-      const x = (d - 1) * (barW + gap) + barW / 2;
-      return `<text x="${x.toFixed(1)}" y="${(height - 3).toFixed(1)}" text-anchor="middle" class="net-bar-label">${d}</text>`;
-    })
+  const middleDay = Math.ceil(daysInMonth / 2);
+  const labels = [
+    { day: 1, x: 0, anchor: 'start' },
+    { day: middleDay, x: (middleDay - 1) * (barW + gap) + barW / 2, anchor: 'middle' },
+    { day: daysInMonth, x: width, anchor: 'end' },
+  ]
+    .map(({ day, x, anchor }) => `<text x="${x.toFixed(1)}" y="${(height - 3).toFixed(1)}" text-anchor="${anchor}" class="net-bar-label">${day}</text>`)
     .join('');
 
   return `<svg viewBox="0 0 ${width} ${height}" class="net-bars" role="img" aria-label="Daily network usage for ${escapeHtml(month)}">${bars}${labels}</svg>`;
@@ -486,7 +497,12 @@ export function renderNetworkHistoryChart(history = {}, { month = '', width = 52
 /**
  * Render weekly timetable focus-hour distribution SVG bar chart (Mon -> Sun).
  */
-export function renderWeeklyScheduleChart(entries = [], todayDay = new Date().getDay(), referenceDate = new Date()) {
+export function renderWeeklyScheduleChart(
+  entries = [],
+  todayDay = new Date().getDay(),
+  referenceDate = new Date(),
+  { width = 640 } = {}
+) {
   const order = [1, 2, 3, 4, 5, 6, 0];
   const shortNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const fullNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -536,7 +552,7 @@ export function renderWeeklyScheduleChart(entries = [], todayDay = new Date().ge
   const totalHours = Math.round((totalMinutes / 60) * 10) / 10;
   const busiest = totals.reduce((best, cur) => (cur.minutes > best.minutes ? cur : best), totals[0]);
 
-  const w = 640;
+  const w = Math.max(320, Number(width) || 640);
   const h = 132;
   const padTop = 22;
   const padBottom = 24;

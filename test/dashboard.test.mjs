@@ -10,12 +10,15 @@ import {
   formatMinutesUntil,
   isStorageLow,
   metricsPollDelay,
+  summarizeDay,
+  visibleSuggestions,
 } from '../ui/lib/dashboard.js';
 
-test('formatClockTime renders zero-padded 24-hour time', () => {
+test('formatClockTime follows the 12 or 24-hour habit of the locale', () => {
   // Hours and minutes only; the dashboard clock drops the ticking seconds.
-  assert.equal(formatClockTime(new Date(2024, 0, 1, 9, 5, 3)), '09:05');
-  assert.equal(formatClockTime(new Date(2024, 0, 1, 23, 59, 59)), '23:59');
+  assert.equal(formatClockTime(new Date(2024, 0, 1, 9, 5, 3), 'en-GB'), '09:05');
+  assert.equal(formatClockTime(new Date(2024, 0, 1, 23, 59, 59), 'en-GB'), '23:59');
+  assert.match(formatClockTime(new Date(2024, 0, 1, 23, 59, 59), 'en-US'), /^11:59\sPM$/);
 });
 
 test('formatClockDate names the weekday and month', () => {
@@ -86,6 +89,27 @@ test('isStorageLow fires on low free space or a near-full volume', () => {
   // Missing disk → no warning
   assert.equal(isStorageLow(null), false);
   assert.equal(isStorageLow(undefined), false);
+});
+
+test('summarizeDay says plainly when the day is empty or done', () => {
+  const now = new Date(2026, 11, 23, 12, 0);
+  const at = (hour, title) => ({ title, startMinutes: hour * 60, durationMin: 60 });
+  assert.equal(summarizeDay([], now), 'Nothing scheduled today');
+  assert.equal(summarizeDay([at(9, 'Gym')], now), 'Nothing left today');
+  assert.equal(summarizeDay([at(9, 'Gym'), at(14, 'Crit')], now), '1 item left today · next: Crit in 2h');
+  assert.equal(summarizeDay([at(12, 'Lunch'), at(14, 'Crit')], now), '2 items left today · now: Lunch');
+});
+
+test('a low disk is announced once: the storage alert replaces its suggestion', () => {
+  const GB = 1024 ** 3;
+  const suggestions = [{ id: 'free-space' }, { id: 'free-ram' }];
+  const full = { availableBytes: 11 * GB, usedPercent: 95 };
+  const roomy = { availableBytes: 400 * GB, usedPercent: 40 };
+  assert.deepEqual(visibleSuggestions(suggestions, full).map((s) => s.id), ['free-ram']);
+  // Without the alert on screen the suggestion is the only notice, so it stays.
+  assert.deepEqual(visibleSuggestions(suggestions, roomy).map((s) => s.id), ['free-space', 'free-ram']);
+  assert.deepEqual(visibleSuggestions(suggestions, null).map((s) => s.id), ['free-space', 'free-ram']);
+  assert.deepEqual(visibleSuggestions(undefined, full), []);
 });
 
 test('metricsPollDelay eases off when backgrounded or hidden', () => {

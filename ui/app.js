@@ -39,17 +39,18 @@ import {
   renderMultiSeriesChart,
   renderSparkline,
   renderWeeklyScheduleChart,
+  TELEMETRY_SERIES,
 } from './lib/charts.js';
 import {
   formatClockDate,
   formatClockTime,
-  formatMinutesUntil,
   formatUptime,
   greetingFor,
   isStorageLow,
   metricsPollDelay,
-  nextEntryFrom,
+  summarizeDay,
   usageTone,
+  visibleSuggestions,
 } from './lib/dashboard.js';
 
 const SIDEBAR_STORAGE_KEY = 'lg-sidebar-collapsed';
@@ -828,7 +829,7 @@ const SUGGESTION_ICONS = {
 function renderSmartAssist() {
   const host = $('#dash-smart-assist');
   if (!host) return;
-  const items = state.suggestions || [];
+  const items = visibleSuggestions(state.suggestions, topDisk(state.metrics));
   if (items.length === 0) {
     host.classList.add('hidden');
     host.innerHTML = '';
@@ -889,7 +890,7 @@ function renderBriefing() {
     setPanelHtml(el, 'Loading today’s briefing…');
     return;
   }
-  if (sub) sub.textContent = `Updated ${formatClockTime(new Date(b.updatedAt))} · weather, news & email`;
+  if (sub) sub.textContent = `Updated ${formatClockTime(new Date(b.updatedAt))}`;
 
   const newsItems = (b.news || []).slice(0, 5);
   const newsHtml = newsItems.length
@@ -934,31 +935,36 @@ function renderNetwork() {
     setPanelHtml(el, 'Loading network usage…');
     return;
   }
-  // Month-to-date per-app totals are the honest source for a "this month" ring;
-  // the since-launch counters are only a fallback before the first sample lands.
+  // The ring only holds traffic macOS could trace to an app, so it never matches the
+  // totals below it. The since-launch counters stand in until the first sample lands.
   const monthApps = (net.monthApps || []).filter((a) => Number(a?.total) > 0);
   const usingMonth = monthApps.length > 0;
   const donut = renderNetworkDonut(usingMonth ? monthApps : net.topApps || [], {
     size: 132,
-    centerLabel: usingMonth ? 'this month' : 'since launch',
+    centerLabel: 'traced to apps',
   });
-  const bars = renderNetworkHistoryChart(net.history || {}, { month: net.month || '' });
+  const bars = renderNetworkHistoryChart(net.history || {}, {
+    month: net.month || '',
+    width: el.clientWidth || undefined,
+    height: 70,
+  });
   const hasTraffic = Object.values(net.history || {}).some((v) => Number(v) > 0);
   const legendNote = usingMonth
-    ? ''
-    : '<div class="net-legend-note">Per-app totals build up while LocalGravity runs.</div>';
-  const emptyHint = (() => {
-    if (!hasTraffic && !Number(net.monthBytes || 0)) {
-      return '<div class="net-empty-hint">No traffic sampled yet — this fills in after the first five-minute sample.</div>';
-    }
+    ? 'macOS only shows apps with an open connection, so this is part of the total.'
+    : 'Per-app totals build up while LocalGravity runs.';
+  const emptyHint =
+    !hasTraffic && !Number(net.monthBytes || 0)
+      ? '<div class="net-empty-hint">No traffic sampled yet — this fills in after the first five-minute sample.</div>'
+      : '';
+  const recordedSince = (() => {
     // A month that only has a few recorded days (the app started tracking
     // mid-month) reads as broken unless we say so. Name the start date so the
     // empty leading days look intentional rather than like missing data.
     const activeDays = Object.keys(net.history || {}).filter((k) => Number(net.history[k]) > 0).sort();
     const first = activeDays[0] || '';
     if (first && !first.endsWith('-01') && activeDays.length < 20) {
-      const since = new Date(first).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-      return `<div class="net-empty-hint">Daily totals recorded since ${escapeHtml(since)}.</div>`;
+      const since = new Date(`${first}T00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      return ` · recorded since ${escapeHtml(since)}`;
     }
     return '';
   })();
@@ -966,14 +972,16 @@ function renderNetwork() {
   setPanelHtml(el, `
     <div class="net-flex">
       ${donut.svg}
-      <div class="donut-legend">${donut.legendHtml}${legendNote}</div>
+      <div class="donut-legend">${donut.legendHtml}</div>
     </div>
-    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month</div>${bars}${emptyHint}</div>` : emptyHint}
+    <div class="net-legend-note">${legendNote}</div>
+    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month${recordedSince}</div>${bars}</div>` : emptyHint}
     <div class="net-stats">
+      <div class="brief-label">All Wi-Fi and Ethernet traffic</div>
       <div class="net-stat"><span class="k">This month</span><span class="v">${escapeHtml(formatBytes(net.monthBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Today</span><span class="v">${escapeHtml(formatBytes(net.todayBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Since restart</span><span class="v">${escapeHtml(formatBytes(net.sinceBootBytes || 0))}</span></div>
-      <div class="net-stat"><span class="k">Live speed</span><span class="v" id="dash-live-speed">${speedMbps ? `${Math.round(speedMbps)} Mbps` : '—'}</span></div>
+      <div class="net-stat"><span class="k">Last speed test</span><span class="v" id="dash-live-speed">${speedMbps ? `${Math.round(speedMbps)} Mbps` : '—'}</span></div>
     </div>`);
 }
 
@@ -1038,15 +1046,8 @@ function renderDashboard() {
     diskSub.textContent = disk ? `${formatBytes(disk.usedBytes)} of ${formatBytes(disk.totalBytes)} used` : 'SSD capacity';
   }
 
-  const now = new Date();
-  const next = nextEntryFrom(state.scheduleToday, now);
-  const remaining = state.scheduleToday.filter((e) => e.startMinutes + (e.durationMin || 0) > now.getHours() * 60 + now.getMinutes()).length;
   const summary = $('#dash-summary');
-  if (summary) {
-    summary.textContent = next
-      ? `${remaining} item${remaining === 1 ? '' : 's'} left today · ${next.inProgress ? `now: ${next.entry.title}` : `next: ${next.entry.title} ${formatMinutesUntil(next.minutesUntil)}`}`
-      : `${remaining} item${remaining === 1 ? '' : 's'} left today · nothing else scheduled`;
-  }
+  if (summary) summary.textContent = summarizeDay(state.scheduleToday);
   renderSidebarBadges();
   renderBriefing();
   renderNetwork();
@@ -1077,11 +1078,11 @@ function renderDashboard() {
   const rt = describeModelRuntime();
   if (modePill) {
     modePill.textContent = rt.isLocal
-      ? `Local · ${rt.model} · ${rt.mode}`
+      ? `On this Mac · ${rt.model} · ${rt.mode}`
       : `Cloud · ${rt.provLabel} · ${rt.model}`;
   }
   if (runtimeEl) {
-    const activeLabel = `${rt.model} (${rt.isLocal ? 'Local' : rt.provLabel})`;
+    const activeLabel = `${rt.model} (${rt.isLocal ? 'on this Mac' : rt.provLabel})`;
     const running = rt.runningModels;
     if (running.length > 0) {
       const totalVram = running.reduce((acc, m) => acc + (m.sizeVram || m.size || 0), 0);
@@ -1142,6 +1143,7 @@ function renderMonitor() {
     disk?.usedPercent,
     disk ? `${formatBytes(disk.availableBytes)} free` : '—'
   );
+  $('#mon-disk')?.closest('.stat-tile')?.classList.toggle('is-critical', isStorageLow(disk));
 
   const runningModels = state.health?.ollama?.runningModels || [];
   const totalVram = runningModels.reduce((acc, m) => acc + (m.sizeVram || m.size || 0), 0);
@@ -1149,18 +1151,18 @@ function renderMonitor() {
   const telChart = $('#monitor-timeline-chart');
   const telStats = $('#monitor-telemetry-stats');
   if (telChart) {
-    const chart = renderMultiSeriesChart(state.metricsHistory, { activeSeries: state.monitorChartSeries });
+    const chart = renderMultiSeriesChart(state.metricsHistory, {
+      activeSeries: state.monitorChartSeries,
+      width: telChart.clientWidth,
+      height: 205,
+    });
     telChart.innerHTML = chart.svg;
     if (telStats) {
       const fmtMetric = (label, color, s) =>
         s.current === null
           ? `<span class="telemetry-stat-pill"><span class="telemetry-dot" style="background:${color}"></span>${label}: —</span>`
           : `<span class="telemetry-stat-pill"><span class="telemetry-dot" style="background:${color}"></span><strong>${label}</strong> ${s.current}% · peak ${s.peak}% · avg ${s.avg}%</span>`;
-      telStats.innerHTML = [
-        fmtMetric('CPU', 'var(--accent)', chart.stats.cpu),
-        fmtMetric('Memory', 'var(--signal-green)', chart.stats.mem),
-        fmtMetric('GPU', 'var(--signal-amber)', chart.stats.gpu),
-      ].join('');
+      telStats.innerHTML = TELEMETRY_SERIES.map((m) => fmtMetric(m.label, m.color, chart.stats[m.key])).join('');
     }
   }
 
@@ -1333,7 +1335,7 @@ function renderScheduleWeek() {
   const chartHost = $('#schedule-week-chart');
   const kpiHost = $('#schedule-chart-kpis');
   if (chartHost) {
-    const chart = renderWeeklyScheduleChart(entries, today);
+    const chart = renderWeeklyScheduleChart(entries, today, new Date(), { width: chartHost.clientWidth });
     chartHost.innerHTML =
       chart.svg +
       (chart.totalHours === 0
@@ -1615,7 +1617,7 @@ function pickWorkspaceFolder() {
     'Project Working Folder',
     `
     <div class="form-field">
-      <label>Absolute folder path</label>
+      <label for="m-cwd-input">Absolute folder path</label>
       <input id="m-cwd-input" class="text-input" value="${escapeHtml(state.activeSession?.cwd || '')}" placeholder="/Users/you/Projects/my-app" />
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -1650,7 +1652,7 @@ function openRenameSessionModal(session) {
     'Rename Conversation',
     `
     <div class="form-field">
-      <label>Title</label>
+      <label for="m-session-title">Title</label>
       <input id="m-session-title" class="text-input" value="${escapeHtml(session.title || '')}" placeholder="Conversation title" />
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -1878,17 +1880,17 @@ function renderSessionItemHtml(s) {
   return `
     <div class="session-item ${state.activeSession?.id === s.id ? 'active' : ''}${s.pinned ? ' is-pinned' : ''}" data-id="${escapeHtml(s.id)}">
       ${state.isRunning && state.runningSessionId === s.id ? '<span class="session-running-dot" title="Running"></span>' : ''}
-      <span class="session-title-wrap">
+      <button type="button" class="session-title-wrap"${state.activeSession?.id === s.id ? ' aria-current="true"' : ''}>
         <span class="session-title" title="${escapeHtml(s.title)}">${s.pinned ? '<span class="session-pin-badge" title="Pinned"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg></span>' : ''}${escapeHtml(s.title)}</span>
         ${s.snippet ? `<span class="session-snippet" title="${escapeHtml(s.snippet)}">${escapeHtml(s.snippet)}</span>` : ''}
-      </span>
+      </button>
       ${s.source === 'scheduled' ? '<span class="session-badge">Auto</span>' : ''}
       <span class="session-meta">
         <span class="session-time">${escapeHtml(formatRelativeTime(s.updatedAt))}</span>
         <span class="session-actions">
-          <button type="button" class="session-action-icon session-pin-btn" data-pin="${escapeHtml(s.id)}" title="${s.pinned ? 'Unpin conversation' : 'Pin conversation'}">${s.pinned ? '★' : '☆'}</button>
-          <button type="button" class="session-action-icon session-rename-btn" data-rename="${escapeHtml(s.id)}" title="Rename conversation">✎</button>
-          <button type="button" class="session-del-btn" data-del="${escapeHtml(s.id)}" title="Delete session">×</button>
+          <button type="button" class="session-action-icon session-pin-btn" data-pin="${escapeHtml(s.id)}" title="${s.pinned ? 'Unpin conversation' : 'Pin conversation'}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${escapeHtml(s.title)}">${s.pinned ? '★' : '☆'}</button>
+          <button type="button" class="session-action-icon session-rename-btn" data-rename="${escapeHtml(s.id)}" title="Rename conversation" aria-label="Rename ${escapeHtml(s.title)}">✎</button>
+          <button type="button" class="session-del-btn" data-del="${escapeHtml(s.id)}" title="Delete session" aria-label="Delete ${escapeHtml(s.title)}">×</button>
         </span>
       </span>
     </div>`;
@@ -3335,13 +3337,15 @@ function trapTabKey(container, e) {
   }
 }
 
+const FIRST_FIELD = ':is(input, select, textarea):not([readonly], [disabled], [type="hidden"])';
+
 function openModal(title, htmlContent) {
   modalReturnFocusEl = document.activeElement;
   $('#modal-title').textContent = title;
   $('#modal-body').innerHTML = htmlContent;
   $('#modal-backdrop').classList.remove('hidden');
   setShellInert(true);
-  $('#modal-close-btn')?.focus();
+  ($('#modal-body').querySelector(FIRST_FIELD) || $('#modal-close-btn'))?.focus();
 }
 
 function closeModal() {
@@ -3397,19 +3401,19 @@ function openSkillModal(existing) {
     isNew ? 'Create New Skill' : `Edit Skill: ${existing.meta.slug}`,
     `
     <div class="form-field">
-      <label>Slug (lowercase letters, numbers, hyphens)</label>
+      <label for="m-skill-name">Slug (lowercase letters, numbers, hyphens)</label>
       <input id="m-skill-name" class="text-input" value="${escapeHtml(existing?.meta?.slug || '')}" ${isNew ? '' : 'readonly'} placeholder="e.g. instagram-reel-export" />
     </div>
     <div class="form-field">
-      <label>Description (when should the agent use this?)</label>
+      <label for="m-skill-desc">Description (when should the agent use this?)</label>
       <input id="m-skill-desc" class="text-input" value="${escapeHtml(existing?.meta?.description || '')}" placeholder="One-line trigger description" />
     </div>
     <div class="form-field">
-      <label>Triggers (comma separated)</label>
+      <label for="m-skill-triggers">Triggers (comma separated)</label>
       <input id="m-skill-triggers" class="text-input" value="${escapeHtml((existing?.meta?.triggers || []).join(', '))}" placeholder="reel, export, instagram" />
     </div>
     <div class="form-field">
-      <label>Instructions (Markdown)</label>
+      <label for="m-skill-body">Instructions (Markdown)</label>
       <textarea id="m-skill-body">${escapeHtml(existing?.content || '# Workflow Steps\n\n1. ')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3447,11 +3451,11 @@ function openKnowledgeUrlModal() {
     `
     <p class="section-hint">Fetches a public page or raw text file and saves its readable text as a Knowledge Base document.</p>
     <div class="form-field">
-      <label>URL</label>
+      <label for="m-know-url">URL</label>
       <input id="m-know-url" class="text-input" placeholder="https://example.com/article" />
     </div>
     <div class="form-field">
-      <label>Title (optional)</label>
+      <label for="m-know-url-title">Title (optional)</label>
       <input id="m-know-url-title" class="text-input" placeholder="Defaults to the site hostname" />
     </div>
     <div class="modal-footer">
@@ -3544,19 +3548,19 @@ function openKnowledgeModal(existing) {
     isNew ? 'New Knowledge Document' : `Edit Knowledge: ${existing.title}`,
     `
     <div class="form-field">
-      <label>Document ID</label>
+      <label for="m-know-name">Document ID</label>
       <input id="m-know-name" class="text-input" value="${escapeHtml(existing?.name || '')}" ${isNew ? '' : 'readonly'} placeholder="e.g. brand-guidelines" />
     </div>
     <div class="form-field">
-      <label>Title</label>
+      <label for="m-know-title">Title</label>
       <input id="m-know-title" class="text-input" value="${escapeHtml(existing?.title || '')}" placeholder="Human readable title" />
     </div>
     <div class="form-field">
-      <label>Tags (comma separated)</label>
+      <label for="m-know-tags">Tags (comma separated)</label>
       <input id="m-know-tags" class="text-input" value="${escapeHtml((existing?.tags || []).join(', '))}" placeholder="branding, video, preferences" />
     </div>
     <div class="form-field">
-      <label>Knowledge Content (Markdown or Plain Text)</label>
+      <label for="m-know-body">Knowledge Content (Markdown or Plain Text)</label>
       <textarea id="m-know-body">${escapeHtml(existing?.content || '')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3593,11 +3597,11 @@ function openAutomationModal(prefill = {}) {
     'Create Automation',
     `
     <div class="form-field">
-      <label>Name</label>
+      <label for="m-auto-name">Name</label>
       <input id="m-auto-name" class="text-input" value="${escapeHtml(prefill.name || '')}" placeholder="e.g. Weekly Downloads Cleanup" />
     </div>
     <div class="form-field">
-      <label>Prompt</label>
+      <label for="m-auto-prompt">Prompt</label>
       <textarea id="m-auto-prompt">${escapeHtml(prefill.prompt || '')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3632,20 +3636,20 @@ function openScheduleModal(auto) {
     `
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
       <input type="checkbox" id="m-sched-enabled" ${sched.enabled ? 'checked' : ''} />
-      <span>Enable background launchd schedule</span>
+      <span>Run this on a schedule</span>
     </label>
     <div class="form-field">
-      <label>Frequency</label>
+      <label for="m-sched-freq">Frequency</label>
       <select id="m-sched-freq" class="select-input">
         <option value="daily" ${sched.frequency === 'daily' ? 'selected' : ''}>Daily</option>
         <option value="hourly" ${sched.frequency === 'hourly' ? 'selected' : ''}>Hourly</option>
       </select>
     </div>
     <div class="form-field">
-      <label>Daily Time (Hour 0-23 : Minute)</label>
+      <label for="m-sched-hour">Daily Time (Hour 0-23 : Minute)</label>
       <div style="display:flex;gap:8px;">
         <input id="m-sched-hour" class="text-input" type="number" min="0" max="23" value="${sched.hour ?? 9}" />
-        <input id="m-sched-min" class="text-input" type="number" min="0" max="59" value="${sched.minute ?? 0}" />
+        <input id="m-sched-min" class="text-input" type="number" aria-label="Minute" min="0" max="59" value="${sched.minute ?? 0}" />
       </div>
     </div>
     <div class="warning-box">
@@ -3691,7 +3695,7 @@ function openImportUrlModal() {
       The skill is validated and saved into <code>~/.localgravity/skills/</code>.
     </p>
     <div class="form-field">
-      <label>Skill URLs</label>
+      <label for="m-skill-urls">Skill URLs</label>
       <textarea id="m-skill-urls" placeholder="https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md"></textarea>
     </div>
     <div class="modal-footer">
@@ -4763,7 +4767,10 @@ function wireEvents() {
       return;
     }
     const item = e.target.closest('.session-item');
-    if (item?.dataset.id) openSession(item.dataset.id);
+    if (!item?.dataset.id) return;
+    await openSession(item.dataset.id);
+    // Opening redraws the list, which would drop the place of someone using the keyboard.
+    if (e.detail === 0) $('#sessions-list .session-item.active .session-title-wrap')?.focus();
   });
 
   $('#attachments-bar')?.addEventListener('click', (e) => {
