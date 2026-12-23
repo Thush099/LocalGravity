@@ -12,7 +12,7 @@ import { setAppForeground } from './tools/macos-tool.mjs';
 import { compactConversation } from './agent/compactor.mjs';
 import { tryFastAnswer } from './tools/fast-answer.mjs';
 import { runAgentTurn } from './agent/loop.mjs';
-import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
+import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, repairLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
 import { networkUsageSummary, perAppUsage, recordNetworkSample, totalInterfaceBytes } from './network-monitor.mjs';
 import {
@@ -1897,6 +1897,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       ({ port }) => {
         process.stdout.write(`READY:${port}\n`);
         daemonSupervisor.start();
+        repairLaunchAgents(runtimePaths).catch(() => {});
       },
       (err) => {
         // The host waits for READY and shows this text when the process ends, so do not stay alive.
