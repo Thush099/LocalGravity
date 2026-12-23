@@ -273,6 +273,17 @@ async function withFakeCommands(fn) {
 
 const netstatRow = (name, bytes) => `${name} 1500 <Link#1> 00:11:22:33:44:55 1 0 ${bytes} 1 0 0 0`;
 
+test('interface counters are read without looking up names', async () => {
+  await withFakeCommands(async ({ set, stateFile }) => {
+    // Looking up each address can take seconds, and only the byte counters are used.
+    for (const bytes of [100, 250]) {
+      await set('netstat', `EOF\n[ "$1" = -ibn ] && echo '${netstatRow('en0', bytes)}'\ncat <<'EOF'`);
+      await recordNetworkSample({ stateFile });
+    }
+    assert.equal((await networkUsageSummary({ stateFile })).monthTotal, 150);
+  });
+});
+
 test('turning Wi-Fi off and on adds no traffic to the month', async () => {
   await withFakeCommands(async ({ set, stateFile }) => {
     for (const row of [netstatRow('en0', 58e9), netstatRow('en0*', 58e9), netstatRow('en0', 58e9 + 500)]) {

@@ -157,7 +157,7 @@ export async function perAppUsage({ limit = 12, execFileFn = execFileAsync, bypa
 
 /** Raw per-interface byte counters (all link rows, including loopback). */
 export async function interfaceCounters() {
-  const { stdout } = await execFileAsync('netstat', ['-ib'], { timeout: EXEC_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 });
+  const { stdout } = await execFileAsync('netstat', ['-ibn'], { timeout: EXEC_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 });
   return parseNetstat(stdout);
 }
 
