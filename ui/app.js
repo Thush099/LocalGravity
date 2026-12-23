@@ -27,6 +27,7 @@ import {
 import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
 import { groupMessagesForDisplay } from './lib/message-groups.js';
 import { buildPlanHtml, buildToolsHtml, formatTelemetryBadge, formatToolDisplayMeta } from './lib/tool-cards.js';
+import { applyRunEvent, newLiveItem } from './lib/run-events.js';
 import { canFoldTurn, followupsFor, stepsOf, turnStepsLabel, visibleWhenFolded } from './lib/turn-view.js';
 import { verdictHistoryChip, verifyHistoryPanelHtml } from './lib/verify-history.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
@@ -2514,15 +2515,7 @@ async function sendPrompt(overridePayload = null) {
     attachments: attachPaths,
   });
 
-  state.liveAssistantMsg = {
-    type: 'assistant',
-    isStreaming: true,
-    thinking: [],
-    tools: [],
-    content: '',
-    plan: null,
-    selfImprovedLessons: [],
-  };
+  state.liveAssistantMsg = newLiveItem();
   state.isRunning = true;
   state.runningSessionId = runSessionId;
   state.runStartedAt = Date.now();
@@ -2568,58 +2561,13 @@ async function sendPrompt(overridePayload = null) {
       },
       (evt) => {
         if (!state.liveAssistantMsg) return;
-        if (evt.type === 'thinking_delta') {
-          state.liveAssistantMsg.thinking.push(evt.text);
-        } else if (evt.type === 'text_delta') {
-          state.liveAssistantMsg.content += evt.text;
-        } else if (evt.type === 'response_reset') {
-          // Tool-step narration is not the answer: drop it from the live bubble before the tool runs.
-          state.liveAssistantMsg.content = '';
-        } else if (evt.type === 'plan_update') {
-          state.liveAssistantMsg.plan = Array.isArray(evt.plan) ? evt.plan : null;
-        } else if (evt.type === 'tool_call') {
-          state.liveAssistantMsg.tools.push({
-            id: evt.toolCallId,
-            name: evt.name,
-            arguments: evt.arguments,
-            status: 'running',
-            output: '',
-            diff: '',
-            images: [],
-            startedAt: Date.now(),
-          });
-        } else if (evt.type === 'approval_required') {
-          const t = state.liveAssistantMsg.tools.find((x) => x.id === evt.toolCallId);
-          if (t) {
-            t.status = 'wait';
-            t.approval = { reason: evt.reason, preview: evt.preview };
-          }
-        } else if (evt.type === 'tool_output') {
-          const t = state.liveAssistantMsg.tools.find((x) => x.id === evt.toolCallId);
-          if (t) t.output += evt.text;
-        } else if (evt.type === 'tool_result') {
-          const t = state.liveAssistantMsg.tools.find((x) => x.id === evt.toolCallId);
-          if (t) {
-            t.approval = null;
-            t.status = evt.ok ? 'ok' : 'fail';
-            t.output = evt.output || '';
-            t.diff = evt.diff || '';
-            t.images = evt.images || [];
-            t.durationMs = t.startedAt ? Date.now() - t.startedAt : null;
-          }
-        } else if (evt.type === 'warning') {
+        applyRunEvent(state.liveAssistantMsg, evt);
+        if (evt.type === 'warning') {
           showToast(evt.message || 'A setting could not be saved.');
         } else if (evt.type === 'self_improved') {
           if (evt.resolvedModel && state.config) {
             state.config.model = evt.resolvedModel;
             updateHeaderControls();
-          }
-          if (Array.isArray(evt.lessons)) {
-            for (const lesson of evt.lessons) {
-              if (!state.liveAssistantMsg.selfImprovedLessons.includes(lesson)) {
-                state.liveAssistantMsg.selfImprovedLessons.push(lesson);
-              }
-            }
           }
         } else if (evt.type === 'context_stats') {
           if (state.activeSession?.id === runSessionId) {
