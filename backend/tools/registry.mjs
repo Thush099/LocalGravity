@@ -34,7 +34,7 @@ import {
   spotlightSearchTool,
   takeScreenshotTool,
 } from './macos-tool.mjs';
-import { searchWebTool } from './web-tool.mjs';
+import { pageText, searchWebTool } from './web-tool.mjs';
 import { updatePlanTool } from './plan-tool.mjs';
 import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, gitRepoRunsPrograms, isLibraryPath, privatePathMatcher, runsLater } from './safety.mjs';
 import {
@@ -1181,6 +1181,10 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} },
   return JSON.stringify(args, null, 2);
 }
 
+// How much of a page fetch_url reads, and how much text it passes on.
+const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+const MAX_PAGE_TEXT = 12000;
+
 const FS_ERROR_PHRASES = {
   ENOENT: 'File or folder not found',
   EISDIR: 'That path is a folder, not a file',
@@ -1486,16 +1490,14 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
         }
         // Capped so a model-reachable URL cannot stream an unbounded body into memory
         // just to have all but 12 KB of it discarded.
-        const raw = await readCappedText(res, 512 * 1024, 'Page');
-        const cleaned = raw
-          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-          .replace(/<[^>]+>/g, ' ')
+        const raw = await readCappedText(res, MAX_PAGE_BYTES, 'Page', { truncate: true });
+        const text = pageText(raw)
           .replace(/[ \t]+/g, ' ')
           .replace(/\n{3,}/g, '\n\n')
-          .trim()
-          .slice(0, 12000);
-        return { ok: true, output: cleaned || '(empty response)' };
+          .trim();
+        const isCut = text.length > MAX_PAGE_TEXT || Buffer.byteLength(raw) > MAX_PAGE_BYTES - 4;
+        const note = isCut ? '\n\n(This is only the start of the page. The rest was left out.)' : '';
+        return { ok: true, output: `${text.slice(0, MAX_PAGE_TEXT) || '(empty response)'}${note}` };
       }
       case 'list_knowledge': {
         const docs = await listKnowledge(paths);
