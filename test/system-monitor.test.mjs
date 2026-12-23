@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import {
+  collectSystemMetrics,
   parseCpuTimes,
   cpuPercentBetween,
   cpuPercentFromPs,
@@ -225,4 +227,32 @@ test('parseSwapUsage, dynamic vm_stat page size, and memory-sorted parsePs work 
     processes: [],
   });
   assert.match(swapSummary, /swap 4 GB \/ 8 GB/);
+});
+
+test('a polled snapshot reuses recent disk and battery readings, a single one never does', async () => {
+  let started = [];
+  let dfWorks = false;
+  const run = async (bin, args) => {
+    started.push(path.basename(bin));
+    if (bin.endsWith('/df') && dfWorks) {
+      return { ok: true, stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk1 100 40 60 40% /\n' };
+    }
+    return { ok: !bin.endsWith('/df') && !args.includes('kern.cp_time'), stdout: args.includes('kern.boottime') ? '{ sec = 100 }' : '' };
+  };
+  const snapshot = async (options) => {
+    started = [];
+    const { disks, loadAvg } = await collectSystemMetrics({ run, ...options });
+    assert.equal(loadAvg.length, 3);
+    return { disks, slow: started.filter((name) => name === 'df' || name === 'pmset') };
+  };
+  const polled = { slowMaxAgeMs: 30000 };
+
+  assert.deepEqual((await snapshot(polled)).slow, ['df', 'pmset']);
+  dfWorks = true;
+  assert.deepEqual((await snapshot(polled)).slow, ['df'], 'a failed reading is tried again');
+  const reused = await snapshot(polled);
+  assert.deepEqual(reused.slow, []);
+  assert.equal(reused.disks[0].usedPercent, 40);
+  assert.ok(started.length <= 4, `a repeated poll starts few processes: ${started}`);
+  assert.deepEqual((await snapshot()).slow, ['df', 'pmset'], 'a direct question gets a fresh answer');
 });

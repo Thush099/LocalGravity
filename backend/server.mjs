@@ -747,7 +747,7 @@ export function createAgentServer({
         const now = Date.now();
         if (!cachedMetrics || now - cachedMetricsAt > 2000) {
           if (!inFlightMetrics) {
-            inFlightMetrics = collectMetricsFn()
+            inFlightMetrics = collectMetricsFn({ slowMaxAgeMs: 30000 })
               .then((m) => {
                 cachedMetrics = m;
                 cachedMetricsAt = Date.now();
