@@ -440,6 +440,7 @@ export async function runAgentTurn({
       const compacted = await compactConversation(session.messages, {
         numCtx,
         overheadTokens: systemTokens + toolsTokens,
+        signal: abortSignal,
         summarizeFn: async (transcript) => {
           const sumRes = await activeChatFn({
             messages: [
@@ -610,6 +611,11 @@ export async function runAgentTurn({
           ok: result.ok,
           output: result.output,
         });
+
+        // A call that Ask mode would stop to confirm is one that changes something.
+        if (result.ok && evaluateToolSafety({ name: tc.name, args: effectiveArgs }, { safetyMode: 'ask' }).decision === 'ask') {
+          tracker.recordStateChange(tc.name, effectiveArgs);
+        }
 
         const enrichedOutput =
           outcome.failed && outcome.hint
