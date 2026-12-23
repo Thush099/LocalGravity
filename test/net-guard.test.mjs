@@ -238,23 +238,59 @@ test('readCappedText refuses oversized bodies and decodes capped streams safely'
   await assert.rejects(() => readCappedText(plainHeavy, 1024, 'Page'), /larger than the 1 KB limit/);
 });
 
-test('fetch_url refuses an oversized response instead of buffering it whole', async () => {
-  const res = await executeToolCall(
-    { name: 'fetch_url', args: { url: 'https://example.com/huge' } },
-    {
-      lookup: async () => [{ address: '93.184.216.34' }],
-      fetchFn: async () => {
-        const stream = new ReadableStream({
-          start(controller) {
-            const chunk = new Uint8Array(256 * 1024).fill(0x41);
-            for (let i = 0; i < 8; i++) controller.enqueue(chunk);
-            controller.close();
-          },
-        });
-        return new Response(stream, { headers: { 'content-type': 'text/html' } });
-      },
-    }
+test('readCappedText can keep the start of a large body instead of refusing it', async () => {
+  const body = () => new Response('é'.repeat(5000), { headers: { 'content-length': '10000' } });
+  await assert.rejects(() => readCappedText(body(), 1023, 'Page'), /larger than/);
+  // Cut between two bytes of one letter, which is left out rather than garbled.
+  assert.equal(await readCappedText(body(), 1023, 'Page', { truncate: true }), 'é'.repeat(511));
+  assert.equal(await readCappedText(new Response('short'), 1023, 'Page', { truncate: true }), 'short');
+  const plain = { headers: new Headers({}), body: null, text: async () => 'x'.repeat(2000) };
+  assert.equal((await readCappedText(plain, 1024, 'Page', { truncate: true })).length, 1024);
+});
+
+/** Fetch a made-up page through the tool, with no network. */
+const fetchPage = (body, headers = { 'content-type': 'text/html' }) =>
+  executeToolCall(
+    { name: 'fetch_url', args: { url: 'https://example.com/page' } },
+    { lookup: async () => [{ address: '93.184.216.34' }], fetchFn: async () => new Response(body, { headers }) }
   );
-  assert.equal(res.ok, false);
-  assert.match(res.output, /larger than the 512 KB limit/);
+
+test('fetch_url reads the start of a page that never ends', async () => {
+  let sent = 0;
+  let cancelled = false;
+  const endless = new ReadableStream({
+    pull(controller) {
+      sent += 64 * 1024;
+      controller.enqueue(new TextEncoder().encode(sent === 64 * 1024 ? `<h1>Title</h1>${'A'.repeat(64 * 1024 - 14)}` : 'A'.repeat(64 * 1024)));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const res = await fetchPage(endless);
+  assert.equal(res.ok, true);
+  assert.match(res.output, /^Title/);
+  assert.match(res.output, /only the start/i);
+  assert.ok(res.output.length < 13000);
+  assert.ok(cancelled && sent < 4 * 1024 * 1024, `read ${sent} bytes`);
+
+  const short = await fetchPage('<p>All of it</p>');
+  assert.equal(short.output, 'All of it');
+});
+
+test('fetch_url keeps the text of a page and leaves its markup out', async () => {
+  const page = `<!doctype html><head><STYLE>p { color: red }</STYLE><script>if (a < b) { x("</p>") }</script ></head>
+<body><p class="a">One &amp; two</p><scripture>kept</scripture> 3 < 4 and 5 > 2 <br/>end</body><script>never closed`;
+  const { output } = await fetchPage(page);
+  assert.equal(output.replace(/\s+/g, ' '), 'One &amp; two kept 3 < 4 and 5 > 2 end');
+});
+
+test('fetch_url stays quick on pages made to be slow', async () => {
+  const size = Number(process.env.SLOW_PAGE_SIZE) || 1024 * 1024;
+  for (const unit of ['<', '<a', '<script>', '<script', '<style><', '</', '<!--', ' \t', '\n', '\n ', '>']) {
+    const started = performance.now();
+    await fetchPage(unit.repeat(size / unit.length));
+    const took = performance.now() - started;
+    assert.ok(took < 2000, `${JSON.stringify(unit)} took ${Math.round(took)} ms`);
+  }
 });

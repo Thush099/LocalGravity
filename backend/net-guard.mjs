@@ -232,16 +232,17 @@ export async function safePublicFetch(
  * down. Content-Length rejects oversized answers up front; the stream cap
  * handles lying or absent headers, cancelling the body as soon as the budget
  * is spent. Bodies without a readable stream (e.g. mocked responses) fall
- * back to a plain `text()` check.
+ * back to a plain `text()` check. With `truncate`, a larger body is cut at the limit
+ * instead of refused.
  */
-export async function readCappedText(res, maxBytes, label = 'Response') {
+export async function readCappedText(res, maxBytes, label = 'Response', { truncate = false } = {}) {
   const tooLarge = () => {
     const err = new Error(`${label} is larger than the ${Math.floor(maxBytes / 1024)} KB limit.`);
     err.statusCode = 413;
     return err;
   };
   const declared = Number(res.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) {
+  if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
     try {
       await res.body?.cancel?.();
     } catch {
@@ -251,8 +252,10 @@ export async function readCappedText(res, maxBytes, label = 'Response') {
   }
   if (!res.body || typeof res.body.getReader !== 'function') {
     const text = await res.text();
-    if (new TextEncoder().encode(text).length > maxBytes) throw tooLarge();
-    return text;
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.length <= maxBytes) return text;
+    if (!truncate) throw tooLarge();
+    return new TextDecoder().decode(bytes.subarray(0, maxBytes), { stream: true });
   }
   const reader = res.body.getReader();
   const chunks = [];
@@ -270,7 +273,8 @@ export async function readCappedText(res, maxBytes, label = 'Response') {
           } catch {
             // Stream may already be closed
           }
-          throw tooLarge();
+          if (!truncate) throw tooLarge();
+          break;
         }
       }
     }
@@ -287,5 +291,6 @@ export async function readCappedText(res, maxBytes, label = 'Response') {
     merged.set(chunk, offset);
     offset += chunk.byteLength ?? chunk.length ?? 0;
   }
-  return new TextDecoder().decode(merged);
+  // `stream` leaves out a letter that the cut went through.
+  return new TextDecoder().decode(merged.subarray(0, maxBytes), { stream: total > maxBytes });
 }
