@@ -409,6 +409,7 @@ export function createAgentServer({
   let cachedMetricsAt = 0;
   let inFlightMetrics = null;
   const briefingCacheFile = path.join(paths.root, 'briefing-cache.json');
+  const networkStateFile = path.join(paths.root, 'network-usage.json');
   let inFlightBriefing = null;
   let cachedBriefing = null;
   let cachedBriefingAt = 0;
@@ -446,6 +447,26 @@ export function createAgentServer({
     }
   };
 
+  // monthBytes is all Wi-Fi and Ethernet traffic counted since countedSince; tracedBytes is
+  // the part that could be matched to an app, of which monthApps lists the largest.
+  const currentNetworkUsage = async () => {
+    const usage = await networkUsageSummary({ stateFile: networkStateFile });
+    return {
+      month: usage.month,
+      monthBytes: usage.monthTotal,
+      tracedBytes: usage.tracedTotal,
+      untracedBytes: usage.untracedTotal,
+      countedSince: usage.countedSince,
+      todayBytes: usage.dayTotal,
+      monthApps: usage.apps.slice(0, 12),
+      history: usage.history,
+    };
+  };
+
+  // The totals are one small file read, so a cached briefing need not show yesterday's "today".
+  const withCurrentUsage = async (briefing) =>
+    briefing?.network ? { ...briefing, network: { ...briefing.network, ...(await currentNetworkUsage()) } } : briefing;
+
   const defaultGatherBriefing = async () => {
     const appsPromise = perAppUsage({ limit: 12 });
     const fastAppsPromise = Promise.race([
@@ -458,12 +479,12 @@ export function createAgentServer({
       weatherSummary().catch(() => ({ ok: false, error: 'Weather unavailable.' })),
       fastAppsPromise,
       totalInterfaceBytes().catch(() => 0),
-      networkUsageSummary().catch(() => ({})),
+      currentNetworkUsage(),
     ]);
     const initialApps =
       appsResult.ok && appsResult.apps?.length
         ? appsResult.apps
-        : (usage.apps || []).slice(0, 12);
+        : usage.monthApps;
     const result = {
       news: (news.items || []).map((i) => ({ title: i.title, source: i.source, link: i.link })),
       email: {
@@ -478,15 +499,8 @@ export function createAgentServer({
         : { ok: false, error: weather.error || 'Weather unavailable.' },
       network: {
         topApps: initialApps.map((a) => ({ name: a.name, total: a.total })),
-        // Month-to-date per-app totals, accumulated from counter deltas while the app
-        // runs. Unlike topApps (cumulative since each process started) these are safe
-        // to label "this month".
-        monthApps: (usage.apps || []).slice(0, 12).map((a) => ({ name: a.name, total: a.total })),
         sinceBootBytes: sinceBoot,
-        monthBytes: usage.monthTotal || 0,
-        todayBytes: usage.dayTotal || 0,
-        month: usage.month,
-        history: usage.history || {},
+        ...usage,
         lastSpeedMbps,
       },
       updatedAt: new Date().toISOString(),
@@ -538,12 +552,13 @@ export function createAgentServer({
     // raises the folder-permission dialog at launch, before the user asked for
     // anything. The agent reads the folder only when a turn actually needs it.
     const storageFreePercent = storageFreePercentFromMetrics(cachedMetrics);
-    const [diskStat, scheduleEntries, dismissed] = await Promise.all([
+    const [diskStat, scheduleEntries, dismissed, network] = await Promise.all([
       storageFreePercent !== null
         ? Promise.resolve(null)
         : fs.statfs(os.homedir()).catch(() => null),
       loadSchedule(paths).catch(() => []),
       loadDismissed(paths).catch(() => ({})),
+      currentNetworkUsage(),
     ]);
 
     const resolvedStorageFreePercent =
@@ -557,11 +572,8 @@ export function createAgentServer({
       downloadsCount: null,
       emailCount: cachedBriefing?.email?.ok ? Number(cachedBriefing.email.count ?? 0) : null,
       scheduledToday: entriesForDate(scheduleEntries).length,
-      monthNetworkGB:
-        cachedBriefing?.network?.monthBytes != null
-          ? Number(cachedBriefing.network.monthBytes) / 1024 ** 3
-          : null,
-      topApp: (cachedBriefing?.network?.monthApps || []).find((a) => Number(a?.total) > 0) || null,
+      monthNetworkGB: network.monthBytes / 1024 ** 3,
+      topApp: network.monthApps.find((a) => a.total > 0) || null,
       memoryUsedPercent: cachedMetrics?.memory?.usedPercent ?? null,
       swapUsedGB:
         cachedMetrics?.memory?.swap?.usedBytes != null
@@ -782,7 +794,7 @@ export function createAgentServer({
           if (!isFresh) {
             refreshBriefingNow().catch(() => {});
           }
-          sendJson(res, 200, { ok: true, briefing: cachedBriefing, stale: !isFresh });
+          sendJson(res, 200, { ok: true, briefing: await withCurrentUsage(cachedBriefing), stale: !isFresh });
           return;
         }
         const briefing = await refreshBriefingNow();
@@ -1792,11 +1804,11 @@ export function createAgentServer({
       // Delay initial nettop sampling slightly so app boot & UI stay instantaneous,
       // then accumulate interface deltas every 5 minutes in the background.
       networkWarmTimer = setTimeout(() => {
-        recordNetworkSample().catch(() => {});
+        recordNetworkSample({ stateFile: networkStateFile }).catch(() => {});
       }, 8000);
       networkWarmTimer.unref?.();
       networkSampleTimer = setInterval(() => {
-        recordNetworkSample().catch(() => {});
+        recordNetworkSample({ stateFile: networkStateFile }).catch(() => {});
       }, 5 * 60 * 1000);
       networkSampleTimer.unref?.();
       return { port: addr.port, authToken: token };
