@@ -102,8 +102,8 @@ export function parsePlanFromOutput(output) {
  * text did not reach the disk, or a finished one when the reload failed. A chat that already
  * ends in a written reply is returned untouched.
  */
-export function keepPartialReply(messages, content, extra = {}) {
+export function keepPartialReply(messages, reply) {
   const last = messages.at(-1);
-  if (!String(content || '').trim() || (last?.role === 'assistant' && last.content)) return messages;
-  return [...messages, { role: 'assistant', content, ...extra }];
+  if (!String(reply.content || '').trim() || (last?.role === 'assistant' && last.content)) return messages;
+  return [...messages, { role: 'assistant', ...reply }];
 }

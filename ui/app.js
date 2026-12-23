@@ -2565,6 +2565,7 @@ async function sendPrompt(overridePayload = null) {
   renderSessionsList();
   if (isOnScreen()) renderMessages(true);
 
+  let endedEarly = false;
   try {
     await streamSse(
       `/api/sessions/${encodeURIComponent(runSessionId)}/run`,
@@ -2642,6 +2643,7 @@ async function sendPrompt(overridePayload = null) {
       }
     );
   } catch (err) {
+    endedEarly = true;
     // A stopped run still has to save what it wrote; the chat is reloaded after that.
     await state.cancelRequest;
     // The turn ended without its done event (dead stream, provider crash). An unreachable
@@ -2656,7 +2658,7 @@ async function sendPrompt(overridePayload = null) {
     }
   } finally {
     const { content, isError } = state.liveAssistantMsg;
-    const shown = [content, { isError, stoppedEarly: state.runAbort.signal.aborted }];
+    const shown = { content, isError, stoppedEarly: endedEarly };
     state.cancelRequest = null;
     state.streamStalled = false;
     clearInterval(state.timerHandle);
@@ -2674,12 +2676,12 @@ async function sendPrompt(overridePayload = null) {
         const refreshed = await apiRequest(`/api/sessions/${encodeURIComponent(runSessionId)}`);
         if (isOnScreen()) {
           state.activeSession = refreshed.session;
-          if (shown[1].stoppedEarly) refreshed.session.messages = keepPartialReply(refreshed.session.messages, ...shown);
+          state.activeSession.messages = keepPartialReply(state.activeSession.messages, shown);
           syncSessionToolbar();
         }
       } catch {
         // Keep what is on screen if the reload fails, this reply included.
-        if (isOnScreen()) state.activeSession.messages = keepPartialReply(state.activeSession.messages, ...shown);
+        if (isOnScreen()) state.activeSession.messages = keepPartialReply(state.activeSession.messages, shown);
       }
       state.contextTokens = estimateTokens(state.activeSession?.messages || []);
       updateContextMeter(state.contextTokens, state.config?.numCtx);

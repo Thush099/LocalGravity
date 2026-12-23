@@ -274,3 +274,15 @@ appTest('a finished reply stays on screen when the chat cannot be reloaded', two
   assert.match(app.$('#chat-messages').innerHTML, /Full answer/);
   assert.ok(!app.state.activeSession.messages.at(-1).stoppedEarly);
 });
+
+appTest('a reply cut off by a lost connection keeps what had arrived', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'question');
+  app.saved.get('A').messages = [{ role: 'user', content: 'question' }];
+  run.send({ type: 'text_delta', text: 'Half of the answer' });
+  await until(() => app.state.liveAssistantMsg.content, 'the first words');
+  run.drop();
+  await finished;
+  assert.equal(app.state.activeSession.messages.at(-1).content, 'Half of the answer');
+  assert.equal(app.state.activeSession.messages.at(-1).stoppedEarly, true);
+});
