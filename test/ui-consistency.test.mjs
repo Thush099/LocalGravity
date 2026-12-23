@@ -234,7 +234,7 @@ test('the network card does not call two different amounts "this month"', async 
   const start = app.indexOf('function renderNetwork(');
   const card = app.slice(start, app.indexOf('\n}', start));
   // The ring only counts what macOS can trace to an app; the figures count all traffic.
-  assert.match(card, /centerLabel: 'traced to apps'/);
+  assert.match(card, /centerLabel: usingMonth \? 'traced to apps' : 'open connections'/);
   assert.match(card, /macOS only shows apps with an open connection, so this is part of the total\./);
   assert.match(card, /All Wi-Fi and Ethernet traffic/);
   assert.match(card, /Last speed test/);

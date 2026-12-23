@@ -56,6 +56,8 @@ export function applyRunEvent(item, evt) {
       t.images = evt.images || [];
       t.durationMs = t.startedAt ? Date.now() - t.startedAt : null;
     }
+  } else if (evt.type === 'skill_used') {
+    item.skillUsed = evt.slug;
   } else if (evt.type === 'self_improved' && Array.isArray(evt.lessons)) {
     for (const lesson of evt.lessons) {
       if (!item.selfImprovedLessons.includes(lesson)) item.selfImprovedLessons.push(lesson);

@@ -7,6 +7,7 @@
 export function groupMessagesForDisplay(messages = []) {
   const items = [];
   let currentAssistant = null;
+  let skillUsed = null;
 
   for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i];
@@ -15,6 +16,8 @@ export function groupMessagesForDisplay(messages = []) {
         items.push({ type: 'compaction', content: msg.content, rawStartIndex: i, rawEndIndex: i });
       } else {
         currentAssistant = null;
+        // Stored with the request, because the reply may take several messages.
+        skillUsed = msg.skillUsed || null;
         items.push({ type: 'user', msg, rawStartIndex: i, rawEndIndex: i });
       }
     } else if (msg.role === 'assistant') {
@@ -28,6 +31,7 @@ export function groupMessagesForDisplay(messages = []) {
           content: '',
           plan: null,
           selfImprovedLessons: [],
+          skillUsed,
           usage: null,
           isError: false,
         };

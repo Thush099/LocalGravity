@@ -1,5 +1,6 @@
 import { apiRequest, hasSwiftBridge, postSwiftAction, setAuthToken, streamSse } from './lib/api.js';
 import { escapeHtml, highlightCode, renderMarkdown } from './lib/markdown.js';
+import { learningNotesHtml } from './lib/learning-notes.js';
 import { localLinkAction } from './lib/links.js';
 import { automationCard } from './lib/automation-card.js';
 import { shouldRenderStreamingMarkdown } from './lib/streaming.js';
@@ -486,8 +487,14 @@ function estimateTokens(messages = []) {
   return total;
 }
 
+/** Room for one conversation. Cloud models have far more than the local setting (see the agent loop). */
+function contextLimit() {
+  const isLocal = ['ollama', 'custom', undefined].includes(state.config?.provider);
+  return isLocal ? Number(state.config?.numCtx) || 8192 : 128000;
+}
+
 function updateContextMeter(tokens, numCtx) {
-  const limit = Number(numCtx) || Number(state.config?.numCtx) || 8192;
+  const limit = Number(numCtx) || contextLimit();
   const safeTokens = Math.max(0, Number(tokens) || 0);
   const pct = Math.min(100, Math.round((safeTokens / limit) * 100));
   const label = $('#context-label');
@@ -601,6 +608,8 @@ window.__lgMenuAction = (action) => {
 };
 window.__lgReceiveFiles = async (filePaths) => {
   if (!Array.isArray(filePaths)) return;
+  // The Mac app takes the drop itself, so the page never sees the event that hides this.
+  $('#drop-overlay')?.classList.add('hidden');
   for (const fp of filePaths) {
     if (!fp || state.attachments.some((a) => a.path === fp)) continue;
     const ext = fp.split('.').pop()?.toLowerCase() || '';
@@ -936,12 +945,13 @@ function renderNetwork() {
     return;
   }
   // The ring only holds traffic macOS could trace to an app, so it never matches the
-  // totals below it. The since-launch counters stand in until the first sample lands.
+  // totals below it. The connections open right now stand in until the first sample lands.
   const monthApps = (net.monthApps || []).filter((a) => Number(a?.total) > 0);
   const usingMonth = monthApps.length > 0;
   const donut = renderNetworkDonut(usingMonth ? monthApps : net.topApps || [], {
     size: 132,
-    centerLabel: 'traced to apps',
+    centerLabel: usingMonth ? 'traced to apps' : 'open connections',
+    totalBytes: usingMonth ? net.tracedBytes : 0,
   });
   const bars = renderNetworkHistoryChart(net.history || {}, {
     month: net.month || '',
@@ -2004,16 +2014,6 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
        </div>`
     : '';
 
-  const selfImprovedHtml =
-    Array.isArray(item.selfImprovedLessons) && item.selfImprovedLessons.length > 0
-      ? `<div class="self-improved-card">
-          <div class="self-improved-head">Self-Programmed Lesson (Saved to LEARNED_FIXES.md)</div>
-          <ul class="self-improved-list">
-            ${item.selfImprovedLessons.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
-          </ul>
-        </div>`
-      : '';
-
   const modelLabel = item.usage?.model || state.config?.model || 'LocalGravity';
   const provKey = item.usage?.provider || state.config?.provider || 'ollama';
   const provLabel = provKey === 'ollama' ? 'Local' : state.presets?.[provKey]?.label?.split(' ')[0] || provKey;
@@ -2057,7 +2057,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
         <div class="live-plan-slot">${isFolded ? '' : buildPlanHtml(item)}</div>
         <div class="live-thinking-slot">${isFolded ? '' : thinkingHtml}</div>
         <div class="live-tools-slot">${toolsHtml}${debugTreePanel}</div>
-        <div class="live-self-improved-slot">${selfImprovedHtml}</div>
+        <div class="live-learning-slot">${learningNotesHtml(item)}</div>
         <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content, { cache: !item.isStreaming })}</div>` : ''}${blankReplyHtml}${cutOffHtml}</div>
         ${actionsHtml}
         ${buildFollowupChipsHtml(item, isLastCompleted)}
@@ -2223,21 +2223,11 @@ function scheduleLiveUpdate() {
       if (planSlot) planSlot.innerHTML = buildPlanHtml(item);
     }
 
-    const lessonsSig = (item.selfImprovedLessons || []).join('|');
-    if (item._lastLessonsSig !== lessonsSig) {
-      item._lastLessonsSig = lessonsSig;
-      const selfSlot = liveRow.querySelector('.live-self-improved-slot');
-      if (selfSlot) {
-        selfSlot.innerHTML =
-          item.selfImprovedLessons?.length > 0
-            ? `<div class="self-improved-card">
-                <div class="self-improved-head">Self-Programmed Lesson (Saved to LEARNED_FIXES.md)</div>
-                <ul class="self-improved-list">
-                  ${item.selfImprovedLessons.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
-                </ul>
-              </div>`
-            : '';
-      }
+    const learningHtml = learningNotesHtml(item);
+    if ((item._lastLearningHtml ?? '') !== learningHtml) {
+      item._lastLearningHtml = learningHtml;
+      const learningSlot = liveRow.querySelector('.live-learning-slot');
+      if (learningSlot) learningSlot.innerHTML = learningHtml;
     }
 
     if (item._lastContentRendered !== item.content && !shouldRenderStreamingMarkdown(item._lastMarkdownRenderAt, now)) {
@@ -2308,7 +2298,7 @@ async function openSession(id) {
   if (searchInput) searchInput.value = '';
   state.activeSession = res.session;
   state.contextTokens = estimateTokens(state.activeSession.messages || []);
-  updateContextMeter(state.contextTokens, state.config?.numCtx);
+  updateContextMeter(state.contextTokens);
   resetContextSavings();
   syncSessionToolbar();
   switchView('agent');
@@ -2335,7 +2325,7 @@ async function createNewTask() {
   renderArtifactSwitcher();
   if (!state.isRunning) state.liveAssistantMsg = null;
   state.contextTokens = 0;
-  updateContextMeter(0, state.config?.numCtx);
+  updateContextMeter(0);
   resetContextSavings();
   syncSessionToolbar();
   await loadSessions();
@@ -2635,7 +2625,7 @@ async function sendPrompt(overridePayload = null) {
         } else if (evt.type === 'context_stats') {
           if (isOnScreen()) {
             state.contextTokens = Number(evt.tokens) || 0;
-            updateContextMeter(state.contextTokens, evt.numCtx || state.config?.numCtx);
+            updateContextMeter(state.contextTokens, evt.numCtx);
           }
           return;
         } else if (evt.type === 'compacted') {
@@ -2646,7 +2636,7 @@ async function sendPrompt(overridePayload = null) {
           updateContextSavings();
           if (Number.isFinite(evt.tokensAfter)) {
             state.contextTokens = evt.tokensAfter;
-            updateContextMeter(state.contextTokens, state.config?.numCtx);
+            updateContextMeter(state.contextTokens);
           }
           showToast('Context compacted automatically');
         } else if (evt.type === 'done') {
@@ -2724,7 +2714,7 @@ async function sendPrompt(overridePayload = null) {
         if (isOnScreen()) state.activeSession.messages = keepPartialReply(state.activeSession.messages, shown);
       }
       state.contextTokens = estimateTokens(state.activeSession?.messages || []);
-      updateContextMeter(state.contextTokens, state.config?.numCtx);
+      updateContextMeter(state.contextTokens);
       renderMessages(false);
     }
     if (!state.sessionSearchQuery) {
@@ -4453,6 +4443,17 @@ function wireEvents() {
       }
       return;
     }
+    const taughtBtn = e.target.closest('.learning-open');
+    if (taughtBtn) {
+      const { openSkill, openKnowledge } = taughtBtn.dataset;
+      try {
+        if (openSkill) openSkillModal((await apiRequest(`/api/skills/${encodeURIComponent(openSkill)}`)).skill);
+        else openKnowledgeModal((await apiRequest(`/api/knowledge/${encodeURIComponent(openKnowledge)}`)).doc);
+      } catch (err) {
+        showToast(err.message || 'Could not open it.');
+      }
+      return;
+    }
     const privacyBtn = e.target.closest('[data-privacy-pane]');
     if (privacyBtn) {
       try {
@@ -4932,7 +4933,7 @@ function wireEvents() {
     });
     state.activeSession = res.session;
     state.contextTokens = estimateTokens(state.activeSession.messages || []);
-    updateContextMeter(state.contextTokens, state.config?.numCtx);
+    updateContextMeter(state.contextTokens);
     if (res.compacted) {
       if (Number.isFinite(res.passes)) state.compactionPasses += res.passes;
       if (Number.isFinite(res.tokensBefore)) state.compactionTokensBefore += res.tokensBefore;

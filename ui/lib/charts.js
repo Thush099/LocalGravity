@@ -366,7 +366,7 @@ export function friendlyAppName(name) {
  * from the categorical palette so the mix reads at a glance; the longest tail is folded
  * into a muted "Other" arc. Returns the same shape as renderMemoryDonut.
  */
-export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'traced to apps' } = {}) {
+export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'traced to apps', totalBytes = 0 } = {}) {
   const s = Math.max(120, Number(size) || 176);
   const cx = s / 2;
   const cy = s / 2;
@@ -379,16 +379,15 @@ export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'trace
     .filter((a) => a.bytes > 0)
     .sort((a, b) => b.bytes - a.bytes);
 
-  const total = list.reduce((sum, a) => sum + a.bytes, 0);
+  // The list holds only the largest apps; totalBytes covers the ones left out of it.
+  const total = Math.max(Number(totalBytes) || 0, list.reduce((sum, a) => sum + a.bytes, 0));
 
   // Fold the long tail so the legend reads as a few meaningful rows instead of a wall of
   // 0% slivers: keep apps that are at least ~1.5% of the month, up to a sane cap.
   const significant = list.filter((a) => a.bytes / Math.max(1, total) >= 0.015);
   const shownMain = significant.slice(0, 4);
-  const rest = list.filter((a) => !shownMain.includes(a));
-  const shown = rest.length
-    ? [...shownMain, { name: 'Other', bytes: rest.reduce((sum, a) => sum + a.bytes, 0), muted: true }]
-    : shownMain;
+  const rest = total - shownMain.reduce((sum, a) => sum + a.bytes, 0);
+  const shown = rest > 0 ? [...shownMain, { name: 'Other', bytes: rest, muted: true }] : shownMain;
 
   const denom = Math.max(1, total);
   const segments = shown.map((a, i) => ({

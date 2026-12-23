@@ -2799,24 +2799,40 @@ button, input, textarea, select {
   to { opacity: 0; transform: translateX(12px); }
 }
 
-.self-improved-card {
-  border: 1px solid color-mix(in srgb, var(--signal-green) 32%, transparent);
-  background: color-mix(in srgb, var(--signal-green) 8%, transparent);
-  border-radius: 9px;
-  padding: 9px 12px;
+.learning-note {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
   font-size: 12.5px;
+  color: var(--text-secondary);
 }
 
-.self-improved-head {
+.learning-label {
+  flex-shrink: 0;
   font-weight: 600;
   color: var(--green-text);
-  margin-bottom: 4px;
 }
 
-.self-improved-list {
-  margin: 0;
-  padding-left: 18px;
+.learning-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.learning-open {
+  flex-shrink: 0;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  font: inherit;
   color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.learning-open:hover {
+  color: var(--text-primary);
 }
 
 .plan-panel {

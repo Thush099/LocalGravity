@@ -210,3 +210,10 @@ test('no chart is drawn for a month without recorded traffic', () => {
   assert.equal(renderNetworkHistoryChart({ '2026-11-30': 500 }, { month: '2026-12' }), '');
   assert.match(renderNetworkHistoryChart({ '2026-12-03': 500 }, { month: '2026-12' }), /<rect/);
 });
+
+test('the ring counts traffic from apps too small to be listed', () => {
+  const { total, segments } = renderNetworkDonut([{ name: 'Safari', total: 600 }, { name: 'Mail', total: 200 }], { totalBytes: 1000 });
+  assert.equal(total, 1000);
+  assert.deepEqual(segments.map((s) => [s.label, s.bytes]), [['Safari', 600], ['Mail', 200], ['Other', 200]]);
+  assert.equal(renderNetworkDonut([{ name: 'Safari', total: 600 }], { totalBytes: 100 }).total, 600, 'never less than what is listed');
+});

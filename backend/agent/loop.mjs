@@ -437,7 +437,10 @@ export async function runAgentTurn({
     fact,
   });
   const turnUserMessage = session.messages.findLast((message) => message.role === 'user');
-  if (taughtSkill) onEvent?.({ type: 'skill_used', slug: bestSkill.slug });
+  if (taughtSkill) {
+    if (turnUserMessage) turnUserMessage.skillUsed = bestSkill.slug;
+    onEvent?.({ type: 'skill_used', slug: bestSkill.slug });
+  }
   const activeTools = isLocalOllama ? compactToolDefinitions(selectedTools) : selectedTools;
 
   // Catalogues are only worth their tokens when the tool that opens them is on offer.
