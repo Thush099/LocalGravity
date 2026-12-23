@@ -293,12 +293,12 @@ const DOMAIN_TOOL_GROUPS = [
     // Telling the app something to keep. Openings only: "why is the sky always blue" is a question.
     tools: ['save_knowledge'],
     pattern:
-      /^\s*(?:(?:please|ok(?:ay)?|hey|also|and|no|actually)[,\s]+)*(?:always|never|don'?t\s+(?:ever|use|forget)|do\s+not\s+(?:ever|use|forget)|i\s+(?:prefer|like|hate|always|never)|i(?:'m|\s+am)\s+(?:allergic|vegetarian|vegan|a|an)|my\s+[\w' ]{2,40}?\s+(?:is|are)\s|call\s+me|forget|keep\s+in\s+mind|note\s+that|bear\s+in\s+mind|you\s+should\s+know|that'?s\s+(?:wrong|not\s+right))\b|\b(?:from\s+now\s+on|for\s+future\s+reference|in\s+future|next\s+time|when\s+i\s+say|memori[sz]e)\b/im,
+      /^\s*(?:(?:please|ok(?:ay)?|hey|also|and|no|actually)[,\s]+)*(?:always|never|don'?t\s+(?:ever|use|forget)|do\s+not\s+(?:ever|use|forget)|i\s+(?:prefer|like|hate|always|never)|i(?:'m|\s+am)\s+(?:allergic|vegetarian|vegan|a|an)|my\s+[\w' ]{2,40}?\s+(?:is|are)\s|call\s+me|forget|keep\s+in\s+mind|note\s+that|bear\s+in\s+mind|you\s+should\s+know|that(?:(?:'?s|\s+is)\s+(?:wrong|not\s+(?:right|true|correct))|\s+isn'?t\s+(?:right|true|correct)))\b|\b(?:from\s+now\s+on|for\s+future\s+reference|in\s+future|next\s+time|when\s+i\s+say|memori[sz]e)\b/im,
   },
   {
     tools: ['search_knowledge', 'read_knowledge', 'save_knowledge', 'read_skill', 'save_skill', 'self_improve'],
     pattern:
-      /\b(?:knowledge|remember|preference|preferences|guide|learn|mistake|self[- ]?improve|reprogram|skill|teach)\b|\b(?:save|add|update|record)\s+(?:a\s+|this\s+)?(?:note|knowledge|memory|preference)\b|\binstall\s+(?:a\s+)?(?:skill|tool|capability|plugin)\b|\b(?:to|your|saved|persistent|long[- ]term)\s+memory\b/i,
+      /\b(?:knowledge|remember|preferences?|mistake|self[- ]?improve|reprogram|skills?)\b|\bteach\s+(?:you|yourself|the\s+(?:app|assistant))\b|\blearn\s+(?:this|that|from|my|how\s+(?:i|we)\b)|\b(?:my|saved|our)\s+(?:[\w-]+\s+)?guides?\b|\b(?:save|add|update|record)\s+(?:a\s+|this\s+)?(?:note|knowledge|memory|preference)\b|\binstall\s+(?:a\s+)?(?:skill|tool|capability|plugin)\b|\b(?:to|your|saved|persistent|long[- ]term)\s+memory\b/i,
   },
   {
     tools: ['run_command'],

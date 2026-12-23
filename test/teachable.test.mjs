@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { selectRelevantSkills } from '../backend/agent/skill-match.mjs';
 import { runAgentTurn } from '../backend/agent/loop.mjs';
-import { executeToolCall } from '../backend/tools/registry.mjs';
+import { selectToolsForTurn } from '../backend/agent/tool-selector.mjs';
+import { executeToolCall, TOOL_DEFINITIONS } from '../backend/tools/registry.mjs';
 import { readKnowledge } from '../backend/knowledge-engine.mjs';
 import { saveSkill } from '../backend/skills-engine.mjs';
 import { getRuntimePaths } from '../backend/state/paths.mjs';
@@ -256,4 +257,17 @@ test('what the app adds to a request is not saved into the chat', async (t) => {
     providerConfig: { provider: 'ollama' }, chatFn: async () => ({ content: 'Mr Hughes', toolCalls: [] }),
   });
   assert.equal(session.messages[0].content, 'who is my landlord');
+});
+
+test('asking about learning is a question, and teaching the app is not', () => {
+  const picked = (userMessage) => selectToolsForTurn(TOOL_DEFINITIONS, { userMessage }).map((tool) => tool.function.name);
+  for (const question of ['What is the best way to learn Spanish?', 'How can I learn to cook?', 'teach me chess', 'write me a study guide for biology']) {
+    assert.ok(!picked(question).includes('save_skill'), question);
+  }
+  for (const teaching of ['Learn how I write invoices: number first, then date', 'learn this: invoices go to Dana', 'I want to teach you how I do weekly reports', 'learn from that mistake']) {
+    assert.ok(picked(teaching).includes('save_skill'), teaching);
+  }
+  for (const correction of ['No, that is wrong, my sister is called Ana', "that's wrong, the office is on Main Street", 'that isn\'t right, I live in Leeds']) {
+    assert.ok(picked(correction).includes('save_knowledge'), correction);
+  }
 });
