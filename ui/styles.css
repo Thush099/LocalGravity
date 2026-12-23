@@ -606,6 +606,17 @@ button, input, textarea, select {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+}
+
+.status-row .status-dot {
+  flex: none;
+}
+
+#ollama-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status-dot {
@@ -3239,6 +3250,40 @@ button, input, textarea, select {
 
   .chat-scroll {
     padding: 18px 14px;
+  }
+}
+
+/* In a short window the fixed parts of the sidebar left the task history 18px. Tighten
+   them and drop what is shown elsewhere, so three or four tasks stay in reach. */
+@media (max-height: 720px) {
+  .sidebar {
+    gap: 8px;
+    padding-bottom: 8px;
+  }
+
+  .brand-row {
+    padding-block: 0;
+  }
+
+  .main-nav {
+    gap: 0;
+  }
+
+  .nav-btn {
+    padding-block: 4px;
+  }
+
+  .sessions-section {
+    padding-top: 8px;
+  }
+
+  .sidebar-footer {
+    padding-top: 6px;
+  }
+
+  .sessions-header,
+  #disk-status-text {
+    display: none;
   }
 }
 
