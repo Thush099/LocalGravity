@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { getRuntimePaths } from './state/paths.mjs';
-import { loadAutomations, saveAutomations } from './state/storage.mjs';
+import { loadAutomations, saveAutomations, withFileLock } from './state/storage.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -107,40 +107,8 @@ async function launchctlLoad(plistPath) {
   await execFileAsync('launchctl', ['load', '-w', plistPath]);
 }
 
-async function withAutomationsLock(paths, fn) {
-  await fs.mkdir(paths.root, { recursive: true });
-  const lockPath = `${paths.automationsFile}.lock`;
-  let handle = null;
-
-  for (let i = 0; i < 40; i++) {
-    try {
-      handle = await fs.open(lockPath, 'wx');
-      break;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      try {
-        const st = await fs.stat(lockPath);
-        if (Date.now() - st.mtimeMs > 15000) {
-          await fs.rm(lockPath, { force: true });
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      await new Promise((r) => setTimeout(r, 75));
-    }
-  }
-
-  if (!handle) {
-    throw new Error('Timed out waiting for the automations lock.');
-  }
-
-  try {
-    return await fn();
-  } finally {
-    await handle.close().catch(() => {});
-    await fs.rm(lockPath, { force: true }).catch(() => {});
-  }
+function withAutomationsLock(paths, fn) {
+  return withFileLock(paths.automationsFile, 'automations', fn);
 }
 
 async function updateAutomationRecordLocked(id, patchFn, paths) {

@@ -1,21 +1,22 @@
 import os from 'node:os';
 import path from 'node:path';
 import { runInstantAction } from '../actions.mjs';
-import { ensureKnowledgeSeeded, listKnowledge, readKnowledge } from '../knowledge-engine.mjs';
+import { ensureKnowledgeSeeded, listKnowledge, readKnowledge, recallKnowledge } from '../knowledge-engine.mjs';
 import { streamAnthropicChat } from '../providers/anthropic.mjs';
 import { DEFAULT_OLLAMA_URL, streamOllamaChat } from '../providers/ollama.mjs';
 import { CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
-import { listSkills, syncStarterSkills } from '../skills-engine.mjs';
+import { listSkills, readSkill, syncStarterSkills } from '../skills-engine.mjs';
 import { getRepoPath, getRuntimePaths } from '../state/paths.mjs';
 import { saveConfig, saveSession } from '../state/storage.mjs';
 import { executeToolCall, evaluateToolSafety, generateToolPreview, TOOL_DEFINITIONS } from '../tools/registry.mjs';
 import { compactConversation, estimateMessagesTokens, estimateToolsTokens, fitMessagesToBudget } from './compactor.mjs';
-import { buildSystemPrompt } from './prompt.mjs';
+import { buildSystemPrompt, buildTurnContext, SKILL_STEPS_CHARS } from './prompt.mjs';
 import { selectRelevantSkills } from './skill-match.mjs';
 import { compactToolDefinitions, selectToolsForTurn } from './tool-selector.mjs';
 import { answerDirectSystemStatus, answerDirectWeather, answerDirectLargeFiles } from './direct-status.mjs';
 import { matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
 import {
+  AUTO_LEARNED_SKILL,
   loadLearnedFixesExcerpt,
   normalizeToolCall,
   persistTurnLearnings,
@@ -358,25 +359,52 @@ export async function runAgentTurn({
     listSkills(paths),
     listKnowledge(paths),
     readKnowledge('MEMORY', paths),
-    loadLearnedFixesExcerpt(paths),
+    loadLearnedFixesExcerpt(paths, provider === 'ollama' ? 500 : 1000),
   ]);
 
-  const suggestedSkills = selectRelevantSkills(skills, fullUserText);
+  // The self-learned fixes already have their own place in the prompt.
+  const usableSkills = skills.filter((skill) => skill.slug !== AUTO_LEARNED_SKILL);
+  const suggestedSkills = selectRelevantSkills(usableSkills, fullUserText);
 
   const isLocalOllama = provider === 'ollama';
-  const selectedTools = selectToolsForTurn(TOOL_DEFINITIONS, {
+  // A small model rarely opens a skill it is only told about, so the steps of one the user
+  // taught go straight into the request. Cloud models can read any skill or note themselves.
+  const bestSkill =
+    selectRelevantSkills(usableSkills.filter((skill) => !skill.isStarter), fullUserText)[0] || suggestedSkills[0];
+  const taughtSkill =
+    isLocalOllama && bestSkill && !bestSkill.isStarter ? await readSkill(bestSkill.slug, paths) : null;
+  const fact = isLocalOllama ? await recallKnowledge(fullUserText, paths) : null;
+
+  let selectedTools = selectToolsForTurn(TOOL_DEFINITIONS, {
     provider,
-    userMessage: fullUserText,
+    // The skill's own description says what kind of work it is ("from my notes folder").
+    userMessage: taughtSkill ? `${fullUserText}\n${bestSkill.description}` : fullUserText,
     sessionMessages: session.messages,
     attachments,
     mode,
   });
+  if (isLocalOllama && bestSkill) {
+    const offered = new Set(selectedTools.map((tool) => tool.function.name));
+    const steps = taughtSkill?.content || '';
+    for (const word of steps.match(/\b[a-z]+(?:_[a-z]+)+\b/g) || []) offered.add(word);
+    if (steps.length > SKILL_STEPS_CHARS || (!taughtSkill && offered.size > 0)) offered.add('read_skill');
+    selectedTools = TOOL_DEFINITIONS.filter((tool) => offered.has(tool.function.name));
+  }
+  const turnContext = buildTurnContext({
+    skill: taughtSkill && { slug: bestSkill.slug, content: taughtSkill.content },
+    helper: isLocalOllama && !taughtSkill && selectedTools.length > 0 ? bestSkill : null,
+    fact,
+  });
+  const turnUserMessage = session.messages.findLast((message) => message.role === 'user');
+  if (taughtSkill) onEvent?.({ type: 'skill_used', slug: bestSkill.slug });
   const activeTools = isLocalOllama ? compactToolDefinitions(selectedTools) : selectedTools;
 
+  // Catalogues are only worth their tokens when the tool that opens them is on offer.
+  const canUse = (name) => !isLocalOllama || activeTools.some((tool) => tool.function.name === name);
   const systemPrompt = buildSystemPrompt({
-    skills,
-    suggestedSkills,
-    knowledgeDocs,
+    skills: canUse('read_skill') ? skills : [],
+    suggestedSkills: isLocalOllama ? [] : suggestedSkills,
+    knowledgeDocs: canUse('read_knowledge') ? knowledgeDocs : [],
     memoryContent: memoryDoc?.content || '',
     learnedFixesContent: learnedFixesExcerpt,
     repoPath: getRepoPath(),
@@ -401,6 +429,10 @@ export async function runAgentTurn({
     const modelMessages = buildModelMessages(systemPrompt, sessionMessages, provider);
     // Cloud models have far larger windows than the local setting describes.
     if (!isLocalOllama) return modelMessages;
+    if (turnContext) {
+      const at = modelMessages.indexOf(turnUserMessage);
+      if (at !== -1) modelMessages[at] = { ...turnUserMessage, content: `${turnUserMessage.content}\n\n${turnContext}` };
+    }
     const fitted = fitMessagesToBudget(modelMessages, numCtx - toolTokens - replyRoom);
     if (fitted.trimmedUser && !warnedAboutLongMessage) {
       warnedAboutLongMessage = true;

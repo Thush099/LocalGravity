@@ -73,6 +73,11 @@ function toSessionCacheEntry(data) {
  * Atomically write JSON via a serialized per-file queue and temp-file rename.
  */
 export function atomicWriteJson(filePath, data, mode = 0o644) {
+  return atomicWriteText(filePath, JSON.stringify(data, null, 2) + '\n', mode);
+}
+
+/** As atomicWriteJson, for text: a crash mid-write leaves the old file, never half of a new one. */
+export function atomicWriteText(filePath, payload, mode = 0o644) {
   const prev = writeQueues.get(filePath) || Promise.resolve();
   const next = prev.catch(() => {}).then(async () => {
     const dir = path.dirname(filePath);
@@ -81,7 +86,6 @@ export function atomicWriteJson(filePath, data, mode = 0o644) {
       dir,
       `.${path.basename(filePath)}.tmp-${process.pid}-${crypto.randomUUID()}`
     );
-    const payload = JSON.stringify(data, null, 2) + '\n';
     try {
       await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode });
       await fs.chmod(tmpPath, mode);
@@ -93,6 +97,46 @@ export function atomicWriteJson(filePath, data, mode = 0o644) {
   });
   writeQueues.set(filePath, next);
   return next;
+}
+
+/**
+ * Run `fn` while holding a lock file beside `filePath`. Scheduled runs are separate processes,
+ * so an in-memory queue cannot stop two of them reading, changing and saving the same file.
+ */
+export async function withFileLock(filePath, label, fn) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const lockPath = `${filePath}.lock`;
+  let handle = null;
+
+  for (let i = 0; i < 40; i++) {
+    try {
+      handle = await fs.open(lockPath, 'wx');
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        const st = await fs.stat(lockPath);
+        if (Date.now() - st.mtimeMs > 15000) {
+          await fs.rm(lockPath, { force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, 75));
+    }
+  }
+
+  if (!handle) {
+    throw new Error(`Timed out waiting for the ${label} lock.`);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    await handle.close().catch(() => {});
+    await fs.rm(lockPath, { force: true }).catch(() => {});
+  }
 }
 
 /**

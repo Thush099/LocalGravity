@@ -1,43 +1,26 @@
-const WORD_RE = /[a-z0-9]+/g;
-
-function words(text) {
-  return new Set(String(text || '').toLowerCase().match(WORD_RE) || []);
-}
+import { hasWord, keywords } from '../text-match.mjs';
 
 /**
  * Score how relevant an installed skill is to a user message using trigger hits,
  * slug overlap, and description overlap.
  */
 export function scoreSkillForMessage(skill, message) {
-  const messageText = String(message || '').toLowerCase();
-  const messageWords = words(messageText);
-  if (messageWords.size === 0) return 0;
+  // A file called report.pdf does not make the request about reports.
+  const said = keywords(String(message || '').replace(/\S+\.[a-z0-9]{2,5}\b/gi, ' '));
+  if (said.length === 0) return 0;
 
   let score = 0;
-
-  for (const rawTrigger of skill?.triggers || []) {
-    const trigger = String(rawTrigger || '').toLowerCase().trim();
-    if (!trigger) continue;
-    if (trigger.includes(' ')) {
-      if (messageText.includes(trigger)) score += 5;
-    } else if (messageWords.has(trigger)) {
-      score += 4;
-    }
+  for (const trigger of skill?.triggers || []) {
+    const wanted = keywords(trigger);
+    if (wanted.length > 0 && wanted.every((word) => hasWord(said, word))) score += 3 + wanted.length;
   }
-
-  const slugWords = words(skill?.slug || skill?.name);
-  for (const word of slugWords) {
-    if (word.length > 2 && messageWords.has(word)) score += 2;
+  for (const word of keywords(skill?.slug || skill?.name)) {
+    if (hasWord(said, word)) score += 2;
   }
-
-  const descWords = words(skill?.description);
-  let overlap = 0;
-  for (const word of descWords) {
-    if (word.length > 3 && messageWords.has(word)) overlap += 1;
-  }
+  const overlap = keywords(skill?.description).filter((word) => word.length > 3 && hasWord(said, word)).length;
   score += Math.min(overlap, 5);
-
-  return score;
+  // Something the user taught beats a built-in skill on an equal match.
+  return score > 0 && !skill.isStarter ? score + 1 : score;
 }
 
 /**

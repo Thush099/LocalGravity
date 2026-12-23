@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertPublicHttpUrl, readCappedText, safePublicFetch } from './net-guard.mjs';
 import { getRuntimePaths, getStarterSkillsDir } from './state/paths.mjs';
+import { atomicWriteText } from './state/storage.mjs';
 
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 let cachedStarterNames = null;
@@ -397,7 +398,7 @@ export async function saveSkill(input, paths = getRuntimePaths()) {
     input.content || ''
   );
   const skillMdPath = path.join(resolvedSkillDir, 'SKILL.md');
-  await fs.writeFile(skillMdPath, md, 'utf8');
+  await atomicWriteText(skillMdPath, md);
 
   if (input?.extraFiles && typeof input.extraFiles === 'object') {
     for (const [relPath, fileBody] of Object.entries(input.extraFiles)) {

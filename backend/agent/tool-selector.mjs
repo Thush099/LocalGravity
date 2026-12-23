@@ -1,13 +1,4 @@
-// The patterns below are written in American spelling. Without this, "organise my downloads"
-// missed the file-moving tools that "organize my downloads" gets.
-const BRITISH_SPELLING_RE =
-  /\b((?:re)?(?:organ|summar|human|optim|priorit|categor|minim|maxim|custom|synchron|visual))is(e|ed|es|er|ing|ation)\b/gi;
-
-export function normaliseSpelling(text) {
-  return String(text || '')
-    .replace(BRITISH_SPELLING_RE, '$1iz$2')
-    .replace(/\banalys(e|ed|es|ing)\b/gi, 'analyz$1');
-}
+import { normaliseSpelling } from '../text-match.mjs';
 
 const MEDIA_EXT_RE = /\.(?:png|jpe?g|webp|heic|gif|tiff?|bmp|mp4|mov|mkv|webm|m4v|avi)$/i;
 
@@ -217,6 +208,12 @@ const DOMAIN_TOOL_GROUPS = [
     // automation tools; the explicit open/launch verb covers those requests.
     pattern:
       /\b(?:open|launch|start)\s+(?:the\s+)?(?:app|application)\b|\b(?:open|launch|start)\s+(?:safari|mail|notes|music|calendar|finder|terminal|slack|whatsapp|discord|chrome|spotify|photos|messages|reminders|maps|preview|xcode|vs\s?code|figma|notion|obsidian|zoom|pages|numbers|keynote|system\s+settings)\b|\bmy\s+notes?\b|\bnotes?\s+app\b|\bapple\s+notes\b|\bnote\s+titled\b|\b(?:check|search|look\s+in|find)\b.{0,24}\bnotes\b|\b(?:shortcut|shortcuts|applescript|osascript|automate)\b|\b(?:save|create)\b.{0,20}\bnote\b/i,
+  },
+  {
+    // Telling the app something to keep. Openings only: "why is the sky always blue" is a question.
+    tools: ['save_knowledge'],
+    pattern:
+      /^\s*(?:(?:please|ok(?:ay)?|hey|also|and|no|actually)[,\s]+)*(?:always|never|don'?t\s+(?:ever|use|forget)|do\s+not\s+(?:ever|use|forget)|i\s+(?:prefer|like|hate|always|never)|i(?:'m|\s+am)\s+(?:allergic|vegetarian|vegan|a|an)|my\s+[\w' ]{2,40}?\s+(?:is|are)\s|call\s+me|forget|keep\s+in\s+mind|note\s+that|bear\s+in\s+mind|you\s+should\s+know|that'?s\s+(?:wrong|not\s+right))\b|\b(?:from\s+now\s+on|for\s+future\s+reference|in\s+future|next\s+time|when\s+i\s+say|memori[sz]e)\b/im,
   },
   {
     tools: ['search_knowledge', 'read_knowledge', 'save_knowledge', 'read_skill', 'save_skill', 'self_improve'],
