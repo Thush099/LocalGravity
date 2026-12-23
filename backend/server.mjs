@@ -15,7 +15,14 @@ import { runAgentTurn } from './agent/loop.mjs';
 import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
 import { networkUsageSummary, perAppUsage, recordNetworkSample, totalInterfaceBytes } from './network-monitor.mjs';
-import { buildSuggestions, dismissSuggestion, loadDismissed, storageFreePercentFromMetrics } from './smart-assist.mjs';
+import {
+  buildSuggestions,
+  dismissSuggestion,
+  isMemoryTight,
+  loadDismissed,
+  pickLighterModel,
+  storageFreePercentFromMetrics,
+} from './smart-assist.mjs';
 import {
   deleteKnowledge,
   ensureKnowledgeSeeded,
@@ -561,6 +568,12 @@ export function createAgentServer({
           ? Number(cachedMetrics.memory.swap.usedBytes) / 1024 ** 3
           : null,
     };
+    if (isMemoryTight(snap)) {
+      const cfg = await loadConfig(paths).catch(() => ({}));
+      if (cfg.provider === 'ollama') {
+        snap.lighterModel = pickLighterModel((await checkOllamaHealth()).models, cfg.model);
+      }
+    }
     return buildSuggestions(snap, dismissed, { limit: 4 });
   };
 

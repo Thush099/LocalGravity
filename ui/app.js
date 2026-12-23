@@ -861,6 +861,7 @@ const SUGGESTION_ICONS = {
   'network-insight': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
   'data-hog': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
   'free-ram': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" /></svg>`,
+  'lighter-model': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" /></svg>`,
 };
 
 function renderSmartAssist() {
@@ -886,7 +887,7 @@ function renderSmartAssist() {
         </div>
         <div class="smart-assist-detail">${escapeHtml(s.detail || '')}</div>
         ${
-          s.action
+          s.action || s.applyConfig
             ? `<div class="smart-assist-foot"><button type="button" class="smart-assist-action" data-run-sug="${escapeHtml(s.id)}">${escapeHtml(s.actionLabel || 'Run')}</button></div>`
             : ''
         }
@@ -4112,6 +4113,25 @@ async function refreshHealth() {
   else if (state.view === 'monitor') renderMonitor();
 }
 
+/** Switch to the model a suggestion offered and free the memory the old one was holding. */
+async function useSuggestedModel(model) {
+  const previous = state.config?.model;
+  try {
+    const res = await apiRequest('/api/models/config', { method: 'POST', body: JSON.stringify({ model }) });
+    state.config = res.config;
+    updateHeaderControls();
+    showToast(`Switched to ${model}. Change it back in Models & Settings.`);
+    // A reply in progress still needs the old model; Ollama unloads it later by itself.
+    if (previous && !state.isRunning) {
+      await apiRequest('/api/models/ollama/unload', { method: 'POST', body: JSON.stringify({ model: previous }) });
+      requestOllamaWarmup.reset();
+    }
+    await Promise.all([refreshHealth(), refreshSystemMetrics(), refreshSuggestions()]);
+  } catch (err) {
+    showToast(err.message || 'Could not switch the model');
+  }
+}
+
 async function unloadOllamaMemory() {
   try {
     showToast('Unloading resident Ollama models…');
@@ -4482,7 +4502,8 @@ function wireEvents() {
     const runBtn = e.target.closest('[data-run-sug]');
     if (runBtn) {
       const item = (state.suggestions || []).find((s) => s.id === runBtn.dataset.runSug);
-      if (item?.action) await runCapability(item.action, true);
+      if (item?.applyConfig) await useSuggestedModel(item.applyConfig.model);
+      else if (item?.action) await runCapability(item.action, true);
     }
   });
   $('#dash-speed-test')?.addEventListener('click', runSpeedTest);
