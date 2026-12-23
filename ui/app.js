@@ -983,7 +983,11 @@ function renderNetwork() {
     size: 132,
     centerLabel: usingMonth ? 'this month' : 'since launch',
   });
-  const bars = renderNetworkHistoryChart(net.history || {}, { month: net.month || '' });
+  const bars = renderNetworkHistoryChart(net.history || {}, {
+    month: net.month || '',
+    width: el.clientWidth || undefined,
+    height: 80,
+  });
   const hasTraffic = Object.values(net.history || {}).some((v) => Number(v) > 0);
   const legendNote = usingMonth
     ? ''
@@ -1374,7 +1378,7 @@ function renderScheduleWeek() {
   const chartHost = $('#schedule-week-chart');
   const kpiHost = $('#schedule-chart-kpis');
   if (chartHost) {
-    const chart = renderWeeklyScheduleChart(entries, today);
+    const chart = renderWeeklyScheduleChart(entries, today, new Date(), { width: chartHost.clientWidth });
     chartHost.innerHTML =
       chart.svg +
       (chart.totalHours === 0

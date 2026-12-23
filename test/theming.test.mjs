@@ -156,3 +156,26 @@ test('native controls follow the theme, and automatic light never leaks into a c
   assert.equal(tokensFor('light')['color-scheme'], 'light');
   assert.equal(tokensFor('dark')['color-scheme'], 'dark');
 });
+
+test('no text is set smaller than 11px', () => {
+  const small = [...styles.matchAll(/font-size: ([\d.]+)px/g)].map((m) => Number(m[1])).filter((size) => size < 11);
+  assert.deepEqual(small, []);
+});
+
+test('every css variable and animation in use is defined', () => {
+  const lib = path.join(root, 'ui', 'lib');
+  const sources = [app, ...fs.readdirSync(lib).map((file) => fs.readFileSync(path.join(lib, file), 'utf8'))].join('\n');
+  const used = new Set([...(styles + sources).matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]));
+  // Some are set per element from script: style="--tone: ..." or setProperty('--x', ...).
+  const undefinedVariables = [...used].filter((name) => !new RegExp(`${name}['"]?\\s*[:,]`).test(styles.replace(/var\([^)]*/g, '') + sources.replace(/var\([^)]*/g, '')));
+  assert.deepEqual(undefinedVariables, []);
+  const animations = [...styles.matchAll(/animation: ([\w-]+)/g)].map((m) => m[1]).filter((name) => name !== 'none');
+  assert.deepEqual(animations.filter((name) => !styles.includes(`@keyframes ${name} {`)), []);
+});
+
+test('reduced motion stops every endless animation', () => {
+  const reduced = [...styles.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join('\n');
+  const endless = [...styles.matchAll(/\n([^\n{}]+) \{[^{}]*animation: [^;]*infinite/g)].map((m) => m[1].trim());
+  assert.ok(endless.length > 3, 'the scan should find the pulsing dots');
+  assert.deepEqual(endless.filter((selector) => !reduced.includes(selector)), []);
+});

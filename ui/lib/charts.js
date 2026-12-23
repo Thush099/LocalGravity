@@ -475,12 +475,13 @@ export function renderNetworkHistoryChart(history = {}, { month = '', width = 52
     })
     .join('');
 
-  const labelDays = [1, Math.ceil(daysInMonth / 2), daysInMonth];
-  const labels = labelDays
-    .map((d) => {
-      const x = (d - 1) * (barW + gap) + barW / 2;
-      return `<text x="${x.toFixed(1)}" y="${(height - 3).toFixed(1)}" text-anchor="middle" class="net-bar-label">${d}</text>`;
-    })
+  const middleDay = Math.ceil(daysInMonth / 2);
+  const labels = [
+    { day: 1, x: 0, anchor: 'start' },
+    { day: middleDay, x: (middleDay - 1) * (barW + gap) + barW / 2, anchor: 'middle' },
+    { day: daysInMonth, x: width, anchor: 'end' },
+  ]
+    .map(({ day, x, anchor }) => `<text x="${x.toFixed(1)}" y="${(height - 3).toFixed(1)}" text-anchor="${anchor}" class="net-bar-label">${day}</text>`)
     .join('');
 
   return `<svg viewBox="0 0 ${width} ${height}" class="net-bars" role="img" aria-label="Daily network usage for ${escapeHtml(month)}">${bars}${labels}</svg>`;
@@ -489,7 +490,12 @@ export function renderNetworkHistoryChart(history = {}, { month = '', width = 52
 /**
  * Render weekly timetable focus-hour distribution SVG bar chart (Mon -> Sun).
  */
-export function renderWeeklyScheduleChart(entries = [], todayDay = new Date().getDay(), referenceDate = new Date()) {
+export function renderWeeklyScheduleChart(
+  entries = [],
+  todayDay = new Date().getDay(),
+  referenceDate = new Date(),
+  { width = 640 } = {}
+) {
   const order = [1, 2, 3, 4, 5, 6, 0];
   const shortNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const fullNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -539,7 +545,7 @@ export function renderWeeklyScheduleChart(entries = [], todayDay = new Date().ge
   const totalHours = Math.round((totalMinutes / 60) * 10) / 10;
   const busiest = totals.reduce((best, cur) => (cur.minutes > best.minutes ? cur : best), totals[0]);
 
-  const w = 640;
+  const w = Math.max(320, Number(width) || 640);
   const h = 132;
   const padTop = 22;
   const padBottom = 24;

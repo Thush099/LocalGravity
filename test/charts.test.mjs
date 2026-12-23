@@ -74,6 +74,16 @@ test('renderMultiSeriesChart draws at the size it is given, so the plot fills it
   assert.match(renderMultiSeriesChart([], { width: 0 }).svg, /viewBox="0 0 820 /);
 });
 
+test('charts drawn for a given width keep their labels at the size the stylesheet sets', () => {
+  const week = renderWeeklyScheduleChart([], 1, new Date(2026, 10, 19), { width: 540 });
+  assert.match(week.svg, /viewBox="0 0 540 132"/);
+  const month = renderNetworkHistoryChart({ '2026-11-02': 10 }, { month: '2026-11', width: 355, height: 80 });
+  assert.match(month, /viewBox="0 0 355 80"/);
+  // The first and last day sit at the edges, so their labels must open inwards.
+  assert.match(month, /<text x="0\.0"[^>]*text-anchor="start"[^>]*>1</);
+  assert.match(month, /<text x="355\.0"[^>]*text-anchor="end"[^>]*>30</);
+});
+
 test('renderMemoryDonut computes segments, swap bar, Ollama VRAM highlight, and tolerates zeros', () => {
   const zero = renderMemoryDonut({});
   assert.match(zero.svg, /0%/);
