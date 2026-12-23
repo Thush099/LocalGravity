@@ -25,6 +25,7 @@ import {
   workspaceTabLabel,
 } from './lib/workspace-tabs.js';
 import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
+import { canFoldTurn, followupsFor, stepsOf, turnStepsLabel, visibleWhenFolded } from './lib/turn-view.js';
 import { verdictHistoryChip, verifyHistoryPanelHtml } from './lib/verify-history.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
 import {
@@ -278,7 +279,7 @@ const state = {
   queuedMessages: [],
   liveAssistantMsg: null,
   displayedItems: [],
-  collapsedToolGroups: new Set(),
+  expandedToolGroups: new Set(),
   debugTreeOpen: new Set(),
   pendingApprovals: new Map(),
   contextTokens: 0,
@@ -2022,6 +2023,8 @@ function groupMessagesForDisplay(messages = []) {
       }
       if (msg.usage) currentAssistant.usage = msg.usage;
       if (msg.isError) currentAssistant.isError = true;
+      currentAssistant.truncated = Boolean(msg.truncated);
+      currentAssistant.stoppedEarly = Boolean(msg.stoppedEarly);
     } else if (msg.role === 'tool' && currentAssistant) {
       currentAssistant.rawEndIndex = i;
       const toolEntry = currentAssistant.tools.find((t) => t.id === msg.toolCallId);
@@ -2077,7 +2080,11 @@ function buildPlanHtml(item) {
   return `<div class="plan-panel"><div class="plan-head"><span>Plan</span><span class="plan-progress">${done}/${plan.length}</span></div><ul class="plan-list">${rows}</ul></div>`;
 }
 
-function buildToolBodyHtml(tool) {
+function buildToolBodyHtml(tool, compact = false) {
+  if (compact && tool.output) {
+    const gist = String(tool.output).trim().split(/\n+/).slice(0, 2).join(' · ').slice(0, 160);
+    return `<details class="tool-details"><summary>${escapeHtml(gist)}</summary><pre class="tool-body">${escapeHtml(tool.output)}</pre></details>`;
+  }
   const diff = String(tool.diff || '');
   if (diff) {
     const lines = diff.split('\n');
@@ -2139,7 +2146,8 @@ function formatToolDisplayMeta(tool) {
   return { label, subtitle };
 }
 
-function buildToolsHtml(tools = []) {
+/** `compact` shows each card as its heading and one line, for steps pinned beside a folded turn. */
+function buildToolsHtml(tools = [], { compact = false } = {}) {
   return (tools || [])
     .map((t) => {
       const { label, subtitle } = formatToolDisplayMeta(t);
@@ -2189,7 +2197,7 @@ function buildToolsHtml(tools = []) {
             </span>
             <span class="tool-head-right">${durationHtml}<span class="tool-badge ${badgeCls}">${badgeLabel}</span></span>
           </div>
-          ${buildToolBodyHtml(t)}
+          ${buildToolBodyHtml(t, compact)}
           ${permissionHintHtml(t)}
           ${thumbs}
           ${approvalHtml}
@@ -2214,29 +2222,12 @@ function formatTelemetryBadge(usage) {
   return parts.length > 0 ? `<span class="turn-telemetry">${escapeHtml(parts.join(' · '))}</span>` : '';
 }
 
-function buildFollowupChipsHtml(item, idx, isLastCompleted) {
+function buildFollowupChipsHtml(item, isLastCompleted) {
   if (!isLastCompleted || item.isStreaming || item.isError || !item.content) return '';
-  const chips = [
-    { label: 'Summarize in 3 bullets', prompt: 'Summarize the previous answer in 3 crisp bullet points.' },
-  ];
-  const toolNames = new Set((item.tools || []).map((t) => t.name));
-  if (toolNames.has('edit_file') || toolNames.has('write_file') || toolNames.has('run_command')) {
-    chips.push({ label: 'Verify & run tests', prompt: 'Verify the changes and run the relevant checks or tests cleanly.' });
-  } else {
-    chips.push({ label: 'Turn into a Skill', prompt: 'Distill this approach into a reusable SKILL.md using save_skill.' });
-  }
-  chips.push({
-    label: 'Copy reply to clipboard',
-    action: 'copy',
-    idx,
-  });
-
-  return `<div class="followup-chips">${chips
-    .map((c) =>
-      c.action === 'copy'
-        ? `<button type="button" class="followup-chip followup-copy-btn" data-idx="${idx}">${escapeHtml(c.label)}</button>`
-        : `<button type="button" class="followup-chip" data-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
-    )
+  const followups = followupsFor(item);
+  if (followups.length === 0) return '';
+  return `<div class="followup-chips">${followups
+    .map((f) => `<button type="button" class="followup-chip" data-prompt="${escapeHtml(f.prompt)}">${escapeHtml(f.label)}</button>`)
     .join('')}</div>`;
 }
 
@@ -2267,15 +2258,17 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
   const thinkingHtml = formatThinkingHtml(thinkingCombined, item.isStreaming && !item.content);
 
   const tools = item.tools || [];
-  const canFoldTools = !item.isStreaming && tools.length >= 2 && !tools.some((t) => t.status === 'wait' || t.status === 'running');
-  const isFolded = canFoldTools && state.collapsedToolGroups.has(idx);
-  const toolsSummaryHtml = canFoldTools
-    ? `<div class="tools-summary-bar">
-        <span>${tools.length} tools executed</span>
-        <button type="button" class="tools-collapse-btn" data-idx="${idx}">${isFolded ? 'Show tool details' : 'Hide tool details'}</button>
-      </div>`
+  const steps = stepsOf(item);
+  const canFold = canFoldTurn(item);
+  const isFolded = canFold && !state.expandedToolGroups.has(idx);
+  const stepsToggleHtml = canFold
+    ? `<button type="button" class="steps-toggle" data-idx="${idx}" aria-expanded="${!isFolded}">${escapeHtml(turnStepsLabel(item))}</button>`
     : '';
-  const toolsHtml = isFolded ? '' : buildToolsHtml(tools);
+  const toolsHtml = isFolded ? buildToolsHtml(steps.filter(visibleWhenFolded), { compact: true }) : buildToolsHtml(steps);
+  const cutOffHtml =
+    item.truncated && !item.isStreaming
+      ? '<div class="empty-reply-note">This reply was cut off because the model ran out of room.</div>'
+      : '';
   // The debugging tree is an explorable view of the whole turn (plan → reasoning → tools →
   // answer), toggled from the actions row and mirrored full-screen in the Artifact Canvas.
   const hasTrace = tools.length > 0 || thinkingCombined.length > 0;
@@ -2304,23 +2297,21 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
   const isSpeaking = state.speakingMessageIndex === idx;
 
   const showActions = !item.isStreaming || item.isError;
+  const hasReply = !item.isStreaming && Boolean(item.content);
+  const actionBtn = (cls, label) => `<button type="button" class="msg-action-btn ${cls}" data-idx="${idx}">${label}</button>`;
+  const moreItems = [
+    hasReply && !isSpeaking ? actionBtn('speak-reply-btn', 'Read aloud') : '',
+    hasReply ? actionBtn('fork-turn-btn', 'Branch') : '',
+    hasTrace ? actionBtn('debug-tree-btn', isTreeOpen ? 'Hide debug tree' : 'Debug tree') : '',
+    hasReply ? actionBtn('teach-skill-btn', 'Teach as skill') : '',
+    hasReply ? actionBtn('save-auto-btn', 'Save automation') : '',
+  ].join('');
   const actionsHtml = showActions
     ? `<div class="msg-actions">
-        <button type="button" class="msg-action-btn retry-turn-btn" data-idx="${idx}">Regenerate</button>
-        ${
-          hasTrace
-            ? `<button type="button" class="msg-action-btn debug-tree-btn" data-idx="${idx}">${isTreeOpen ? 'Hide debug tree' : 'Debug tree'}</button>`
-            : ''
-        }
-        ${
-          !item.isStreaming && item.content
-            ? `<button type="button" class="msg-action-btn speak-reply-btn${isSpeaking ? ' speaking' : ''}" data-idx="${idx}">${isSpeaking ? 'Stop reading' : 'Read aloud'}</button>
-               <button type="button" class="msg-action-btn copy-reply-btn" data-idx="${idx}">Copy reply</button>
-               <button type="button" class="msg-action-btn fork-turn-btn" data-idx="${idx}">Branch</button>
-               <button type="button" class="msg-action-btn teach-skill-btn" data-idx="${idx}">Teach as skill</button>
-               <button type="button" class="msg-action-btn save-auto-btn" data-idx="${idx}">Save automation</button>`
-            : ''
-        }
+        ${hasReply ? actionBtn('copy-reply-btn', 'Copy') : ''}
+        ${actionBtn('retry-turn-btn', 'Regenerate')}
+        ${isSpeaking ? actionBtn('speak-reply-btn speaking', 'Stop reading') : ''}
+        ${moreItems ? `<details class="msg-more"><summary class="msg-action-btn">More</summary><div class="msg-more-menu">${moreItems}</div></details>` : ''}
         ${formatTelemetryBadge(item.usage)}
       </div>`
     : '';
@@ -2339,13 +2330,14 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
       <div class="msg-assistant${item.isError ? ' error' : ''}">
         ${liveStatusHtml}
         <div class="assistant-identity"><span class="assistant-avatar" aria-hidden="true">L</span><span>${escapeHtml(modelLabel)}</span><span class="assistant-provider-tag">${escapeHtml(provLabel)}</span></div>
-        <div class="live-plan-slot">${buildPlanHtml(item)}</div>
-        <div class="live-thinking-slot">${thinkingHtml}</div>
-        <div class="live-tools-slot">${toolsSummaryHtml}${toolsHtml}${debugTreePanel}</div>
+        ${stepsToggleHtml}
+        <div class="live-plan-slot">${isFolded ? '' : buildPlanHtml(item)}</div>
+        <div class="live-thinking-slot">${isFolded ? '' : thinkingHtml}</div>
+        <div class="live-tools-slot">${toolsHtml}${debugTreePanel}</div>
         <div class="live-self-improved-slot">${selfImprovedHtml}</div>
-        <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content)}</div>` : ''}${blankReplyHtml}</div>
+        <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content)}</div>` : ''}${blankReplyHtml}${cutOffHtml}</div>
         ${actionsHtml}
-        ${buildFollowupChipsHtml(item, idx, isLastCompleted)}
+        ${buildFollowupChipsHtml(item, isLastCompleted)}
       </div>
     </div>`;
 }
@@ -2470,7 +2462,7 @@ function scheduleLiveUpdate() {
           }
         }
 
-        toolsSlot.innerHTML = buildToolsHtml(item.tools);
+        toolsSlot.innerHTML = buildToolsHtml(stepsOf(item));
 
         if (focusedToolId) {
           const restoredInput = toolsSlot.querySelector(`.approval-cmd-edit[data-tool-id="${CSS.escape(focusedToolId)}"]`);
@@ -2558,7 +2550,7 @@ async function runSessionSearch(query) {
 async function openSession(id) {
   const res = await apiRequest(`/api/sessions/${encodeURIComponent(id)}`);
   state.sessionSearchQuery = '';
-  state.collapsedToolGroups.clear();
+  state.expandedToolGroups.clear();
   state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
   if (state.activeSession?.id !== id) {
@@ -2588,7 +2580,7 @@ async function createNewTask() {
     }),
   });
   state.activeSession = res.session;
-  state.collapsedToolGroups.clear();
+  state.expandedToolGroups.clear();
   state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
   closeArtifactCanvas();
@@ -4664,12 +4656,20 @@ function wireEvents() {
       return;
     }
 
-    const collapseBtn = e.target.closest('.tools-collapse-btn');
-    if (collapseBtn) {
-      const idx = Number(collapseBtn.dataset.idx);
-      if (state.collapsedToolGroups.has(idx)) state.collapsedToolGroups.delete(idx);
-      else state.collapsedToolGroups.add(idx);
+    const stepsToggle = e.target.closest('.steps-toggle');
+    if (stepsToggle) {
+      const idx = Number(stepsToggle.dataset.idx);
+      if (state.expandedToolGroups.has(idx)) state.expandedToolGroups.delete(idx);
+      else state.expandedToolGroups.add(idx);
       renderMessages(false);
+      // The render replaced the button, so give keyboard users their place back.
+      $(`.steps-toggle[data-idx="${idx}"]`)?.focus();
+      return;
+    }
+
+    const moreMenu = e.target.closest('.msg-more');
+    if (moreMenu && e.target.closest('summary')) {
+      requestAnimationFrame(() => moreMenu.querySelector('.msg-more-menu')?.scrollIntoView({ block: 'nearest' }));
       return;
     }
 
@@ -4788,7 +4788,7 @@ function wireEvents() {
       return;
     }
 
-    const copyReplyBtn = e.target.closest('.copy-reply-btn, .followup-copy-btn');
+    const copyReplyBtn = e.target.closest('.copy-reply-btn');
     if (copyReplyBtn) {
       const target = state.displayedItems[Number(copyReplyBtn.dataset.idx)];
       navigator.clipboard.writeText(target?.content || '');
@@ -5549,6 +5549,13 @@ function wireEvents() {
     }
   });
 
+  // A More menu closes when something in it is chosen or the click lands elsewhere.
+  document.addEventListener('click', (e) => {
+    for (const menu of document.querySelectorAll('.msg-more[open]')) {
+      if (!menu.contains(e.target) || e.target.closest('.msg-more-menu button')) menu.open = false;
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
     // While a shortcut recording is live, the next key combo becomes the binding —
     // Esc cancels, and modifier-only presses wait for a real key.
@@ -5582,6 +5589,13 @@ function wireEvents() {
       if (!$('#modal-backdrop').classList.contains('hidden')) {
         e.preventDefault();
         closeModal();
+        return;
+      }
+      const openMore = $('.msg-more[open]');
+      if (openMore) {
+        e.preventDefault();
+        openMore.open = false;
+        openMore.querySelector('summary').focus();
         return;
       }
       // An open popover is the topmost light surface: Escape closes it and returns

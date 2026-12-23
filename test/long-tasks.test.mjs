@@ -136,6 +136,7 @@ test('reaching the step limit ends with a summary of what was done', async (t) =
   const last = session.messages.at(-1);
   assert.match(last.content, /I finished two sums; one is left\./);
   assert.match(last.content, /step limit \(3\)/i);
+  assert.equal(last.stoppedEarly, true, 'the chat can offer to continue');
   assert.ok(!session.messages.some((m) => m.role === 'user' && /step limit/i.test(m.content)), 'the internal request is not saved');
 });
 

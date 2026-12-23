@@ -834,7 +834,7 @@ export async function runAgentTurn({
 
     const progress = await summarizeProgress();
     const maxStepsMsg = `I stopped at the step limit (${maxSteps}) for one turn. Say "continue" and I will carry on.`;
-    session.messages.push({ role: 'assistant', content: progress ? `${progress}\n\n${maxStepsMsg}` : maxStepsMsg, createdAt: new Date().toISOString() });
+    session.messages.push({ role: 'assistant', content: progress ? `${progress}\n\n${maxStepsMsg}` : maxStepsMsg, stoppedEarly: true, createdAt: new Date().toISOString() });
     if (persistSession) await saveSession(session, paths);
     await Promise.all(pendingConfigSaves);
     onEvent?.({ type: 'text_delta', text: `\n\n${maxStepsMsg}` });

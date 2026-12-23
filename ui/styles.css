@@ -1046,6 +1046,8 @@ button, input, textarea, select {
 .chat-scroll {
   flex: 1;
   overflow-y: auto;
+  /* Keeps the messages lined up with the composer, which has no scrollbar. */
+  scrollbar-gutter: stable both-edges;
   padding: 24px 20px;
 }
 
@@ -1239,33 +1241,43 @@ button, input, textarea, select {
   opacity: 1;
 }
 
-.tools-summary-bar {
-  display: flex;
+/* One quiet line that opens the plan, thinking and tool output of a finished turn. */
+.steps-toggle {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 9px;
-  background: var(--bg-elevated);
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.tools-collapse-btn {
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
+  gap: 7px;
+  align-self: flex-start;
+  margin-left: -6px;
+  padding: 4px 8px 4px 6px;
+  border: none;
   border-radius: 6px;
-  padding: 2px 8px;
-  font-size: 11px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 
-.tools-collapse-btn:hover {
-  border-color: var(--border-strong);
+.steps-toggle::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms ease;
+}
+
+.steps-toggle[aria-expanded='true']::before {
+  transform: rotate(45deg);
+}
+
+.steps-toggle:hover {
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
+
 
 /* Chain-of-thought debug tree explorer (in chat and in the Artifact Canvas). */
 .debug-tree-wrap {
@@ -1531,6 +1543,11 @@ button, input, textarea, select {
   line-height: 1.66;
 }
 
+/* Unused slots would each add a gap to the column. */
+.msg-assistant > div:empty {
+  display: none;
+}
+
 .thinking-box {
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -1680,6 +1697,46 @@ button, input, textarea, select {
 .msg-action-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.msg-more {
+  position: relative;
+}
+
+.msg-more summary {
+  list-style: none;
+}
+
+.msg-more summary::-webkit-details-marker {
+  display: none;
+}
+
+.msg-more[open] summary {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.msg-more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-soft);
+  scroll-margin-bottom: 12px;
+}
+
+.msg-more-menu .msg-action-btn {
+  padding: 7px 9px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  text-align: left;
 }
 
 /* Markdown */
@@ -5212,6 +5269,11 @@ html.is-macos-native .app-shell.sidebar-collapsed #view-settings .view-header {
 .card-grid > .card {
   content-visibility: auto;
   contain-intrinsic-size: auto 150px;
+}
+
+/* That containment would cut the More menu off at the edge of its message. */
+#chat-history-items > .msg-row:has(.msg-more[open]) {
+  content-visibility: visible;
 }
 
 /* ---- Dashboard colour language -------------------------------------------
