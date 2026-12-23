@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { TOOL_DEFINITIONS } from '../backend/tools/registry.mjs';
 import { INSTANT_ACTION_IDS } from '../backend/actions.mjs';
+import { HUMAN_TOOL_META, permissionHintHtml } from '../ui/lib/tool-cards.js';
 
 /**
  * Guards against UI ↔ backend drift: the welcome-screen chips must match the
@@ -29,11 +30,9 @@ test('UI instant-action chips match the backend whitelist exactly', async () => 
   assert.deepEqual(uiIds.sort(), [...INSTANT_ACTION_IDS].sort());
 });
 
-test('every registry tool has a human-readable UI label', async () => {
-  const app = await readAppSource();
-  const block = extractBlock(app, 'const HUMAN_TOOL_META = {', '\n};');
-  const labeled = new Set([...block.matchAll(/^ {2}([a-z0-9_]+): \{/gm)].map((m) => m[1]));
-  assert.ok(labeled.size >= TOOL_DEFINITIONS.length, 'fewer labels parsed than registered tools');
+test('every registry tool has a human-readable UI label', () => {
+  const labeled = new Set(Object.keys(HUMAN_TOOL_META).filter((name) => HUMAN_TOOL_META[name].label));
+  assert.ok(labeled.size >= TOOL_DEFINITIONS.length, 'fewer labels than registered tools');
   const missing = TOOL_DEFINITIONS.map((t) => t.function.name).filter((name) => !labeled.has(name));
   assert.deepEqual(missing, [], `tools missing HUMAN_TOOL_META labels: ${missing.join(', ')}`);
 });
@@ -225,8 +224,10 @@ test('a silent assistant turn renders an explanation instead of an empty bubble'
 
 test('permission denials offer a one-click route to Privacy settings', async () => {
   const app = await readAppSource();
-  assert.match(app, /permission-note/, 'the permission hint markup is missing');
-  assert.match(app, /data-privacy-pane/, 'the permission button target is missing');
+  const hint = permissionHintHtml({ status: 'fail', output: 'Operation not permitted' });
+  assert.match(hint, /permission-note/, 'the permission hint markup is missing');
+  assert.match(hint, /data-privacy-pane/, 'the permission button target is missing');
+  assert.match(app, /closest\('\[data-privacy-pane\]'\)/, 'the permission button is not wired');
   assert.match(app, /api\/system\/privacy-pane/, 'the privacy pane endpoint is not wired');
   const css = await fs.readFile(new URL('../ui/styles.css', import.meta.url), 'utf8');
   assert.match(css, /\.permission-note \{/, 'the permission hint style is missing');
