@@ -3283,14 +3283,48 @@ button, input, textarea, select {
     grid-template-columns: 232px minmax(0, 1fr);
   }
 
+  /* One row while the names keep a usable width: long ones are cut short, and the actions
+     that also have a slash command and a palette entry step aside. */
   .workspace-header {
     flex-wrap: wrap;
     row-gap: 8px;
   }
 
+  .header-left {
+    flex: 1 1 290px;
+  }
+
   .header-controls {
-    width: 100%;
-    justify-content: flex-start;
+    flex: none;
+  }
+
+  .model-pill {
+    min-width: 0;
+  }
+
+  #active-model-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cwd-pill {
+    min-width: 72px;
+    flex-shrink: 5;
+  }
+
+  .context-meter {
+    width: 84px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  /* The bar under it shows the same share. */
+  #context-percent,
+  #compact-btn,
+  #export-chat-btn,
+  #palette-open-btn {
+    display: none;
   }
 }
 
