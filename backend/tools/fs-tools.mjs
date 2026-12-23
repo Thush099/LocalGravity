@@ -1,7 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { expandUserPath } from './safety.mjs';
+import { expandUserPath, isFolder } from './safety.mjs';
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -179,12 +179,35 @@ async function collectMissingDirs(dir) {
   return missing;
 }
 
-async function moveOneFile(source, destination, overwrite = false, baseCwd) {
-  if (!source || !destination) {
+/**
+ * Where each move would really land. A file keeps its name inside an existing folder, or a
+ * path that ends in a slash. A folder moves inside an existing one unless both share a name,
+ * which is a clash. Everything is worked out before the first move, so what the user
+ * approved is what happens.
+ */
+export function planMoves({ source, destination, moves, overwrite = false }, cwd) {
+  const items =
+    Array.isArray(moves) && moves.length > 0
+      ? moves.map((item) => normalizeMoveItem(item || {}, overwrite))
+      : [normalizeMoveItem({ source, destination, overwrite })];
+  return items.map((item) => {
+    if (!item.source || !item.destination) return { source: '', destination: '', overwrite: false };
+    const from = expandUserPath(String(item.source), cwd);
+    const to = expandUserPath(String(item.destination), cwd);
+    const replace = isTrue(item.overwrite);
+    const name = path.basename(from);
+    const sameName = path.basename(to).toLowerCase() === name.toLowerCase();
+    const goesInside = isFolder(from)
+      ? isFolder(to) && !sameName && !replace
+      : isFolder(to) || (String(item.destination).endsWith('/') && !sameName);
+    return { source: from, destination: goesInside ? path.join(to, name) : to, overwrite: replace };
+  });
+}
+
+async function moveOneFile({ source: resolvedSource, destination: resolvedDest, overwrite }, keepReplaced) {
+  if (!resolvedSource || !resolvedDest) {
     return { ok: false, output: 'move_file requires both "source" and "destination" paths.' };
   }
-  const resolvedSource = expandUserPath(String(source), baseCwd);
-  const resolvedDest = expandUserPath(String(destination), baseCwd);
   if (resolvedSource === resolvedDest) {
     return { ok: false, output: 'Source and destination are the same path.' };
   }
@@ -203,11 +226,11 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
   // On a case-insensitive volume "A.txt" -> "a.txt" resolves to the same inode.
   // Treating that as an overwrite deleted the source before renaming it.
   const sameFile = Boolean(destStat && srcStat.dev === destStat.dev && srcStat.ino === destStat.ino);
-  if (destStat && !sameFile && !isTrue(overwrite)) {
-    return { ok: false, output: `Destination already exists and overwrite=false: ${resolvedDest}` };
-  }
   if (destStat && !sameFile && (srcStat.isDirectory() || destStat.isDirectory())) {
-    return { ok: false, output: 'move_file cannot overwrite a directory; move the folder to a new destination instead.' };
+    return { ok: false, output: `Destination already exists: ${resolvedDest}. move_file cannot replace or merge folders; use another name.` };
+  }
+  if (destStat && !sameFile && !overwrite) {
+    return { ok: false, output: `Destination already exists: ${resolvedDest}. Use another name, or overwrite: true to replace it.` };
   }
   // rename(2) replaces an existing destination file atomically. Do not delete it first:
   // that destroyed the old file even when the rename then failed (a read-only source
@@ -215,6 +238,7 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
   const destDir = path.dirname(resolvedDest);
   const createdDirs = await collectMissingDirs(destDir);
   await fs.mkdir(destDir, { recursive: true });
+  const replaced = destStat && !sameFile && keepReplaced ? await keepReplaced(resolvedDest) : undefined;
   try {
     await fs.rename(resolvedSource, resolvedDest);
   } catch (err) {
@@ -223,15 +247,24 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
       await fs.cp(resolvedSource, resolvedDest, { recursive: true, force: true });
       await fs.rm(resolvedSource, { recursive: true, force: true });
     } else {
+      if (replaced) await fs.rm(replaced, { force: true });
       return { ok: false, output: `move_file failed: ${err.message}` };
     }
   }
 
   const kind = srcStat.isDirectory() ? 'folder' : 'file';
-  return { ok: true, output: `Moved ${kind} ${resolvedSource} -> ${resolvedDest}`, from: resolvedSource, to: resolvedDest, createdDirs };
+  const lost = replaced === null ? ' (the file it replaced was too large to keep, so undo cannot bring that back)' : '';
+  return {
+    ok: true,
+    output: `Moved ${kind} ${resolvedSource} -> ${resolvedDest}${lost}`,
+    from: resolvedSource,
+    to: resolvedDest,
+    createdDirs,
+    ...(replaced ? { replaced } : {}),
+  };
 }
 
-export function normalizeMoveItem(item = {}, fallbackOverwrite = false) {
+function normalizeMoveItem(item = {}, fallbackOverwrite = false) {
   return {
     source: item.source ?? item.from ?? item.src ?? item.file ?? item.path,
     destination: item.destination ?? item.to ?? item.dest ?? item.target,
@@ -239,25 +272,24 @@ export function normalizeMoveItem(item = {}, fallbackOverwrite = false) {
   };
 }
 
-export async function moveFileTool({ source, destination, moves, overwrite = false }, opts = {}) {
-  const items =
-    Array.isArray(moves) && moves.length > 0
-      ? moves.map((m) => normalizeMoveItem(m, overwrite))
-      : [normalizeMoveItem({ source, destination, overwrite })];
-
+/**
+ * `keepReplaced` saves a file about to be overwritten and returns where, or null when it is
+ * too large to keep.
+ */
+export async function moveFileTool(args, { cwd, keepReplaced } = {}) {
+  const items = planMoves(args, cwd);
   const results = [];
-  for (const item of items) {
-    results.push(await moveOneFile(item.source, item.destination, item.overwrite, opts.cwd));
-  }
+  for (const item of items) results.push(await moveOneFile(item, keepReplaced));
 
   // A single move keeps the exact shape existing callers depend on.
   if (items.length === 1) return results[0];
 
-  const moved = results.filter((r) => r.ok).map((r) => ({ from: r.from, to: r.to, createdDirs: r.createdDirs }));
+  const done = results.filter((r) => r.ok);
+  const moved = done.map(({ ok: _ok, output: _output, ...move }) => move);
   const failures = results.filter((r) => !r.ok).map((r) => r.output);
   const output = [
     `Moved ${moved.length} of ${items.length} items.`,
-    ...moved.map((m) => `  ${m.from} -> ${m.to}`),
+    ...done.map((r) => `  ${r.output}`),
     ...(failures.length ? ['', 'Failed:', ...failures.map((f) => `  - ${f}`)] : []),
   ].join('\n');
   return { ok: moved.length > 0, output, moved, failures };

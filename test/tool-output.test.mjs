@@ -22,6 +22,7 @@ test('every tool result carries text the model can read', async (t) => {
   assert.match(dirty.output, /\?\? new\.txt/);
   assert.equal(dirty.branch, 'trunk', 'existing fields stay');
 
+  await run('sqlite_query', { db_path: 'a.db', query: 'CREATE TABLE t(a)' });
   const rows = await run('sqlite_query', { db_path: 'a.db', query: 'SELECT 1 AS answer' });
   assert.match(rows.output, /"answer":1/);
 
