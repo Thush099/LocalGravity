@@ -234,16 +234,17 @@ function renderQuoteOrCallout(bqLines) {
 }
 
 const MD_CACHE_MAX = 250;
-const mdCache = new Map();
+export const mdCache = new Map();
 
 /**
  * Render Markdown safely to HTML with syntax-highlighted code blocks, artifacts, math, callouts, GFM tables, and task lists.
  */
-export function renderMarkdown(markdown) {
+export function renderMarkdown(markdown, { cache = true } = {}) {
   const src = String(markdown || '');
   if (!src.trim()) return '';
 
-  const cacheable = src.length <= 65536;
+  // A reply that is still growing would push finished ones out of the cache.
+  const cacheable = cache && src.length <= 65536;
   if (cacheable && mdCache.has(src)) {
     const cachedHtml = mdCache.get(src);
     mdCache.delete(src);

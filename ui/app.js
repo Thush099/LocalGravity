@@ -257,7 +257,8 @@ const state = {
   artifactsList: [],
   artifactDrawerOpen: false,
   editingMessageIndex: null,
-  speakingMessageIndex: null,
+  speaking: null,
+  openRequest: 0,
   voiceRecognition: null,
   isListening: false,
 };
@@ -687,6 +688,13 @@ function setStatSpark(sparkId, valueId, percent, valueLabel, values = [], color 
   }
 }
 
+/** The dashboard refreshes on a timer; leave a panel alone when it would look the same. */
+function setPanelHtml(el, html) {
+  if (el._lastHtml === html) return;
+  el._lastHtml = html;
+  el.innerHTML = html;
+}
+
 // When storage runs low, surface a prominent, actionable recovery path that
 // launches the Clean-downloads capability instead of a bare warning.
 let storageAuditText = '';
@@ -697,16 +705,16 @@ function renderStorageAlert(disk) {
   lastAlertDisk = disk;
   if (!isStorageLow(disk)) {
     el.classList.add('hidden');
-    el.innerHTML = '';
+    setPanelHtml(el, '');
     return;
   }
   const freeBytes = disk?.availableBytes ?? 0;
   const usedPercent = disk?.usedPercent ?? 0;
   el.classList.remove('hidden');
-  el.innerHTML = `<span>Storage is low — ${escapeHtml(formatBytes(freeBytes))} free (${Math.round(usedPercent)}% used). Clearing downloads is the fastest way to reclaim space.</span>
+  setPanelHtml(el, `<span>Storage is low — ${escapeHtml(formatBytes(freeBytes))} free (${Math.round(usedPercent)}% used). Clearing downloads is the fastest way to reclaim space.</span>
     <button type="button" class="secondary-btn" data-storage-audit="1">${storageAuditText ? 'Hide details' : "What's eating space?"}</button>
     <button type="button" class="primary-btn" data-clean-downloads="1">Clean downloads plan</button>
-    ${storageAuditText ? `<pre class="storage-audit-out">${escapeHtml(storageAuditText)}</pre>` : ''}`;
+    ${storageAuditText ? `<pre class="storage-audit-out">${escapeHtml(storageAuditText)}</pre>` : ''}`);
 }
 
 // Fetch the instant storage audit (read-only culprits) on demand and show it
@@ -878,7 +886,7 @@ function renderBriefing() {
   const b = state.briefing;
   if (!el) return;
   if (!b) {
-    el.textContent = 'Loading today’s briefing…';
+    setPanelHtml(el, 'Loading today’s briefing…');
     return;
   }
   if (sub) sub.textContent = `Updated ${formatClockTime(new Date(b.updatedAt))} · weather, news & email`;
@@ -911,11 +919,11 @@ function renderBriefing() {
     ? `<div class="brief-body"><span class="weather-icon" aria-hidden="true">${w.icon || ''}</span><strong>${w.temp != null ? `${w.temp}°C` : '—'}</strong> ${escapeHtml(String(w.description || ''))}${w.feelsLike != null ? ` · feels like ${w.feelsLike}°` : ''} · high ${w.high ?? '—'}° · low ${w.low ?? '—'}°${w.city ? ` · ${escapeHtml(String(w.city))}` : ''}</div>`
     : `<div class="brief-body quiet">${escapeHtml(String(w?.error || 'Weather unavailable.'))}</div>`;
 
-  el.innerHTML = `
+  setPanelHtml(el, `
     <div class="brief-cols">
       <div class="brief-col"><div class="brief-label">World news</div>${newsHtml}</div>
       <div class="brief-col"><div class="brief-label">Email today</div>${emailHtml}<div class="brief-label">Weather</div>${weatherHtml}</div>
-    </div>`;
+    </div>`);
 }
 
 function renderNetwork() {
@@ -923,7 +931,7 @@ function renderNetwork() {
   const net = state.briefing?.network;
   if (!el) return;
   if (!net) {
-    el.textContent = 'Loading network usage…';
+    setPanelHtml(el, 'Loading network usage…');
     return;
   }
   // Month-to-date per-app totals are the honest source for a "this month" ring;
@@ -955,7 +963,7 @@ function renderNetwork() {
     return '';
   })();
   const speedMbps = state.lastSpeedMbps ?? net.lastSpeedMbps ?? null;
-  el.innerHTML = `
+  setPanelHtml(el, `
     <div class="net-flex">
       ${donut.svg}
       <div class="donut-legend">${donut.legendHtml}${legendNote}</div>
@@ -966,7 +974,7 @@ function renderNetwork() {
       <div class="net-stat"><span class="k">Today</span><span class="v">${escapeHtml(formatBytes(net.todayBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Since restart</span><span class="v">${escapeHtml(formatBytes(net.sinceBootBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Live speed</span><span class="v" id="dash-live-speed">${speedMbps ? `${Math.round(speedMbps)} Mbps` : '—'}</span></div>
-    </div>`;
+    </div>`);
 }
 
 async function runSpeedTest() {
@@ -1775,20 +1783,25 @@ function closeArtifactCanvas() {
   $('#agent-split')?.classList.remove('canvas-open');
 }
 
+/** The message being read aloud is known by its chat as well as its place in it. */
+function isBeingRead(idx) {
+  return state.speaking?.index === idx && state.speaking.sessionId === state.activeSession?.id;
+}
+
 async function stopSpeakAudio() {
-  state.speakingMessageIndex = null;
+  state.speaking = null;
   await apiRequest('/api/chat/speak/stop', { method: 'POST' }).catch(() => {});
   renderMessages(false);
 }
 
 async function toggleSpeakMessage(idx, rawText) {
-  if (state.speakingMessageIndex === idx) {
+  if (isBeingRead(idx)) {
     await stopSpeakAudio();
     return;
   }
   const clean = String(rawText || '').trim();
   if (!clean) return;
-  state.speakingMessageIndex = idx;
+  state.speaking = { sessionId: state.activeSession?.id, index: idx };
   renderMessages(false);
   try {
     await apiRequest('/api/chat/speak', {
@@ -1797,7 +1810,7 @@ async function toggleSpeakMessage(idx, rawText) {
     });
     showToast('Reading reply aloud via macOS voice');
   } catch (err) {
-    state.speakingMessageIndex = null;
+    state.speaking = null;
     renderMessages(false);
     showToast(err.message || 'Could not speak reply');
   }
@@ -2002,7 +2015,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
   const modelLabel = item.usage?.model || state.config?.model || 'LocalGravity';
   const provKey = item.usage?.provider || state.config?.provider || 'ollama';
   const provLabel = provKey === 'ollama' ? 'Local' : state.presets?.[provKey]?.label?.split(' ')[0] || provKey;
-  const isSpeaking = state.speakingMessageIndex === idx;
+  const isSpeaking = isBeingRead(idx);
 
   const showActions = !item.isStreaming || item.isError;
   const hasReply = !item.isStreaming && Boolean(item.content);
@@ -2043,7 +2056,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
         <div class="live-thinking-slot">${isFolded ? '' : thinkingHtml}</div>
         <div class="live-tools-slot">${toolsHtml}${debugTreePanel}</div>
         <div class="live-self-improved-slot">${selfImprovedHtml}</div>
-        <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content)}</div>` : ''}${blankReplyHtml}${cutOffHtml}</div>
+        <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content, { cache: !item.isStreaming })}</div>` : ''}${blankReplyHtml}${cutOffHtml}</div>
         ${actionsHtml}
         ${buildFollowupChipsHtml(item, isLastCompleted)}
       </div>
@@ -2136,20 +2149,32 @@ function scheduleLiveUpdate() {
       phaseEl.textContent = livePhaseLabel(item, model, isWarming);
     }
 
+    const now = performance.now();
+    let isBehind = false;
+
     const thinkingCombined = (item.thinking || []).join('').trim();
     if (item._lastThinkingRendered !== thinkingCombined) {
-      item._lastThinkingRendered = thinkingCombined;
       const thinkSlot = liveRow.querySelector('.live-thinking-slot');
-      if (thinkSlot) {
-        thinkSlot.innerHTML = formatThinkingHtml(thinkingCombined, !item.content);
+      if (!shouldRenderStreamingMarkdown(item._lastThinkingRenderAt, now)) {
+        isBehind = true;
+      } else if (thinkSlot) {
+        item._lastThinkingRendered = thinkingCombined;
+        item._lastThinkingRenderAt = now;
+        const wasOpen = thinkSlot.querySelector('.thinking-box')?.open;
+        const scrollTop = thinkSlot.querySelector('.thinking-content')?.scrollTop;
+        thinkSlot.innerHTML = formatThinkingHtml(thinkingCombined, wasOpen ?? !item.content);
+        const content = thinkSlot.querySelector('.thinking-content');
+        if (content && scrollTop) content.scrollTop = scrollTop;
       }
     }
 
+    // Output from a running command goes straight into its own card further down.
+    const isStreamingOutput = (t) => t.status === 'running' && Boolean(t.output) && !t.diff;
     const toolsSig = JSON.stringify(
       (item.tools || []).map((t) => [
         t.id,
         t.status,
-        t.output?.length || 0,
+        isStreamingOutput(t) ? 0 : t.output?.length || 0,
         t.diff?.length || 0,
         t.images?.length || 0,
         Boolean(t.approval),
@@ -2184,6 +2209,10 @@ function scheduleLiveUpdate() {
         }
       }
     }
+    for (const t of (item.tools || []).filter(isStreamingOutput)) {
+      const output = liveRow.querySelector('.live-tools-slot')?.querySelector(`[data-card-tool-id="${CSS.escape(t.id)}"] .tool-body`);
+      if (output && output.textContent !== t.output) output.textContent = t.output;
+    }
 
     const planSig = JSON.stringify(item.plan || []);
     if (item._lastPlanSig !== planSig) {
@@ -2209,19 +2238,20 @@ function scheduleLiveUpdate() {
       }
     }
 
-    const now = performance.now();
-    if (
-      item._lastContentRendered !== item.content &&
-      shouldRenderStreamingMarkdown(item._lastMarkdownRenderAt, now)
-    ) {
+    if (item._lastContentRendered !== item.content && !shouldRenderStreamingMarkdown(item._lastMarkdownRenderAt, now)) {
+      isBehind = true;
+    } else if (item._lastContentRendered !== item.content) {
       item._lastContentRendered = item.content;
       item._lastMarkdownRenderAt = now;
       const mdSlot = liveRow.querySelector('.live-md-slot');
       if (mdSlot) {
-        mdSlot.innerHTML = item.content ? `<div class="md-body">${renderMarkdown(item.content)}</div>` : '';
+        mdSlot.innerHTML = item.content ? `<div class="md-body">${renderMarkdown(item.content, { cache: false })}</div>` : '';
       }
     }
 
+    // Without this, words that arrive just after a redraw wait for the next event.
+    clearTimeout(state.catchUpTimer);
+    if (isBehind) state.catchUpTimer = setTimeout(scheduleLiveUpdate, 100);
     scrollToBottomIfPinned(false);
   });
 }
@@ -2258,7 +2288,10 @@ async function runSessionSearch(query) {
 }
 
 async function openSession(id) {
+  const request = ++state.openRequest;
   const res = await apiRequest(`/api/sessions/${encodeURIComponent(id)}`);
+  // Another chat was clicked while this one was loading.
+  if (request !== state.openRequest) return;
   state.sessionSearchQuery = '';
   state.expandedToolGroups.clear();
   state.debugTreeOpen.clear();
@@ -2289,6 +2322,7 @@ async function createNewTask() {
       mode: $('#composer-mode-select')?.value || 'auto',
     }),
   });
+  state.openRequest += 1;
   state.activeSession = res.session;
   state.expandedToolGroups.clear();
   state.debugTreeOpen.clear();
@@ -2585,6 +2619,7 @@ async function sendPrompt(overridePayload = null) {
       },
       (evt) => {
         if (!state.liveAssistantMsg) return;
+        state.streamStalled = false;
         applyRunEvent(state.liveAssistantMsg, evt);
         if (evt.type === 'warning') {
           showToast(evt.message || 'A setting could not be saved.');
