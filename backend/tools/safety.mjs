@@ -10,7 +10,6 @@ const READONLY_VERBS = new Set([
   'pwd',
   'whoami',
   'id',
-  'date',
   'df',
   'du',
   'which',
@@ -47,9 +46,9 @@ const SAFE_GIT_BRANCH_FLAGS = new Set([
 ]);
 const SAFE_OLLAMA_SUBVERBS = new Set(['list', 'ps', 'show', '--version']);
 const SIPS_READ_FLAGS = new Set(['-g', '--getProperty', '-X', '--xml', '-1', '--oneLine']);
-// `--output=<file>` writes the patch to disk, and `--ext-diff` / `--textconv` run helpers
-// named by the repository. Git also accepts any unambiguous shortening of a long flag.
-const GIT_WRITE_OR_EXEC_FLAGS = ['--output', '--ext-diff', '--textconv'];
+// `--output=<file>` writes the patch to disk, `--ext-diff` / `--textconv` run helpers named
+// by the repository, and `--submodule` runs git again inside another one. Git also accepts any unambiguous shortening of a long flag.
+const GIT_WRITE_OR_EXEC_FLAGS = ['--output', '--ext-diff', '--textconv', '--submodule'];
 const FIND_READ_FLAGS =
   /^-(?:i?name|i?path|i?wholename|i?regex|i?lname|type|size|empty|[amcB](?:time|min)|[acm]?newer|newer[aBcm][aBcmt]|maxdepth|mindepth|depth|d|print0?|ls|prune|quit|not|and|or|a|o|user|group|uid|gid|nouser|nogroup|perm|links|inum|samefile|flags|xattr|xattrname|true|false|follow|mount|xdev|[HLPEXsx]+|\d.*)$/;
 const FFPROBE_READ_FLAGS =
@@ -257,38 +256,89 @@ function hasFlagWildcard(args) {
 
 const onlyFlags = (args, allowed) => args.every(({ text }) => !text.startsWith('-') || allowed.test(text));
 
-// Settings that make git itself start a program while it only reads.
-const GIT_PROGRAM_SETTING = /(?:^|\])[ \t]*(?:external|command|textconv|clean|smudge|process|program)[ \t]*(?:=|$)|\[include/im;
+// Settings that make git itself start a program while it only reads. A partial clone is
+// here because reading a missing object fetches it with the program the remote names.
+const GIT_PROGRAM_SETTING =
+  /(?:^|\])[ \t]*(?:external|command|textconv|clean|smudge|process|program|uploadpack|partialclone|promisor|vcs)[ \t]*(?:=|$)|(?:^|\])[ \t]*submodule[ \t]*=[ \t]*"?diff|\[include|[\w-]::/im;
+// The file mode an index stores for another repository, such as a submodule.
+const GITLINK_MODE = 0xe000;
+
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/** Paths of the other repositories an index records, or null when it cannot be read here. */
+function indexedRepositories(gitDir) {
+  let index;
+  try {
+    index = fs.readFileSync(path.join(gitDir, 'index'));
+  } catch {
+    return [];
+  }
+  try {
+    if (fs.readdirSync(gitDir).some((name) => name.startsWith('sharedindex.'))) return null;
+    const mode = Buffer.alloc(4);
+    mode.writeUInt32BE(GITLINK_MODE);
+    if (!index.includes(mode)) return [];
+    // Version 4 shortens names, and SHA-256 repositories use longer entries.
+    if (index.readUInt32BE(4) > 3 || /objectformat/i.test(readText(path.join(gitDir, 'config')))) return null;
+    const found = [];
+    let at = 12;
+    for (let left = index.readUInt32BE(8); left > 0; left--) {
+      const nameAt = at + (index.readUInt16BE(at + 60) & 0x4000 ? 64 : 62);
+      const end = index.indexOf(0, nameAt);
+      if (end === -1) return null;
+      if (index.readUInt32BE(at + 24) === GITLINK_MODE) found.push(index.toString('utf8', nameAt, end));
+      at += Math.ceil((end - at + 1) / 8) * 8;
+    }
+    return found;
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Whether the repository around `cwd` names a program in its own settings or has the hook
- * git runs after refreshing the index. An unpacked archive can carry both, and then even
- * `git status` would run them.
+ * Whether the repository at exactly `dir` names a program in its settings, has the hook git
+ * runs after refreshing the index, or records another repository that does: git status and
+ * diff look inside those and follow their settings too. Anything unclear counts as yes.
+ */
+function repositoryRunsPrograms(dir, depth = 0) {
+  const dotGit = path.join(dir, '.git');
+  // A folder can itself be a bare repository, with its settings beside its files.
+  const bare = fs.existsSync(path.join(dir, 'HEAD')) && fs.existsSync(path.join(dir, 'objects'));
+  if (!bare && !fs.existsSync(dotGit)) return false;
+  if (depth > 8) return true;
+  const link = bare ? '' : readText(dotGit).match(/^gitdir:\s*(.+)$/m)?.[1];
+  const gitDir = bare ? dir : link ? path.resolve(dir, link.trim()) : dotGit;
+  const commonDir = path.resolve(gitDir, readText(path.join(gitDir, 'commondir')).trim());
+  const settings = `${readText(path.join(commonDir, 'config'))}\n${readText(path.join(gitDir, 'config.worktree'))}`;
+  if (GIT_PROGRAM_SETTING.test(settings)) return true;
+
+  const values = (key) =>
+    [...settings.matchAll(new RegExp(`(?:^|\\])[ \\t]*${key}[ \\t]*=[ \\t]*(.*)$`, 'gim'))].map((match) => match[1].trim());
+  if (values('fsmonitor').some((value) => !/^(?:true|false)$/i.test(value))) return true;
+  const hooks = values('hookspath');
+  const worktrees = values('worktree');
+  if ([...hooks, ...worktrees].some((value) => /["\\;#]/.test(value))) return true;
+  const tops = worktrees.length > 0 ? worktrees.map((value) => path.resolve(gitDir, value)) : [dir];
+  const hookDirs = hooks.length > 0 ? tops.flatMap((top) => hooks.map((value) => expandUserPath(value, top))) : [path.join(commonDir, 'hooks')];
+  if (hookDirs.some((hookDir) => fs.existsSync(path.join(hookDir, 'post-index-change')))) return true;
+
+  const inside = indexedRepositories(gitDir);
+  return !inside || inside.some((name) => tops.some((top) => repositoryRunsPrograms(path.join(top, name), depth + 1)));
+}
+
+/**
+ * Whether git, run in `cwd`, could start a program just by reading. An unpacked archive can
+ * carry such settings, and git skips a broken inner repository, so every level is checked.
  */
 function gitRepoRunsPrograms(cwd) {
-  const read = (file) => {
-    try {
-      return fs.readFileSync(file, 'utf8');
-    } catch {
-      return '';
-    }
-  };
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    const dotGit = path.join(dir, '.git');
-    // A folder can itself be a bare repository, with its settings beside its files.
-    const bare = fs.existsSync(path.join(dir, 'HEAD')) && fs.existsSync(path.join(dir, 'objects'));
-    if (bare || fs.existsSync(dotGit)) {
-      const link = bare ? '' : read(dotGit).match(/^gitdir:\s*(.+)$/m)?.[1];
-      const gitDir = bare ? dir : link ? path.resolve(dir, link.trim()) : dotGit;
-      const commonDir = path.resolve(gitDir, read(path.join(gitDir, 'commondir')).trim());
-      const settings = `${read(path.join(commonDir, 'config'))}\n${read(path.join(gitDir, 'config.worktree'))}`;
-      const setting = (key) => settings.match(new RegExp(`(?:^|\\])[ \\t]*${key}[ \\t]*=[ \\t]*(.*)$`, 'im'))?.[1].trim();
-      const monitor = setting('fsmonitor');
-      if (GIT_PROGRAM_SETTING.test(settings) || (monitor && !/^(?:true|false)$/i.test(monitor))) return true;
-      const hooksPath = setting('hookspath');
-      const hooksDir = hooksPath ? expandUserPath(hooksPath, dir) : path.join(commonDir, 'hooks');
-      if (fs.existsSync(path.join(hooksDir, 'post-index-change'))) return true;
-    }
+    if (repositoryRunsPrograms(dir)) return true;
     if (dir === path.dirname(dir)) return false;
   }
 }
@@ -350,6 +400,19 @@ const RESTRICTED_VERBS = {
     onlyFlags(args, SYSCTL_READ_FLAGS) && !args.some((word) => word.text.includes('=') || word.glob !== -1)
       ? null
       : 'Changing a system setting requires approval.',
+  date: (args) => {
+    const texts = args.map(({ text }) => text);
+    let isDryRun = false;
+    let at = 0;
+    // Options end at the first plain word, which would be the new time.
+    for (; /^-[^-]/.test(texts[at] || ''); at++) {
+      const flags = /^-([ujR]*)(?:([Irvf])(.*))?$/.exec(texts[at]);
+      if (!flags) return 'Setting the clock requires approval.';
+      isDryRun ||= flags[1].includes('j');
+      if (/[rvf]/.test(flags[2] || '') && !flags[3]) at++;
+    }
+    return isDryRun || texts.slice(at).every((text) => text.startsWith('+')) ? null : 'Setting the clock requires approval.';
+  },
   ps: (args) => (args.some(showsEnvironment) ? 'Process environments can hold secrets, so this requires approval.' : null),
 };
 

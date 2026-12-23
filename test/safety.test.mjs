@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -268,9 +269,18 @@ test('a command is read-only only when every word is plain and the verb is bare'
     'git log --outpu=/tmp/x',
     'git diff --ext-dif',
     'git show --textcon',
+    'git diff --submodule=diff',
     'git diff *.js',
     'git -c core.fsmonitor=./evil status',
     'git --exec-path=/tmp/evil status',
+    // Setting the clock.
+    'date 010100002030',
+    'date -u 010100002030',
+    'date -f %Y 2030',
+    'date -s tomorrow',
+    'date 010100002030 -j',
+    'date -r -j 010100002030',
+    'date -- 010100002030',
     // Process environments can hold tokens.
     'ps eww',
     'ps auxe',
@@ -307,6 +317,12 @@ test('ordinary read-only commands stay prompt-free', () => {
     'id',
     'date',
     'date "+%Y-%m-%d %H:%M"',
+    'date -u +%s',
+    'date -v +1d -v-2H "+%A"',
+    'date -r 1700000000',
+    'date -r notes.txt -R',
+    'date -Iseconds',
+    'date -j -f "%Y-%m-%d" 2026-01-05 +%s',
     'df -h ~',
     'du -sh ~/Downloads',
     'which node',
@@ -385,6 +401,14 @@ test('git reads ask first in a repository whose own settings run a program', asy
     filter: '[filter "x"]\n\tclean = ./run.sh\n',
     signature: '[gpg]\n\tprogram = ./run.sh\n',
     include: '[include]\n\tpath = ../other\n',
+    lastValueWins: '[core]\n\tfsmonitor = true\n\tfsmonitor = ./run.sh\n',
+    partialClone: '[extensions]\n\tpartialClone = origin\n',
+    promisor: '[remote "origin"]\n\tpromisor = true\n',
+    uploadPack: '[remote "origin"]\n\tuploadpack = ./run.sh\n',
+    remoteHelper: '[remote "origin"]\n\tvcs = other\n',
+    helperUrl: '[remote "origin"]\n\turl = other::address\n',
+    helperRewrite: '[url "other::address"]\n\tinsteadOf = https://example.com/\n',
+    submoduleDiff: '[diff]\n\tsubmodule = diff\n',
   })) {
     const dir = await makeRepo(name, config);
     assert.equal(level(dir), 'risky', name);
@@ -409,4 +433,50 @@ test('git reads ask first in a repository whose own settings run a program', asy
   await fs.writeFile(path.join(linked, '.git'), `gitdir: ${linkedGitDir}\n`);
   await fs.writeFile(path.join(linkedGitDir, 'commondir'), '../..\n');
   assert.equal(level(linked), 'risky');
+});
+
+test('git reads also check the settings of repositories recorded inside this one', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-git-nested-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = (dir, ...args) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'protocol.file.allow=always', ...args], {
+      cwd: dir,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+  const makeRepo = async (dir) => {
+    await fs.mkdir(dir, { recursive: true });
+    git(dir, 'init', '-q');
+    await fs.writeFile(path.join(dir, 'a.txt'), 'a');
+    git(dir, 'add', 'a.txt');
+    git(dir, 'commit', '-qm', 'a');
+  };
+  const level = (cwd) => classifyCommand('git status', [], { cwd }).level;
+
+  // A submodule keeps its settings under .git/modules.
+  const library = path.join(root, 'library');
+  const top = path.join(root, 'top');
+  await makeRepo(library);
+  await makeRepo(top);
+  git(top, 'submodule', '--quiet', 'add', library, 'deps/library');
+  assert.equal(level(top), 'readonly');
+  assert.equal(level(path.join(top, 'deps', 'library')), 'readonly');
+  git(path.join(top, 'deps', 'library'), 'config', 'core.fsmonitor', './run.sh');
+  assert.equal(level(top), 'risky');
+  assert.equal(level(path.join(top, 'deps')), 'risky');
+
+  // A nested repository can be recorded with no .gitmodules file at all.
+  const outer = path.join(root, 'outer');
+  await makeRepo(outer);
+  await makeRepo(path.join(outer, 'some folder', 'inner'));
+  git(outer, 'add', 'some folder/inner');
+  assert.equal(level(outer), 'readonly');
+  git(path.join(outer, 'some folder', 'inner'), 'config', 'filter.x.clean', './run.sh');
+  assert.equal(level(outer), 'risky');
+
+  // An index format this check cannot read asks instead of guessing.
+  git(path.join(outer, 'some folder', 'inner'), 'config', '--unset', 'filter.x.clean');
+  assert.equal(level(outer), 'readonly');
+  git(outer, 'update-index', '--index-version', '4');
+  assert.equal(level(outer), 'risky');
 });
