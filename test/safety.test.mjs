@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { classifyCommand, classifyFileWrite } from '../backend/tools/safety.mjs';
@@ -180,4 +181,232 @@ test('batch move_file approvals list every source and destination', async () => 
     ).decision,
     'ask'
   );
+});
+
+test('a command is read-only only when every word is plain and the verb is bare', () => {
+  const mustAsk = [
+    // Flags spelled so that only the shell can see them.
+    'find ~/Documents -de""lete',
+    "find ~/Documents -de''lete",
+    'find ~/Documents "-del"ete',
+    'find ~/Documents -de\\lete',
+    'find ~/Documents -{delete,print}',
+    'find ~/Documents {-delete,-print}',
+    "find ~/Documents $'-delete'",
+    "find ~/Documents $'\\x2ddelete'",
+    'find ~/Documents $FLAG',
+    'find ~/Documents ${FLAG}',
+    'find ~/Documents -\\\ndelete',
+    'find ~/Documents -fprint /tmp/out',
+    'find * -name notes',
+    // Programs that only share a name with a read-only one.
+    './ls',
+    '../bin/cat notes.txt',
+    '/tmp/evil/cat notes.txt',
+    '~/bin/ls',
+    '$HOME/bin/ls',
+    'l{s,s}',
+    '=ls',
+    // Expansions that can run code.
+    "ls .(e:'touch pwned':)",
+    "ls *(e:'touch pwned':)",
+    "ls [a-z](e:'touch pwned':)",
+    'ls *(+cmd)',
+    "ls ${(e):-'$(touch pwned)'}",
+    'ls "${(e)PAYLOAD}"',
+    'ls $(touch pwned)',
+    'ls "$(touch pwned)"',
+    'ls `touch pwned`',
+    'ls "`touch pwned`"',
+    'ls $((1+1))',
+    'ls $[1+1]',
+    'cat <(touch pwned)',
+    'cat =(touch pwned)',
+    'cat >(touch pwned)',
+    'cat =ls',
+    'cat ""=ls',
+    'cat ~\u00a0',
+    // Redirection, chaining and new lines.
+    'cat a.txt > b.txt',
+    'cat a.txt >> b.txt',
+    'cat a.txt >| b.txt',
+    'cat a.txt &> b.txt',
+    '> notes.txt',
+    'cat < a.txt',
+    'cat <<< text',
+    'ls & touch pwned',
+    'ls ; touch pwned',
+    'ls || touch pwned',
+    'ls\ntouch pwned',
+    'ls \\\n; touch pwned',
+    'ls {fd}>out.txt',
+    // Prefixes that change what runs.
+    'FOO=bar ls',
+    'PATH=/tmp/evil ls',
+    'env ls',
+    'command ls',
+    'builtin ls',
+    'exec ls',
+    'noglob ls',
+    'nohup ls',
+    'time ls',
+    'sudo ls',
+    '! ls',
+    'xargs ls',
+    // Read-only verbs with flags that write, set or fetch.
+    'ffprobe -o out.txt clip.mp4',
+    'ffprobe -report clip.mp4',
+    'ffprobe -f lavfi -i "color,metadata=print:file=out.txt"',
+    'ffprobe http://127.0.0.1:8080/',
+    'ffprobe -i https://example.com/a.mp4',
+    'mdls -plist out.plist photo.jpg',
+    'file -C -m magic',
+    'file --compile -m magic',
+    'sysctl -w kern.maxfiles=10',
+    'sysctl kern.maxfiles=10',
+    'sips -g pixelWidth * -Z 10',
+    'git log --outpu=/tmp/x',
+    'git diff --ext-dif',
+    'git show --textcon',
+    'git diff *.js',
+    'git -c core.fsmonitor=./evil status',
+    'git --exec-path=/tmp/evil status',
+    // Process environments can hold tokens.
+    'ps eww',
+    'ps auxe',
+    'ps -E',
+    'ps -p 1 -wwE',
+    // Unfinished quoting and invisible characters.
+    'ls "unfinished',
+    "ls 'unfinished",
+    'ls \\',
+    'ls\u00a0-la',
+    'ls \u0000',
+  ];
+  for (const command of mustAsk) {
+    assert.notEqual(classifyCommand(command).level, 'readonly', `must not auto-run: ${JSON.stringify(command)}`);
+  }
+});
+
+test('ordinary read-only commands stay prompt-free', () => {
+  const mustRun = [
+    'ls',
+    'ls -la ~/Downloads',
+    'ls ~',
+    'ls *.txt',
+    'ls "My Folder"',
+    'ls My\\ Folder',
+    "ls 'a;b & c'",
+    'ls "a (copy).txt"',
+    'ls $HOME',
+    'ls "$HOME/Desktop"',
+    'ls "${HOME}/Desktop"',
+    'ls file#1.txt',
+    'pwd',
+    'whoami',
+    'id',
+    'date',
+    'date "+%Y-%m-%d %H:%M"',
+    'df -h ~',
+    'du -sh ~/Downloads',
+    'which node',
+    'whereis git',
+    'stat notes.txt',
+    'file photo.jpg',
+    'wc -l notes.txt',
+    'head -n 20 notes.txt',
+    'tail -50 server.log',
+    'cat README.md',
+    'cat résumé.txt',
+    'sw_vers',
+    'uname -a',
+    'uptime',
+    'system_profiler SPHardwareDataType',
+    'sysctl hw.memsize',
+    'sysctl -n machdep.cpu.brand_string',
+    'ps aux',
+    'ps -ef',
+    'ps -axo pid,rss,comm',
+    'ps -o etime -p 1',
+    'ollama list',
+    'git status',
+    'git status -s',
+    'git log --oneline -10',
+    'git log --author="Jane Doe" --since="2 weeks ago"',
+    'git diff HEAD~1',
+    'git diff --text',
+    'git diff -- *.js',
+    'git show HEAD^:README.md',
+    'git branch -a',
+    'sips -g pixelWidth -g pixelHeight photo.jpg',
+    'sips -g pixelWidth *.jpg',
+    'ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 clip.mp4',
+    'ffprobe -hide_banner -show_format -show_streams -print_format json "my clip.mp4"',
+    'find . -name "*.js" -type f',
+    'find ~/Downloads -mtime -7 -size +10M',
+    'find . \\( -name a -o -name b \\) -print',
+    'find . ! -name "*.md" -maxdepth 2',
+    'find . -name "*-exec-notes*"',
+    'mdfind "kMDItemKind == \'PDF document\'"',
+    'mdls -name kMDItemWhereFroms photo.jpg',
+  ];
+  for (const command of mustRun) {
+    const verdict = classifyCommand(command);
+    assert.equal(verdict.level, 'readonly', `should auto-run: ${command} (${verdict.reason})`);
+  }
+});
+
+test('git reads ask first in a repository whose own settings run a program', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-git-gate-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const makeRepo = async (name, config) => {
+    const dir = path.join(root, name);
+    await fs.mkdir(path.join(dir, '.git', 'hooks'), { recursive: true });
+    await fs.mkdir(path.join(dir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.git', 'config'), config);
+    return dir;
+  };
+  const level = (cwd, command = 'git status') => classifyCommand(command, [], { cwd }).level;
+
+  const plain = await makeRepo(
+    'plain',
+    '[core]\n\tbare = false\n\tfsmonitor = true\n\thooksPath = .husky\n[remote "origin"]\n\turl = git@example.com:a/external.git\n[branch "clean"]\n\tremote = origin\n'
+  );
+  assert.equal(level(plain), 'readonly');
+  assert.equal(level(path.join(plain, 'src')), 'readonly');
+  assert.equal(level(root), 'readonly', 'outside a repository');
+
+  for (const [name, config] of Object.entries({
+    fsmonitor: '[core]\n\tfsmonitor = ./run.sh\n',
+    sameLine: '[core] FSMonitor=./run.sh\n',
+    external: '[diff]\n\texternal = ./run.sh\n',
+    driver: '[diff "x"]\n\tcommand = ./run.sh\n',
+    textconv: '[diff "x"]\n\ttextconv = ./run.sh\n',
+    filter: '[filter "x"]\n\tclean = ./run.sh\n',
+    signature: '[gpg]\n\tprogram = ./run.sh\n',
+    include: '[include]\n\tpath = ../other\n',
+  })) {
+    const dir = await makeRepo(name, config);
+    assert.equal(level(dir), 'risky', name);
+    assert.equal(level(path.join(dir, 'src'), 'git diff'), 'risky', `${name} from a subfolder`);
+  }
+  // Git skips a .git folder that is not a repository and uses the one above it.
+  await fs.mkdir(path.join(root, 'fsmonitor', 'src', '.git'));
+  assert.equal(level(path.join(root, 'fsmonitor', 'src')), 'risky');
+
+  // A hook that git runs when a read refreshes the index.
+  await fs.writeFile(path.join(plain, '.git', 'hooks', 'post-index-change'), '#!/bin/sh\n');
+  assert.equal(level(plain), 'readonly', 'hooksPath points elsewhere');
+  await fs.mkdir(path.join(plain, '.husky'));
+  await fs.writeFile(path.join(plain, '.husky', 'post-index-change'), '#!/bin/sh\n');
+  assert.equal(level(plain), 'risky');
+
+  // A linked worktree keeps its settings in the main repository.
+  const linked = path.join(root, 'linked');
+  const linkedGitDir = path.join(root, 'fsmonitor', '.git', 'worktrees', 'linked');
+  await fs.mkdir(linked);
+  await fs.mkdir(linkedGitDir, { recursive: true });
+  await fs.writeFile(path.join(linked, '.git'), `gitdir: ${linkedGitDir}\n`);
+  await fs.writeFile(path.join(linkedGitDir, 'commondir'), '../..\n');
+  assert.equal(level(linked), 'risky');
 });
