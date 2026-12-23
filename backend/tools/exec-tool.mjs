@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { expandUserPath } from './safety.mjs';
 
-function buildShellEnv(baseEnv = process.env) {
+/** The environment for commands the model starts, without the token to our own server. */
+export function buildShellEnv({ AUTH_TOKEN: _token, ...baseEnv } = process.env) {
   const curPath = baseEnv.PATH || '/usr/bin:/bin:/usr/sbin:/sbin';
   const fullPath = curPath.includes('/opt/homebrew/bin')
     ? curPath

@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expandUserPath } from './safety.mjs';
@@ -7,6 +8,12 @@ function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/** Read a yes/no argument: a model may send "false" as text, which is truthy in JS. */
+function isTrue(value, fallback = false) {
+  if (value === undefined || value === null || value === '') return fallback;
+  return value === true || /^(?:true|1|yes)$/i.test(String(value));
 }
 
 export function buildCompactDiff(oldText, newText, filePath) {
@@ -117,8 +124,19 @@ export async function readFileTool({ path: filePath, start_line = 1, end_line },
   };
 }
 
-export async function writeFileTool({ path: filePath, content, overwrite = true }, opts = {}) {
+/** The text a content argument stands for; a model may send JSON as an object. */
+export function fileText(content) {
+  return content && typeof content === 'object' ? `${JSON.stringify(content, null, 2)}\n` : String(content ?? '');
+}
+
+export async function writeFileTool({ path: filePath, content, overwrite }, opts = {}) {
   const resolved = expandUserPath(filePath, opts.cwd);
+  if (content === undefined || content === null) {
+    return {
+      ok: false,
+      output: `write_file needs "content"; nothing was written to ${resolved}. Send the full text, or content: "" for an empty file.`,
+    };
+  }
   let oldContent = '';
   let existed = false;
   try {
@@ -127,11 +145,11 @@ export async function writeFileTool({ path: filePath, content, overwrite = true 
   } catch {
     existed = false;
   }
-  if (existed && !overwrite) {
+  if (existed && !isTrue(overwrite, true)) {
     return { ok: false, output: `File already exists and overwrite=false: ${resolved}` };
   }
   await fs.mkdir(path.dirname(resolved), { recursive: true });
-  const nextContent = String(content ?? '');
+  const nextContent = fileText(content);
   await fs.writeFile(resolved, nextContent, 'utf8');
   const diff = buildCompactDiff(oldContent, nextContent, resolved);
   return {
@@ -185,7 +203,7 @@ async function moveOneFile(source, destination, overwrite = false, baseCwd) {
   // On a case-insensitive volume "A.txt" -> "a.txt" resolves to the same inode.
   // Treating that as an overwrite deleted the source before renaming it.
   const sameFile = Boolean(destStat && srcStat.dev === destStat.dev && srcStat.ino === destStat.ino);
-  if (destStat && !sameFile && !overwrite) {
+  if (destStat && !sameFile && !isTrue(overwrite)) {
     return { ok: false, output: `Destination already exists and overwrite=false: ${resolvedDest}` };
   }
   if (destStat && !sameFile && (srcStat.isDirectory() || destStat.isDirectory())) {
@@ -245,98 +263,133 @@ export async function moveFileTool({ source, destination, moves, overwrite = fal
   return { ok: moved.length > 0, output, moved, failures };
 }
 
-function tryWhitespaceNormalizedReplace(original, target, replacement) {
-  const origLines = original.split(/\r?\n/);
-  const targetLines = String(target || '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l, idx, arr) => !(idx === 0 && !l) && !(idx === arr.length - 1 && !l));
+const indentOf = (line) => /^[ \t]*/.exec(line)[0];
 
-  if (targetLines.length === 0) return null;
-
-  for (let i = 0; i <= origLines.length - targetLines.length; i++) {
-    let matches = true;
-    for (let j = 0; j < targetLines.length; j++) {
-      if (origLines[i + j].trim() !== targetLines[j]) {
-        matches = false;
-        break;
-      }
-    }
-    if (matches) {
-      const before = origLines.slice(0, i);
-      const after = origLines.slice(i + targetLines.length);
-      return [...before, String(replacement ?? ''), ...after].join('\n');
-    }
+/**
+ * Find a target whose lines match apart from the spaces around them, and replace it with
+ * the file's own indentation. Returns the updated text, or how many places matched when it
+ * was not exactly one, or `indentation: true` when the indents do not line up.
+ */
+function replaceLoosely(original, target, replacement) {
+  const lines = original.split('\n');
+  let wanted = target.split(/\r?\n/);
+  let next = replacement.split(/\r?\n/);
+  // A blank first or last line in the target is only how the model quoted it.
+  if (!wanted[0].trim()) {
+    wanted = wanted.slice(1);
+    if (next.length > 1 && !next[0].trim()) next = next.slice(1);
   }
-  return null;
+  if (wanted.length > 1 && !wanted.at(-1).trim()) {
+    wanted = wanted.slice(0, -1);
+    if (next.length > 1 && !next.at(-1).trim()) next = next.slice(0, -1);
+  }
+  if (!wanted.some((line) => line.trim())) return { places: 0 };
+
+  const starts = [];
+  for (let i = 0; i <= lines.length - wanted.length; i++) {
+    if (wanted.every((line, j) => lines[i + j].trim() === line.trim())) starts.push(i);
+  }
+  if (starts.length !== 1) return { places: starts.length };
+  const at = starts[0];
+
+  // Each indent the model used must stand for one indent in the file.
+  const indents = new Map();
+  for (const [j, line] of wanted.entries()) {
+    if (!line.trim()) continue;
+    const actual = indentOf(lines[at + j]);
+    if ((indents.get(indentOf(line)) ?? actual) !== actual) return { places: 1, indentation: true };
+    indents.set(indentOf(line), actual);
+  }
+  const firstWanted = wanted.find((line) => line.trim());
+  const firstNext = next.find((line) => line.trim()) ?? '';
+  if (indentOf(firstNext) === indentOf(firstWanted)) {
+    const known = [...indents.keys()].sort((x, y) => y.length - x.length);
+    next = next.map((line) => {
+      const indent = known.find((candidate) => line.startsWith(candidate));
+      return line.trim() && indent !== undefined ? indents.get(indent) + line.slice(indent.length) : line;
+    });
+  }
+  const ending = lines[at].endsWith('\r') ? '\r' : '';
+  const lastEnding = lines[at + wanted.length - 1].endsWith('\r') ? '\r' : '';
+  next = next.map((line, j) => line + (j === next.length - 1 ? lastEnding : ending));
+  return { updated: [...lines.slice(0, at), ...next, ...lines.slice(at + wanted.length)].join('\n') };
+}
+
+/** The lines around the first line of a target, so the model can correct itself at once. */
+function closestLines(original, needle, resolved) {
+  const firstLine = needle
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length >= 3);
+  if (!firstLine) return '';
+  const lines = original.split(/\r?\n/);
+  const hit = lines.findIndex((line) => line.toLowerCase().includes(firstLine.slice(0, 24).toLowerCase()));
+  if (hit === -1) return '';
+  const start = Math.max(0, hit - 2);
+  const preview = lines
+    .slice(start, Math.min(lines.length, hit + 6))
+    .map((line, index) => `${start + index + 1}: ${line}`)
+    .join('\n');
+  return `\nClosest lines in ${resolved}:\n${preview}`;
+}
+
+/**
+ * Work out what an edit_file call would do to a file's bytes, for both the edit and its
+ * approval preview. Returns `{ original, updated }`, or `{ error }` with how to recover.
+ */
+export function planEdit(raw, { target, replacement, replace_all }, resolved) {
+  if (!isUtf8(raw)) {
+    return { error: `${resolved} is not UTF-8 text, so editing it would damage it. Convert it to UTF-8 first.` };
+  }
+  const original = raw.toString('utf8');
+  let needle = String(target || '');
+  let next = String(replacement ?? '');
+  if (!needle) return { error: `Target snippet cannot be empty when editing ${resolved}` };
+  // In a file with Windows line endings throughout, so are the target and replacement.
+  if (/\r\n/.test(original) && !/(?:^|[^\r])\n/.test(original)) {
+    needle = needle.replace(/\r?\n/g, '\r\n');
+    next = next.replace(/\r?\n/g, '\r\n');
+  }
+
+  const occurrences = original.split(needle).length - 1;
+  if (occurrences === 1) return { original, updated: original.replace(needle, () => next) };
+  if (occurrences > 1) {
+    // Never silently edit several places at once: the model meant one edit, so ask for
+    // more context (or an explicit replace_all) instead of over-writing the file.
+    if (isTrue(replace_all)) return { original, updated: original.replaceAll(needle, () => next) };
+    return {
+      error: `Target snippet appears ${occurrences} times in ${resolved}. Add more surrounding context to make it unique, or pass replace_all: true to replace all ${occurrences}.`,
+    };
+  }
+  const loose = replaceLoosely(original, needle, next);
+  if (loose.updated !== undefined) return { original, updated: loose.updated };
+  if (loose.places > 1) {
+    return {
+      error: `Target snippet is not in ${resolved} exactly, and matches ${loose.places} places when spaces are ignored. Copy it exactly, with its indentation and more surrounding lines.`,
+    };
+  }
+  const problem = loose.indentation
+    ? `Target snippet has different indentation from ${resolved}. Copy the lines exactly, spaces included.`
+    : `Target snippet not found in ${resolved}.`;
+  return { error: `${problem}${closestLines(original, needle, resolved)}` };
 }
 
 export async function editFileTool({ path: filePath, target, replacement, replace_all }, opts = {}) {
-  // Coerce explicitly: a model may send "false" as a string, which is truthy in JS.
-  const replaceAll = replace_all === true || replace_all === 'true' || replace_all === 1 || replace_all === '1';
   const resolved = expandUserPath(filePath, opts.cwd);
   if (String(target ?? '') === String(replacement ?? '')) {
     return { ok: false, output: `Replacement is identical to the target; ${resolved} would not change.` };
   }
-  let original;
+  let raw;
   try {
-    original = await fs.readFile(resolved, 'utf8');
+    raw = await fs.readFile(resolved);
   } catch (error) {
     if (error?.code === 'ENOENT') {
       return { ok: false, output: `File not found: ${resolved}. Use write_file to create it.` };
     }
     throw error;
   }
-  const needle = String(target || '');
-
-  if (!needle) {
-    return { ok: false, output: `Target snippet cannot be empty when editing ${resolved}` };
-  }
-
-  let updated = null;
-  const occurrences = original.split(needle).length - 1;
-  if (occurrences === 1) {
-    updated = original.replace(needle, () => String(replacement ?? ''));
-  } else if (occurrences > 1) {
-    // Never silently edit several places at once: the model meant one edit, so ask for
-    // more context (or an explicit replace_all) instead of over-writing the file.
-    if (replaceAll) {
-      updated = original.replaceAll(needle, () => String(replacement ?? ''));
-    } else {
-      return {
-        ok: false,
-        output: `Target snippet appears ${occurrences} times in ${resolved}. Add more surrounding context to make it unique, or pass replace_all: true to replace all ${occurrences}.`,
-      };
-    }
-  } else {
-    updated = tryWhitespaceNormalizedReplace(original, needle, replacement);
-  }
-
-  if (updated === null) {
-    // Provide nearby line preview so the model can immediately self-correct without an extra read_file round-trip
-    const firstNonEmpty = needle
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => l.length >= 3);
-    const origLines = original.split(/\r?\n/);
-    let contextHint = '';
-    if (firstNonEmpty) {
-      const hitIdx = origLines.findIndex((l) => l.toLowerCase().includes(firstNonEmpty.slice(0, 24).toLowerCase()));
-      if (hitIdx !== -1) {
-        const start = Math.max(0, hitIdx - 2);
-        const end = Math.min(origLines.length, hitIdx + 6);
-        const preview = origLines
-          .slice(start, end)
-          .map((l, idx) => `${start + idx + 1}: ${l}`)
-          .join('\n');
-        contextHint = `\nClosest lines in ${resolved}:\n${preview}`;
-      }
-    }
-    return {
-      ok: false,
-      output: `Target snippet not found in ${resolved}.${contextHint}`,
-    };
-  }
+  const { error, original, updated } = planEdit(raw, { target, replacement, replace_all }, resolved);
+  if (error) return { ok: false, output: error };
 
   await fs.writeFile(resolved, updated, 'utf8');
   return {
@@ -355,6 +408,12 @@ export async function searchFilesTool({ root, query, glob }, opts = {}) {
   const extFilter = glob && glob.startsWith('*.') ? glob.slice(1).toLowerCase() : null;
   const MAX_DEPTH = 12;
   const MAX_MATCHES = 60;
+  // A wide search leaves keys out; a search the user approved inside a private folder works.
+  const rootIsPrivate = opts.privateKind?.(resolvedRoot) === 'private';
+  const isHidden = (file) => {
+    const kind = opts.privateKind?.(file);
+    return kind === 'settings' || (kind === 'private' && !rootIsPrivate);
+  };
 
   async function scanFile(full, name) {
     if (extFilter && !name.toLowerCase().endsWith(extFilter)) return;
@@ -390,6 +449,7 @@ export async function searchFilesTool({ root, query, glob }, opts = {}) {
       if (matches.length >= MAX_MATCHES) break;
       if (entry.name === '.git' || entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
       const full = path.join(dir, entry.name);
+      if (isHidden(full)) continue;
       if (entry.isDirectory()) {
         await walk(full, depth + 1);
       } else if (entry.isFile()) {

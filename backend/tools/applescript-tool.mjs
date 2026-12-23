@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { buildShellEnv } from './exec-tool.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +34,7 @@ export async function runAppleScriptTool({ script, timeout_ms = 30000 }, context
   try {
     const run = execFileAsync('osascript', [tmpPath], {
       timeout: clampedTimeout,
+      env: buildShellEnv(),
       killSignal: 'SIGKILL',
       maxBuffer: 1024 * 1024,
     });

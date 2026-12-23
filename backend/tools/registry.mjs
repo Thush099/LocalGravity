@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { addLearnedRules, LEARNED_FIXES_DOC, normalizeToolCall, redactSecrets } from '../agent/self-improver.mjs';
 import {
   invalidateKnowledgeCache,
@@ -16,7 +18,7 @@ import { recordFileMoves, undoFileMoves } from '../state/file-journal.mjs';
 import { runAppleScriptTool } from './applescript-tool.mjs';
 import { calculateTool } from './calc-tool.mjs';
 import { runCommandTool } from './exec-tool.mjs';
-import { buildCompactDiff, editFileTool, listDir, moveFileTool, normalizeMoveItem, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
+import { buildCompactDiff, editFileTool, fileText, listDir, moveFileTool, normalizeMoveItem, planEdit, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
 import { inspectMediaTool } from './media-tool.mjs';
 import { downloadMediaTool } from './download-tool.mjs';
 import { readDocumentTool } from './doc-tool.mjs';
@@ -34,7 +36,7 @@ import {
 } from './macos-tool.mjs';
 import { searchWebTool } from './web-tool.mjs';
 import { updatePlanTool } from './plan-tool.mjs';
-import { classifyCommand, classifyFileWrite, expandUserPath } from './safety.mjs';
+import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, privatePathMatcher, runsLater } from './safety.mjs';
 import {
   deleteScheduleEntry,
   entriesForDate,
@@ -856,6 +858,41 @@ function moveFilePairs(args) {
   return items.map((item) => normalizeMoveItem(item || {}));
 }
 
+/** The paths whose contents a file tool would read or change. */
+function openedPaths(name, args) {
+  switch (name) {
+    case 'read_file':
+    case 'read_document':
+    case 'write_file':
+    case 'edit_file':
+      return [args.path];
+    case 'search_files':
+      return [args.root];
+    case 'sqlite_query':
+      return [args.db_path];
+    case 'move_file':
+      return moveFilePairs(args).flatMap(({ source, destination }) => [source, destination]);
+    case 'download_media':
+      return [args.output_dir];
+    default:
+      return [];
+  }
+}
+
+/** The paths a tool would create or change. */
+function writtenPaths(name, args) {
+  if (name === 'write_file' || name === 'edit_file') return [args.path];
+  if (name === 'move_file') return moveFilePairs(args).map(({ destination }) => destination);
+  return name === 'download_media' ? [args.output_dir] : [];
+}
+
+/** Keys, passwords and files that run by themselves: ask even in Auto mode, and refuse when nobody is there to answer. */
+function gateSensitive(reason, preview, isHeadless) {
+  return isHeadless
+    ? { decision: 'block', reason: `${reason} A scheduled run cannot ask, so it is not allowed.` }
+    : { decision: 'ask', reason, ...(preview ? { preview } : {}) };
+}
+
 /**
  * Evaluate whether a tool call should auto-run, pause for approval, or be blocked.
  */
@@ -872,6 +909,24 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     knowledgeDir = getRuntimePaths().knowledgeDir,
     allowedReadCommands = [],
   } = context;
+  const cwd = context.cwd || os.homedir();
+  const dataDir = path.dirname(skillsDir);
+
+  const files = openedPaths(name, args).filter(Boolean);
+  if (files.length > 0) {
+    const matcher = privatePathMatcher({ cwd, dataDir });
+    const resolved = files.map((file) => expandUserPath(String(file), cwd));
+    if (resolved.some((file) => matcher(file) === 'settings')) {
+      return { decision: 'block', reason: SETTINGS_BLOCK_REASON };
+    }
+    const secret = resolved.find((file) => matcher(file) === 'private');
+    if (secret) return gateSensitive(`This opens a file that can hold keys or passwords: ${secret}.`, '', isHeadless);
+  }
+  const startup = writtenPaths(name, args)
+    .filter(Boolean)
+    .map((file) => expandUserPath(String(file), cwd))
+    .find(runsLater);
+  if (startup) return gateSensitive(`This changes something that runs on its own later, without asking: ${startup}.`, '', isHeadless);
 
   if (ALWAYS_READONLY_TOOLS.has(name)) {
     return { decision: 'allow' };
@@ -889,9 +944,15 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   if (name === 'run_command') {
-    const classification = classifyCommand(args.command, allowedReadCommands);
-    if (classification.level === 'catastrophic') {
+    const classification = classifyCommand(args.command, allowedReadCommands, {
+      cwd: args.cwd ? expandUserPath(String(args.cwd), cwd) : cwd,
+      dataDir,
+    });
+    if (classification.level === 'catastrophic' || classification.level === 'blocked') {
       return { decision: 'block', reason: classification.reason };
+    }
+    if (classification.level === 'private') {
+      return gateSensitive(classification.reason, String(args.command || ''), isHeadless);
     }
     if (classification.level === 'readonly') {
       return { decision: 'allow' };
@@ -955,7 +1016,8 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   if (name === 'write_file' || name === 'edit_file') {
-    const fileInfo = classifyFileWrite(args.path || '', skillsDir, knowledgeDir);
+    const target = expandUserPath(args.path || '', cwd);
+    const fileInfo = classifyFileWrite(target, skillsDir, knowledgeDir);
     if (fileInfo.autoAllowInAskMode) {
       return { decision: 'allow' };
     }
@@ -966,15 +1028,18 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     }
     return safetyMode === 'auto'
       ? { decision: 'allow' }
-      : { decision: 'ask', reason: `Modify file: ${expandUserPath(args.path || '')}` };
+      : { decision: 'ask', reason: `Modify file: ${target}` };
   }
 
   if (name === 'move_file') {
     // A move touches both paths: frictionless only when every source and destination is app-managed.
-    const pairs = moveFilePairs(args);
+    const pairs = moveFilePairs(args).map(({ source, destination }) => ({
+      source: expandUserPath(source || '', cwd),
+      destination: expandUserPath(destination || '', cwd),
+    }));
     const allManaged = pairs.every(({ source, destination }) => {
-      const sourceInfo = classifyFileWrite(source || '', skillsDir, knowledgeDir);
-      const destInfo = classifyFileWrite(destination || '', skillsDir, knowledgeDir);
+      const sourceInfo = classifyFileWrite(source, skillsDir, knowledgeDir);
+      const destInfo = classifyFileWrite(destination, skillsDir, knowledgeDir);
       return sourceInfo.autoAllowInAskMode && destInfo.autoAllowInAskMode;
     });
     if (allManaged) {
@@ -990,7 +1055,7 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     }
     const shown = pairs
       .slice(0, 5)
-      .map(({ source, destination }) => `${expandUserPath(source || '')} -> ${expandUserPath(destination || '')}`);
+      .map(({ source, destination }) => `${source} -> ${destination}`);
     const suffix = pairs.length > shown.length ? ` (+${pairs.length - shown.length} more)` : '';
     return {
       decision: 'ask',
@@ -1016,7 +1081,9 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   return { decision: 'ask', reason: `Tool "${name}" requires approval.` };
 }
 
-export async function generateToolPreview({ name: rawName, args: rawArgs = {} }) {
+/** Describe what an approved call would do. `cwd` is the session's working folder. */
+export async function generateToolPreview({ name: rawName, args: rawArgs = {} }, context = {}) {
+  const cwd = context.cwd || os.homedir();
   const normalized = normalizeToolCall({ name: rawName, arguments: rawArgs });
   const name = normalized.name;
   const args = normalized.arguments;
@@ -1024,7 +1091,7 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} })
   if (name === 'run_command') return String(args.command || '');
   if (name === 'move_file') {
     return moveFilePairs(args)
-      .map(({ source, destination }) => `Move ${expandUserPath(source || '')} -> ${expandUserPath(destination || '')}`)
+      .map(({ source, destination }) => `Move ${expandUserPath(source || '', cwd)} -> ${expandUserPath(destination || '', cwd)}`)
       .join('\n');
   }
   if (name === 'undo_file_moves') {
@@ -1035,21 +1102,20 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} })
   if (name === 'open_url') return String(args.url || '');
   if (name === 'manage_notes') return `Apple Note "${String(args.title || '')}"\n\n${String(args.body || '').slice(0, 500)}`;
   if (name === 'write_file') {
-    const resolved = expandUserPath(args.path || '');
+    const resolved = expandUserPath(args.path || '', cwd);
     let oldContent = '';
     try {
       oldContent = await fs.readFile(resolved, 'utf8');
     } catch {
       oldContent = '';
     }
-    return buildCompactDiff(oldContent, String(args.content ?? ''), resolved);
+    return buildCompactDiff(oldContent, fileText(args.content), resolved);
   }
   if (name === 'edit_file') {
-    const resolved = expandUserPath(args.path || '');
+    const resolved = expandUserPath(args.path || '', cwd);
     try {
-      const oldContent = await fs.readFile(resolved, 'utf8');
-      const nextContent = oldContent.replaceAll(String(args.target || ''), () => String(args.replacement ?? ''));
-      return buildCompactDiff(oldContent, nextContent, resolved);
+      const plan = planEdit(await fs.readFile(resolved), args, resolved);
+      return plan.error || buildCompactDiff(plan.original, plan.updated, resolved);
     } catch {
       return `Edit ${resolved}`;
     }
@@ -1075,22 +1141,46 @@ function friendlyToolError(err) {
   return phrase ? `${phrase} \u2014 ${detail}` : detail;
 }
 
-export async function executeToolCall({ name: rawName, args: rawArgs = {} }, context = {}) {
+/**
+ * Give every result the `output` text the model and the UI read. Some tools answer with
+ * named fields or an `error` instead; those fields stay as they are.
+ */
+function withOutput(result) {
+  if (!result || typeof result.output === 'string') return result;
+  const { ok, error, ...fields } = result;
+  const output =
+    error ||
+    Object.entries(fields)
+      .map(([key, value]) => {
+        const text = (typeof value === 'string' ? value : JSON.stringify(value) ?? '').trimEnd() || '(none)';
+        return text.includes('\n') ? `${key}:\n${text}` : `${key}: ${text}`;
+      })
+      .join('\n') ||
+    (ok ? 'Done.' : 'The tool failed without saying why.');
+  return { ...result, output };
+}
+
+export async function executeToolCall(call, context = {}) {
+  return withOutput(await runTool(call, context));
+}
+
+async function runTool({ name: rawName, args: rawArgs = {} }, context) {
   const normalized = normalizeToolCall({ name: rawName, arguments: rawArgs });
   const name = normalized.name;
   const args = normalized.arguments;
   const paths = context.paths || getRuntimePaths();
+  const cwd = context.cwd || os.homedir();
 
   try {
     switch (name) {
       case 'list_dir':
-        return await listDir(args, { cwd: context.cwd });
+        return await listDir(args, { cwd });
       case 'read_file':
-        return await readFileTool(args, { cwd: context.cwd });
+        return await readFileTool(args, { cwd });
       case 'read_document':
-        return await readDocumentTool(args, { cwd: context.cwd });
+        return await readDocumentTool(args, { cwd });
       case 'write_file': {
-        const result = await writeFileTool(args, { cwd: context.cwd });
+        const result = await writeFileTool(args, { cwd });
         if (result.ok) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);
@@ -1098,7 +1188,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return result;
       }
       case 'edit_file': {
-        const result = await editFileTool(args, { cwd: context.cwd });
+        const result = await editFileTool(args, { cwd });
         if (result.ok) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);
@@ -1106,7 +1196,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return result;
       }
       case 'move_file': {
-        const result = await moveFileTool(args, { cwd: context.cwd });
+        const result = await moveFileTool(args, { cwd });
         const movedList =
           result.moved || (result.ok ? [{ from: result.from, to: result.to, createdDirs: result.createdDirs }] : []);
         // One opId per move_file call so a batch of moves undoes as a single unit.
@@ -1133,11 +1223,14 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return { ok: true, output: lines.join('\n') };
       }
       case 'search_files':
-        return await searchFilesTool(args, { cwd: context.cwd });
+        return await searchFilesTool(args, {
+          cwd,
+          privateKind: privatePathMatcher({ dataDir: paths.root }),
+        });
       case 'run_command': {
         const result = await runCommandTool({
           ...args,
-          cwd: args.cwd || context.cwd,
+          cwd: args.cwd ? expandUserPath(String(args.cwd), cwd) : cwd,
           onStdout: context.onStdout,
           onStderr: context.onStderr,
           abortSignal: context.abortSignal,
@@ -1166,7 +1259,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'set_reminder':
         return await setReminderTool(args);
       case 'spotlight_search':
-        return await spotlightSearchTool(args);
+        return await spotlightSearchTool(args, { cwd });
       case 'take_screenshot':
         return await takeScreenshotTool(args);
       case 'manage_notes':
@@ -1174,9 +1267,9 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'open_url':
         return await openUrlTool(args);
       case 'git_op':
-        return await gitTool(args, { cwd: context.cwd });
+        return await gitTool(args, { cwd });
       case 'sqlite_query':
-        return await sqliteTool(args, { cwd: context.cwd });
+        return await sqliteTool(args, { cwd });
       case 'docker_op':
         return await dockerTool(args);
       case 'delegate_task':
@@ -1186,9 +1279,9 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'search_web':
         return await searchWebTool(args, { fetchFn: context.fetchFn || globalThis.fetch });
       case 'inspect_media':
-        return await inspectMediaTool(args, { cwd: context.cwd });
+        return await inspectMediaTool(args, { cwd });
       case 'download_media':
-        return await downloadMediaTool(args, { cwd: context.cwd });
+        return await downloadMediaTool(args, { cwd });
       case 'system_stats': {
         const metrics = await collectSystemMetrics();
         if (args.include_processes === false) metrics.processes = [];
