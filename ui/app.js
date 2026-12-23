@@ -1,5 +1,6 @@
 import { apiRequest, hasSwiftBridge, postSwiftAction, setAuthToken, streamSse } from './lib/api.js';
 import { escapeHtml, highlightCode, renderMarkdown } from './lib/markdown.js';
+import { localLinkAction } from './lib/links.js';
 import { automationCard } from './lib/automation-card.js';
 import { shouldRenderStreamingMarkdown } from './lib/streaming.js';
 import { createOllamaWarmupRequester } from './lib/ollama-warmup.js';
@@ -4404,6 +4405,15 @@ function wireEvents() {
 
   // Single delegated event listener on #chat-messages so buttons work smoothly even while streaming
   $('#chat-messages').addEventListener('click', async (e) => {
+    const link = e.target.closest('.md-link');
+    if (link) {
+      const action = hasSwiftBridge() && localLinkAction(link.href);
+      if (action) {
+        e.preventDefault();
+        postSwiftAction(action.type, action);
+      }
+      return;
+    }
     const privacyBtn = e.target.closest('[data-privacy-pane]');
     if (privacyBtn) {
       try {

@@ -413,3 +413,30 @@ appTest('Regenerate and Edit ask only when later turns would be lost', {
   again.end();
   await pressed;
 });
+
+appTest('a file or localhost link in a reply opens through the Mac app', twoChats, async (app) => {
+  const sent = [];
+  let prevented = 0;
+  const press = (href) => {
+    const link = { href };
+    return app.$('#chat-messages').fire('click', {
+      target: { closest: (sel) => (sel === '.md-link' ? link : null) },
+      preventDefault: () => { prevented += 1; },
+    });
+  };
+  await press('http://localhost:3000/');
+  assert.equal(prevented, 0, 'a plain browser opens the link itself');
+  globalThis.webkit = { messageHandlers: { localgravity: { postMessage: (message) => sent.push(message) } } };
+  try {
+    await press('http://localhost:3000/');
+    await press('file:///tmp/report.md');
+    await press('https://example.com/');
+  } finally {
+    delete globalThis.webkit;
+  }
+  assert.deepEqual(sent, [
+    { type: 'openExternal', url: 'http://localhost:3000/' },
+    { type: 'revealInFinder', path: '/tmp/report.md' },
+  ]);
+  assert.equal(prevented, 2);
+});

@@ -85,3 +85,72 @@ test('renderMarkdown renders task list checkboxes, file:// links, and auto-linke
   assert.match(html, /href="file:\/\/\/Users\/test\/notes\.md"/);
   assert.match(html, /href="https:\/\/github\.com\/Thush099\/LocalGravity"/);
 });
+
+const plain = (md) => renderMarkdown(md).replace(/ (?:class|data-code|data-lang)="[^"]*"/g, '');
+
+test('numbered lists keep their numbers across blank lines, bullets and code', () => {
+  assert.equal(plain('1. One\n\n2. Two\n\n3. Three'), '<ol><li>One</li><li>Two</li><li>Three</li></ol>');
+  assert.equal(
+    plain('1. One\n   - a\n2. Two\n   - b'),
+    '<ol><li>One</li></ol><ul><li>a</li></ul><ol start="2"><li>Two</li></ol><ul><li>b</li></ul>'
+  );
+  assert.match(plain('1. Run:\n```bash\nnpm test\n```\n2. Then this'), /<ol start="2"><li>Then this<\/li><\/ol>$/);
+  assert.equal(plain('- a\n\n- b\n\ntext'), '<ul><li>a</li><li>b</li></ul><p>text</p>');
+});
+
+test('a code fence is recognised with any language tag, title, space or indentation', () => {
+  for (const [open, lang] of [
+    ['```c#', 'c#'],
+    ['``` python', 'python'],
+    ['```js title="a.js"', 'js'],
+    ['```src/foo.py', 'src/foo.py'],
+    ['```', 'text'],
+  ]) {
+    const html = plain(`${open}\nint x = 1;\n\`\`\`\nAfter **bold**`);
+    assert.match(html, new RegExp(`<div><div><span>${lang.replace(/[.#/]/g, '\\$&')}</span>`), open);
+    assert.match(html, /<p>After <strong>bold<\/strong><\/p>$/, `${open} must not swallow the text after it`);
+  }
+  const step = plain('1. Run:\n   ```bash\n   npm test\n     --watch\n   ```\n2. Done');
+  assert.ok(!step.includes('```'), 'an indented fence must not show its backticks');
+  assert.match(renderMarkdown('  ```text\n  a\n    b\n  ```'), /data-code="a\n  b"/, 'the fence indentation is not part of the code');
+});
+
+test('a longer fence can show a shorter one inside it', () => {
+  const html = renderMarkdown('````md\n```js\nx\n```\n````\nAfter');
+  assert.match(html, /data-code="```js\nx\n```"/);
+  assert.match(html, /<p class="md-p">After<\/p>$/);
+});
+
+test('code and maths inside a link label are drawn, and typed control characters are not', () => {
+  assert.match(
+    renderMarkdown('See [`fs.readFile`](https://nodejs.org/api)'),
+    /<a href="https:\/\/nodejs\.org\/api"[^>]*><code class="inline-code">fs\.readFile<\/code><\/a>/
+  );
+  assert.ok(!renderMarkdown('a \u0000SLOT0\u0000 b `c`').includes('undefined'));
+  assert.equal(plain('x \u0000SLOT7\u0000'), '<p>x SLOT7</p>');
+});
+
+test('links keep brackets that belong to them and leave the full stop outside', () => {
+  const url = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+  assert.match(renderMarkdown(`[Foo](${url}) and`), /href="https:\/\/en\.wikipedia\.org\/wiki\/Foo_\(bar\)"[^>]*>Foo<\/a> and/);
+  assert.match(renderMarkdown(`(see ${url}).`), /href="https:\/\/en\.wikipedia\.org\/wiki\/Foo_\(bar\)"[^>]*>[^<]*<\/a>\)\./);
+  assert.match(renderMarkdown('Go to https://example.com/a.b. Then'), /href="https:\/\/example\.com\/a\.b"[^>]*>https:\/\/example\.com\/a\.b<\/a>\. Then/);
+  assert.match(renderMarkdown('https://x.com/?a=1&b=2, ok'), /href="https:\/\/x\.com\/\?a=1&amp;b=2"[^>]*>[^<]*<\/a>, ok/);
+});
+
+test('model text cannot break out of a link or run a script', () => {
+  for (const md of [
+    '[x](javascript:alert(1))',
+    '[x](https://a.com/"onmouseover="alert(1))',
+    '[<img src=x onerror=alert(1)>](https://a.com)',
+    '```"><img src=x>\ncode\n```',
+    'https://a.com/"><img src=x>',
+    'https://a.com/`x onclick=alert(1) y`',
+    '[x](https://a.com/`x onclick=alert(1) y`)',
+    'https://a.com/$x$',
+  ]) {
+    const html = renderMarkdown(md);
+    for (const [, href] of html.matchAll(/href="([^"]*)"/g)) assert.doesNotMatch(href, /[<\0]/, 'no markup inside an address');
+    assert.ok(!/<img|href="javascript|" ?onmouseover=/i.test(html), html);
+  }
+});
