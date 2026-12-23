@@ -12,6 +12,20 @@ const MODE_DIRECTIVES = {
 };
 
 /**
+ * Tell the model what day it is: it has no clock, and it manages a timetable. The time is
+ * opt-in because a line that changes every minute would defeat prompt caching.
+ */
+function describeNow(now, includeClock) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const weekday = now.toLocaleDateString('en-GB', { weekday: 'long' });
+  const date = now.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const clock = includeClock ? ` The time is ${pad(now.getHours())}:${pad(now.getMinutes())}.` : '';
+  return `Today is ${weekday}, ${date} (${iso}), time zone ${zone}.${clock}`;
+}
+
+/**
  * Build a concise, high-signal system prompt tailored for fast, decisive execution across local and cloud models.
  */
 export function buildSystemPrompt({
@@ -28,7 +42,10 @@ export function buildSystemPrompt({
   hasTools = true,
   mode = 'auto',
   cwd,
+  now = new Date(),
+  includeClock = false,
 }) {
+  const nowLine = describeNow(now, includeClock);
   const skillLines =
     skills.length > 0
       ? skills
@@ -74,6 +91,7 @@ export function buildSystemPrompt({
     // token arrives sooner on a local model.
     return [
       `You are LocalGravity, a fast autonomous macOS agent (${os.arch()}, home=${os.homedir()}, cwd=${cwd || os.homedir()}). ${modeLine}`,
+      nowLine,
       ...(modeDirective ? [modeDirective] : ''),
       '',
       '## Rules',
@@ -91,6 +109,7 @@ export function buildSystemPrompt({
   if (compact) {
     return [
       `You are LocalGravity, a fast autonomous macOS agent (${os.arch()}, home=${os.homedir()}, cwd=${cwd || os.homedir()}). ${modeLine}`,
+      nowLine,
       ...(modeDirective ? [modeDirective] : []),
       `Use relative paths in \`${cwd || os.homedir()}\`, not the LocalGravity repo.`,
       '',
@@ -122,6 +141,7 @@ export function buildSystemPrompt({
     `You are LocalGravity, a smart autonomous macOS agent running on Apple Silicon (${os.arch()}, home=${os.homedir()}, cwd=${cwd || os.homedir()}).`,
     '',
     modeLine,
+    nowLine,
     ...(modeDirective ? ['', modeDirective] : []),
     `**Paths:** the user's files live in your working directory \`${cwd || os.homedir()}\`; use relative paths (e.g. \`greet.js\`) that resolve there. The LocalGravity source repo (rule 3) is ONLY for editing LocalGravity itself, never the user's files.`,
     '',

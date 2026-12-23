@@ -27,6 +27,8 @@ const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.heic', '.g
 const DIRECT_DIRECTORY_LIST_RE =
   /\bwhat(?:'s| is) in (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$)|\s+(?:just|only|please|show|list|tell)\b)|\bwhat files (?:are )?here\b|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) (?:in|of|inside) (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$))|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) here\b/i;
 const seededRoots = new Set();
+/** Tools whose arguments depend on the current time, so the prompt must state it. */
+const CLOCK_TOOLS = new Set(['set_reminder', 'list_schedule_items', 'add_schedule_item', 'daily_briefing']);
 
 export function resolveProviderChatFn(providerConfig = {}) {
   const provider = providerConfig.provider || 'ollama';
@@ -385,6 +387,8 @@ export async function runAgentTurn({
     hasTools: activeTools.length > 0,
     mode,
     cwd,
+    // Stated only when a time-based tool is on offer, so other chats keep a stable prompt.
+    includeClock: activeTools.some((tool) => CLOCK_TOOLS.has(tool?.function?.name)),
   });
 
   const systemTokens = Math.ceil(systemPrompt.length / 3.5) + 8;
