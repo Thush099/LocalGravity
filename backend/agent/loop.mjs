@@ -4,7 +4,7 @@ import { runInstantAction } from '../actions.mjs';
 import { ensureKnowledgeSeeded, listKnowledge, readKnowledge } from '../knowledge-engine.mjs';
 import { streamAnthropicChat } from '../providers/anthropic.mjs';
 import { DEFAULT_OLLAMA_URL, streamOllamaChat } from '../providers/ollama.mjs';
-import { CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
+import { CLOUD_CONTEXT_WINDOW, CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
 import { extractInlineThinking } from '../providers/tool-parser.mjs';
 import { listSkills, syncStarterSkills } from '../skills-engine.mjs';
 import { getRepoPath, getRuntimePaths } from '../state/paths.mjs';
@@ -270,6 +270,8 @@ export async function runAgentTurn({
   }
 
   const provider = providerConfig.provider || 'ollama';
+  // The installed app's server runs from "/", so relative paths need a real starting point.
+  cwd ||= os.homedir();
 
   // Instant actions run deterministically on-device with no model round-trip, so the
   // common Mac lookups answer immediately instead of waiting on local inference.
@@ -309,7 +311,7 @@ export async function runAgentTurn({
     if (provider !== 'ollama' || attachments.length > 0) return null;
     const named = matchNamedHomeList(fullUserText);
     if (named) return path.join(os.homedir(), named.label);
-    if (isHereListRequest(fullUserText)) return cwd || os.homedir();
+    if (isHereListRequest(fullUserText)) return cwd;
     return null;
   })();
 
@@ -353,7 +355,11 @@ export async function runAgentTurn({
 
   const activeChatFn = chatFn || resolveProviderChatFn(providerConfig);
   const safetyMode = providerConfig.safetyMode || 'ask';
-  const numCtx = Number(providerConfig.numCtx) || 8192;
+  // "custom" is usually a server on this Mac, so it keeps the window set in Settings.
+  const numCtx =
+    provider === 'ollama' || provider === 'custom' ? Number(providerConfig.numCtx) || 8192 : CLOUD_CONTEXT_WINDOW;
+  // No requestApproval here: a sub-agent's request would never reach the screen.
+  const toolContext = { paths, cwd, session, abortSignal, onEvent, providerConfig, isHeadless, allowAutoRun };
   const tracker = new TurnStruggleTracker();
   const executedToolResults = [];
   const pendingConfigSaves = [];
@@ -637,6 +643,7 @@ export async function runAgentTurn({
             allowAutoRun,
             skillsDir: paths.skillsDir,
             knowledgeDir: paths.knowledgeDir,
+            cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
           }
         );
@@ -717,11 +724,7 @@ export async function runAgentTurn({
               const result = await executeToolCall(
                 { name: entry.tc.name, args: entry.effectiveArgs },
                 {
-                  paths,
-                  cwd,
-                  session,
-                  abortSignal,
-                  onEvent,
+                  ...toolContext,
                   onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: entry.tc.id, stream: 'stdout', text: chunk }),
                   onStderr: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: entry.tc.id, stream: 'stderr', text: chunk }),
                 }
@@ -797,6 +800,7 @@ export async function runAgentTurn({
             allowAutoRun,
             skillsDir: paths.skillsDir,
             knowledgeDir: paths.knowledgeDir,
+            cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
           }
         );
@@ -809,7 +813,7 @@ export async function runAgentTurn({
         }
 
         if (gate.decision === 'ask') {
-          const preview = gate.preview || (await generateToolPreview({ name: tc.name, args: effectiveArgs }));
+          const preview = gate.preview || (await generateToolPreview({ name: tc.name, args: effectiveArgs }, { cwd }));
           onEvent?.({
             type: 'approval_required',
             toolCallId: tc.id,
@@ -834,7 +838,7 @@ export async function runAgentTurn({
             effectiveArgs.command = decision.editedCommand.trim();
             const recheck = evaluateToolSafety(
               { name: tc.name, args: effectiveArgs },
-              { safetyMode: 'auto', isHeadless, allowAutoRun, skillsDir: paths.skillsDir, knowledgeDir: paths.knowledgeDir }
+              { safetyMode: 'auto', isHeadless, allowAutoRun, skillsDir: paths.skillsDir, knowledgeDir: paths.knowledgeDir, cwd }
             );
             if (recheck.decision === 'block') {
               const blockedMsg = `Blocked edited command: ${recheck.reason}`;
@@ -848,11 +852,7 @@ export async function runAgentTurn({
         const result = await executeToolCall(
           { name: tc.name, args: effectiveArgs },
           {
-            paths,
-            cwd,
-            session,
-            abortSignal,
-            onEvent,
+            ...toolContext,
             onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: tc.id, stream: 'stdout', text: chunk }),
             onStderr: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: tc.id, stream: 'stderr', text: chunk }),
           }

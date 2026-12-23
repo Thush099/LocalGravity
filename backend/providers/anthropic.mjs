@@ -172,6 +172,8 @@ export async function streamAnthropicChat({
         const blk = blocks.get(evt.index);
         if (blk) blk.rawJson += evt.delta.partial_json;
       }
+    } else if (evtType === 'error') {
+      throw new Error(`Anthropic error: ${evt.error?.message || raw}`);
     } else if (evtType === 'message_delta') {
       if (evt.delta?.stop_reason === 'max_tokens') truncated = true;
       if (evt.usage) usage = { completionTokens: evt.usage.output_tokens || 0 };
