@@ -163,7 +163,9 @@ async function runOsascript(script) {
 // Reads today's messages from Apple Mail (newest first), entirely on-device. Requires the
 // user to grant LocalGravity control of Mail under System Settings -> Privacy & Security
 // -> Automation. Only the newest 30 messages are inspected so a huge inbox stays fast.
-const MAIL_TODAY_SCRIPT = `tell application "Mail"
+// Any "tell" opens Mail, and the dashboard asks every few minutes, so check first.
+const MAIL_TODAY_SCRIPT = `if application "Mail" is not running then error "Mail is not running."
+tell application "Mail"
   set todayStart to (current date) - (time of (current date))
   set inboxCount to count of messages of inbox
   set limitCount to 30
@@ -251,6 +253,9 @@ export function summarizeEmailDigest(messages = []) {
 
 export async function emailSummary({ limit = 25 } = {}) {
   let result = await runOsascript(MAIL_TODAY_SCRIPT);
+  if (!result.ok && result.error.includes('Mail is not running.')) {
+    return { ok: false, messages: [], count: 0, error: 'Mail is closed. Open it to see today\u2019s email here.' };
+  }
   // Mail can be slow to answer on first access (cold launch) or when it is busy; a single
   // retry turns that transient hiccup into a success instead of a false failure.
   if (!result.ok) result = await runOsascript(MAIL_TODAY_SCRIPT);

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRss, rankNews, weatherDescription, summarizeEmailDigest, weatherSummary } from '../backend/daily-briefing.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { emailSummary, parseRss, rankNews, weatherDescription, summarizeEmailDigest, weatherSummary } from '../backend/daily-briefing.mjs';
 
 // Real BBC RSS shape: <item> with CDATA-wrapped <title>/<description>, plain <link>/<pubDate>.
 const RSS_FIXTURE = `<rss version="2.0"><channel><title>World</title>
@@ -109,5 +112,27 @@ test('weatherSummary caches the result so repeat lookups skip the network', asyn
     assert.equal(fetchCalls, 1); // second call served from the cache, no network
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('the briefing reads Mail only when it is already open', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-brief-mail-'));
+  const originalPath = process.env.PATH;
+  try {
+    // A stand-in for osascript: keeps the script it was given and answers like a closed Mail.
+    const fake = `#!/bin/sh\ncat "$1" >> '${dir}/scripts'\necho 'execution error: Mail is not running. (9001)' >&2\nexit 1\n`;
+    await fs.writeFile(path.join(dir, 'osascript'), fake, { mode: 0o755 });
+    process.env.PATH = `${dir}${path.delimiter}${originalPath || ''}`;
+
+    const result = await emailSummary();
+    assert.equal(result.ok, false);
+    assert.match(result.error, /^Mail is closed/);
+
+    const [check, ...rest] = (await fs.readFile(path.join(dir, 'scripts'), 'utf8')).split('\n');
+    assert.match(check, /^if application "Mail" is not running then error/, 'telling Mail anything first would open it');
+    assert.equal(rest.filter((line) => line.startsWith('tell application "Mail"')).length, 1, 'a closed Mail is not asked twice');
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

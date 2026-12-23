@@ -44,7 +44,6 @@ function buildSearchableMessages(messages = []) {
     out.push({
       role: m.role,
       content: m.content,
-      lower: m.content.toLowerCase(),
     });
   }
   return out;
@@ -246,12 +245,7 @@ export async function saveSession(session, paths = getRuntimePaths()) {
     messages: Array.isArray(session.messages) ? session.messages : [],
   };
   await atomicWriteJson(path.join(paths.sessionsDir, `${id}.json`), normalized, 0o600);
-  let dirCache = sessionSummariesCache.get(paths.sessionsDir);
-  if (!dirCache) {
-    dirCache = new Map();
-    sessionSummariesCache.set(paths.sessionsDir, dirCache);
-  }
-  dirCache.set(id, toSessionCacheEntry(normalized));
+  sessionSummariesCache.get(paths.sessionsDir)?.delete(id);
   return normalized;
 }
 
@@ -270,25 +264,19 @@ async function ensureSessionCachePopulated(paths = getRuntimePaths()) {
   }
 
   const activeIds = new Set();
-  const missingEntries = [];
-
-  for (const entry of jsonFiles) {
-    const idFromFile = entry.name.slice(0, -5);
-    activeIds.add(idFromFile);
-    if (!dirCache.has(idFromFile)) {
-      missingEntries.push(entry.name);
-    }
-  }
-
-  if (missingEntries.length > 0) {
-    const loaded = await Promise.all(
-      missingEntries.map((fileName) => readJsonSafe(path.join(paths.sessionsDir, fileName), null))
-    );
-    for (const data of loaded) {
-      if (!data?.id) continue;
-      dirCache.set(data.id, toSessionCacheEntry(data));
-    }
-  }
+  await Promise.all(
+    jsonFiles.map(async (entry) => {
+      const idFromFile = entry.name.slice(0, -5);
+      const file = path.join(paths.sessionsDir, entry.name);
+      activeIds.add(idFromFile);
+      // Scheduled runs write from another process, so go by the file. Taking its time before
+      // reading means that a write in between is picked up on the next call.
+      const mtimeMs = await fs.stat(file).then((st) => st.mtimeMs, () => null);
+      if (dirCache.get(idFromFile)?.mtimeMs === mtimeMs) return;
+      const data = await readJsonSafe(file, null);
+      if (data?.id === idFromFile) dirCache.set(idFromFile, { ...toSessionCacheEntry(data), mtimeMs });
+    })
+  );
 
   for (const cachedId of dirCache.keys()) {
     if (!activeIds.has(cachedId)) dirCache.delete(cachedId);
@@ -352,10 +340,11 @@ export async function searchSessions(query, paths = getRuntimePaths(), { limit =
     let bestScore = 0;
     let bestIndex = 0;
     for (const message of entry.searchableMessages) {
+      const lower = message.content.toLowerCase();
       let score = 0;
       let firstIndex = -1;
       for (const term of terms) {
-        const found = message.lower.indexOf(term);
+        const found = lower.indexOf(term);
         if (found !== -1) {
           score += 1;
           if (firstIndex === -1) firstIndex = found;

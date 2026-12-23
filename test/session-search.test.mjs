@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getRuntimePaths } from '../backend/state/paths.mjs';
-import { saveSession, searchSessions } from '../backend/state/storage.mjs';
+import { listSessions, saveSession, searchSessions } from '../backend/state/storage.mjs';
 
 test('searchSessions finds conversations by message content and returns a matching snippet', async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-'));
@@ -49,4 +49,28 @@ test('searchSessions finds conversations by message content and returns a matchi
   assert.deepEqual(await searchSessions('nonexistent-term', paths), []);
 
   await fs.rm(tmpHome, { recursive: true, force: true });
+});
+
+test('a session another process keeps writing to stays current in the list and in search', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-other-'));
+  const paths = getRuntimePaths(tmpHome);
+  const messages = [{ role: 'user', content: 'Run the nightly report' }];
+  // A scheduled run is a separate process, so its writes do not go through this one's cache.
+  const write = () =>
+    fs.writeFile(path.join(paths.sessionsDir, 'sched-1.json'), JSON.stringify({ id: 'sched-1', title: 'Scheduled', messages }));
+  try {
+    await saveSession({ id: 'other', title: 'Other', messages: [] }, paths);
+    await write();
+    assert.equal((await listSessions(paths)).find((s) => s.id === 'sched-1').messageCount, 1);
+
+    messages.push({ role: 'assistant', content: 'The Zebra invoice is overdue' });
+    await write();
+    assert.equal((await listSessions(paths)).find((s) => s.id === 'sched-1').messageCount, 2);
+    assert.deepEqual((await searchSessions('zebra', paths)).map((s) => s.id), ['sched-1']);
+
+    await saveSession({ id: 'sched-1', title: 'Renamed', messages: [] }, paths);
+    assert.equal((await listSessions(paths)).find((s) => s.id === 'sched-1').title, 'Renamed');
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
 });

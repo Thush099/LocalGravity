@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildLaunchAgentPlist, deleteAutomation, isSafeAutomationId, normalizeScheduleConfig, recordAutomationFailure, runOutcome, setAutomationSchedule, updateAutomationRecord } from '../backend/automations.mjs';
+import { buildLaunchAgentPlist, deleteAutomation, isSafeAutomationId, normalizeScheduleConfig, recordAutomationFailure, repairLaunchAgents, runOutcome, setAutomationSchedule, stableNodePath, updateAutomationRecord } from '../backend/automations.mjs';
 import { loadAutomations, saveAutomations } from '../backend/state/storage.mjs';
 
 test('normalizeScheduleConfig carries allowAutoRun across trigger-time patches', () => {
@@ -320,4 +320,106 @@ test('a run that reports its own error still keeps the reason', () => {
 
   assert.equal(runOutcome({ status: 'error', error: 'x'.repeat(5000) }).error.length, 300);
   assert.equal(runOutcome(undefined).status, 'completed', 'a missing result still reads as completed');
+});
+
+/** Run fn in a throwaway home where `launchctl` is a script that prints `stderr` and exits 0. */
+async function withFakeLaunchctl(stderr, fn) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-launchctl-'));
+  const paths = {
+    root,
+    automationsFile: path.join(root, 'automations.json'),
+    launchAgentsDir: path.join(root, 'LaunchAgents'),
+  };
+  const bin = path.join(root, 'bin');
+  const originalPath = process.env.PATH;
+  try {
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, 'launchctl'), `#!/bin/sh\n[ "$1" = load ] && echo '${stderr}' >&2\nexit 0\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${originalPath || ''}`;
+    await fn(paths);
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+test('a schedule macOS refuses to load is reported, not saved as active', async () => {
+  // `launchctl load` exits with 0 even when it fails; only its message says so.
+  await withFakeLaunchctl('Load failed: 5: Input/output error', async (paths) => {
+    await saveAutomations([{ id: 'refused', name: 'Nightly', prompt: 'x', schedule: { enabled: false } }], paths);
+    await assert.rejects(() => setAutomationSchedule('refused', { enabled: true, hour: 9 }, paths), /Load failed: 5/);
+    const [stored] = await loadAutomations(paths);
+    assert.equal(stored.schedule.enabled, false);
+    assert.deepEqual(await fs.readdir(paths.launchAgentsDir), [], 'no launch agent is left behind');
+  });
+  await withFakeLaunchctl('', async (paths) => {
+    await saveAutomations([{ id: 'accepted', name: 'Nightly', prompt: 'x' }], paths);
+    assert.equal((await setAutomationSchedule('accepted', { enabled: true, hour: 9 }, paths)).schedule.enabled, true);
+  });
+});
+
+test('stableNodePath prefers a link that survives an upgrade over the versioned folder', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'lg-node-path-')));
+  try {
+    const [versioned, other, link, otherLink] = ['node-22.1', 'node-20.1', 'node', 'node-old'].map((n) => path.join(root, n));
+    await fs.writeFile(versioned, '');
+    await fs.writeFile(other, '');
+    await fs.symlink(versioned, link);
+    await fs.symlink(other, otherLink);
+    assert.equal(await stableNodePath(versioned, [path.join(root, 'missing'), otherLink, link]), link);
+    assert.equal(await stableNodePath(versioned, [otherLink]), versioned, 'a link to another Node is not used');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('repairLaunchAgents replaces only a Node path that is gone', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-automation-repair-'));
+  const paths = {
+    root,
+    automationsFile: path.join(root, 'automations.json'),
+    launchAgentsDir: path.join(root, 'LaunchAgents'),
+  };
+  const gone = path.join(root, 'Cellar', 'node', '22.1', 'bin', 'node');
+  const plistPath = (id) => path.join(paths.launchAgentsDir, `com.localgravity.${id}.plist`);
+  const plist = (id, nodePath) =>
+    buildLaunchAgentPlist({ id, nodePath, logDir: root, calendarInterval: { Hour: 7, Minute: 45 } });
+  const read = (id) => fs.readFile(plistPath(id), 'utf8');
+  const calls = [];
+  const launchctl = {
+    unload: async (file) => { calls.push(`unload ${path.basename(file)}`); },
+    load: async (file) => { calls.push(`load ${path.basename(file)}`); },
+  };
+  try {
+    await fs.mkdir(paths.launchAgentsDir);
+    const schedule = { enabled: true, frequency: 'daily', hour: 7, minute: 45 };
+    const saved = ['broken', 'working', 'handmade', 'missing'].map((id) => ({ id, name: id, prompt: 'x', schedule }));
+    await saveAutomations(saved, paths);
+    const handmade = plist('handmade', gone).replace('--automation', '--something-else');
+    await fs.writeFile(plistPath('broken'), plist('broken', gone));
+    const working = path.join(root, 'Code & Tools', 'node');
+    await fs.mkdir(path.dirname(working));
+    await fs.symlink(process.execPath, working);
+    await fs.writeFile(plistPath('working'), plist('working', working));
+    await fs.writeFile(plistPath('handmade'), handmade);
+    await fs.writeFile(plistPath('unknown'), plist('unknown', gone));
+
+    assert.deepEqual(await repairLaunchAgents(paths, launchctl), ['broken']);
+    assert.equal(await read('broken'), plist('broken', await stableNodePath()), 'only the Node path changes');
+    assert.equal(await read('working'), plist('working', working), 'a working schedule is left alone');
+    assert.equal(await read('handmade'), handmade, 'a file this app did not write is left alone');
+    assert.equal(await read('unknown'), plist('unknown', gone), 'an id without a saved automation is left alone');
+    assert.deepEqual(calls, ['unload com.localgravity.broken.plist', 'load com.localgravity.broken.plist']);
+    assert.deepEqual(await loadAutomations(paths), saved, 'the saved automations do not change');
+
+    assert.deepEqual(await repairLaunchAgents(paths, launchctl), [], 'a repaired schedule is not touched again');
+
+    // If macOS refuses the repaired file, keep the old one so that the next start tries again.
+    await fs.writeFile(plistPath('broken'), plist('broken', gone));
+    const refusing = { unload: async () => {}, load: async () => { throw new Error('Load failed'); } };
+    assert.deepEqual(await repairLaunchAgents(paths, refusing), []);
+    assert.equal(await read('broken'), plist('broken', gone));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
