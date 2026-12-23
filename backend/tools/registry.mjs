@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { LEARNED_FIXES_DOC, normalizeToolCall } from '../agent/self-improver.mjs';
 import { invalidateKnowledgeCache, listKnowledge, readKnowledge, saveKnowledge, searchKnowledge } from '../knowledge-engine.mjs';
-import { readCappedText, safePublicFetch } from '../net-guard.mjs';
+import { assertHostResolvesPublic, assertPublicHttpUrl, readCappedText, safePublicFetch } from '../net-guard.mjs';
 import { invalidateSkillsCache, listSkills, readSkill, saveSkill } from '../skills-engine.mjs';
 import { getRuntimePaths } from '../state/paths.mjs';
 import { recordFileMoves, undoFileMoves } from '../state/file-journal.mjs';
@@ -28,7 +28,7 @@ import {
 } from './macos-tool.mjs';
 import { searchWebTool } from './web-tool.mjs';
 import { updatePlanTool } from './plan-tool.mjs';
-import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, privatePathMatcher, runsLater } from './safety.mjs';
+import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, gitRepoRunsPrograms, privatePathMatcher, runsLater } from './safety.mjs';
 import {
   deleteScheduleEntry,
   entriesForDate,
@@ -36,7 +36,7 @@ import {
   upsertScheduleEntry,
 } from '../schedule.mjs';
 import { gitTool } from './git-tool.mjs';
-import { sqliteTool } from './sqlite-tool.mjs';
+import { isReadOnlyQuery, sqliteTool } from './sqlite-tool.mjs';
 import { dockerTool } from './docker-tool.mjs';
 import { delegateTaskTool, verifyTaskTool } from './agent-tool.mjs';
 import { collectSystemMetrics, summarizeSystemMetrics } from '../system-monitor.mjs';
@@ -809,6 +809,8 @@ export const TOOL_DEFINITIONS = [
 const ALWAYS_READONLY_TOOLS = new Set([
   'list_dir',
   'read_file',
+  'read_document',
+  'large_files',
   'search_files',
   'spotlight_search',
   'inspect_media',
@@ -864,6 +866,8 @@ function openedPaths(name, args) {
       return moveFilePairs(args).flatMap(({ source, destination }) => [source, destination]);
     case 'download_media':
       return [args.output_dir];
+    case 'git_op':
+      return [args.directory];
     default:
       return [];
   }
@@ -922,7 +926,8 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     return { decision: 'allow' };
   }
 
-  // Managed app state (skills, knowledge, timetable): reversible and surfaced in the UI.
+  // Managed app state (skills, knowledge, timetable): reversible and surfaced in the UI. An
+  // unattended audit leaves it alone, or a page it reads could plant lasting instructions.
   if (
     name === 'save_skill' ||
     name === 'save_knowledge' ||
@@ -930,6 +935,31 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     name === 'add_schedule_item' ||
     name === 'remove_schedule_item'
   ) {
+    return isHeadless && !allowAutoRun
+      ? { decision: 'block', reason: 'Scheduled audit mode does not allow changing skills, knowledge or the timetable.' }
+      : { decision: 'allow' };
+  }
+
+  if (name === 'docker_op' && ['ps', 'logs', 'stats'].includes(args.action || 'ps')) {
+    return { decision: 'allow' };
+  }
+
+  if (name === 'git_op') {
+    const action = args.action || 'status';
+    const reads = ['status', 'diff', 'log'].includes(action) || (action === 'branch' && !args.branch);
+    if (reads && !gitRepoRunsPrograms(expandUserPath(String(args.directory || '.'), cwd))) {
+      return { decision: 'allow' };
+    }
+  }
+
+  if (name === 'sqlite_query') {
+    if (isReadOnlyQuery(args.query)) return { decision: 'allow' };
+    // Dot-commands can run programs and write any file, so this asks in Auto mode too.
+    return gateSensitive('This query can change the database or other files.', String(args.query || ''), isHeadless);
+  }
+
+  // Checking an answer only reads, unless it is sent to a service this chat does not use.
+  if (name === 'verify_task' && !isHeadless && !args.provider) {
     return { decision: 'allow' };
   }
 
@@ -1008,13 +1038,13 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   if (name === 'write_file' || name === 'edit_file') {
     const target = expandUserPath(args.path || '', cwd);
     const fileInfo = classifyFileWrite(target, skillsDir, knowledgeDir);
-    if (fileInfo.autoAllowInAskMode) {
+    if (fileInfo.autoAllowInAskMode && !isHeadless) {
       return { decision: 'allow' };
     }
     if (isHeadless) {
       return allowAutoRun
         ? { decision: 'allow' }
-        : { decision: 'block', reason: 'Scheduled audit mode does not allow modifying external files.' };
+        : { decision: 'block', reason: 'Scheduled audit mode does not allow modifying files.' };
     }
     return safetyMode === 'auto'
       ? { decision: 'allow' }
@@ -1032,13 +1062,13 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
       const destInfo = classifyFileWrite(destination, skillsDir, knowledgeDir);
       return sourceInfo.autoAllowInAskMode && destInfo.autoAllowInAskMode;
     });
-    if (allManaged) {
+    if (allManaged && !isHeadless) {
       return { decision: 'allow' };
     }
     if (isHeadless) {
       return allowAutoRun
         ? { decision: 'allow' }
-        : { decision: 'block', reason: 'Scheduled audit mode does not allow moving external files.' };
+        : { decision: 'block', reason: 'Scheduled audit mode does not allow moving files.' };
     }
     if (safetyMode === 'auto') {
       return { decision: 'allow' };
@@ -1068,7 +1098,12 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
         };
   }
 
-  return { decision: 'ask', reason: `Tool "${name}" requires approval.` };
+  if (isHeadless) {
+    return allowAutoRun
+      ? { decision: 'allow' }
+      : { decision: 'block', reason: `Scheduled audit mode does not allow ${name}.` };
+  }
+  return safetyMode === 'auto' ? { decision: 'allow' } : { decision: 'ask', reason: `Tool "${name}" requires approval.` };
 }
 
 /** Describe what an approved call would do. `cwd` is the session's working folder. */
@@ -1270,8 +1305,12 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
         return await searchWebTool(args, { fetchFn: context.fetchFn || globalThis.fetch });
       case 'inspect_media':
         return await inspectMediaTool(args, { cwd });
-      case 'download_media':
+      case 'download_media': {
+        // yt-dlp does its own fetching, so the address is checked before it starts.
+        const url = assertPublicHttpUrl(args.url);
+        await assertHostResolvesPublic(url.hostname, { lookup: context.lookup });
         return await downloadMediaTool(args, { cwd });
+      }
       case 'system_stats': {
         const metrics = await collectSystemMetrics();
         if (args.include_processes === false) metrics.processes = [];

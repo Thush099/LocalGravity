@@ -466,7 +466,7 @@ function repositoryRunsPrograms(dir, depth = 0) {
  * Whether git, run in `cwd`, could start a program just by reading. An unpacked archive can
  * carry such settings, and git skips a broken inner repository, so every level is checked.
  */
-function gitRepoRunsPrograms(cwd) {
+export function gitRepoRunsPrograms(cwd) {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     if (repositoryRunsPrograms(dir)) return true;
     if (dir === path.dirname(dir)) return false;
