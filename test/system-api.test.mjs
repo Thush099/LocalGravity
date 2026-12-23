@@ -171,3 +171,43 @@ test('a short-of-memory Mac unloads idle models, but not one that is or was just
     assert.equal(unloads, 0, 'the prompt it was loaded for is still being written');
   });
 });
+
+test('mistakes in a request are reported as such, not as server failures', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-status-api-'));
+  const srv = createAgentServer({ authToken: 'status-token', paths: getRuntimePaths(tmpHome), agendaNotifications: false });
+  try {
+    const { port } = await srv.start(0);
+    const call = async (method, route, body) => {
+      const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+        method,
+        headers: { 'X-Auth-Token': 'status-token', 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, ...(await res.json()) };
+    };
+    for (const [status, ...request] of [
+      [400, 'POST', '/api/suggestions/dismiss', null],
+      [400, 'POST', '/api/suggestions/dismiss', 'text'],
+      [400, 'POST', '/api/skills', { name: 'Not Valid', instructions: 'x' }],
+      [400, 'GET', '/api/skills/Not%20Valid'],
+      [400, 'DELETE', '/api/skills/Not%20Valid'],
+      [400, 'POST', '/api/knowledge', { name: '../up', content: 'x' }],
+      [400, 'GET', '/api/knowledge/not%20valid'],
+      [400, 'DELETE', '/api/knowledge/not%20valid'],
+      [404, 'POST', '/api/automations/nobody/schedule', { enabled: false }],
+      [400, 'POST', '/api/models/config', { numCtx: 'abc' }],
+      [400, 'POST', '/api/models/config', { provider: 5 }],
+    ]) {
+      const reply = await call(...request);
+      assert.equal(reply.status, status, `${request.slice(0, 2).join(' ')} ${JSON.stringify(request[2])}: ${reply.error}`);
+      assert.equal(reply.ok, false);
+      assert.ok(reply.error);
+    }
+    const { config } = await call('GET', '/api/models/config');
+    assert.deepEqual([config.provider, config.numCtx], ['ollama', 8192], 'a refused setting is not saved');
+    assert.equal((await call('POST', '/api/models/config', { numCtx: '16384' })).status, 200);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

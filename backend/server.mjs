@@ -29,6 +29,7 @@ import {
   listKnowledge,
   readKnowledge,
   resetLearnedFixes,
+  sanitizeKnowledgeName,
   saveKnowledge,
   searchKnowledge,
 } from './knowledge-engine.mjs';
@@ -56,6 +57,7 @@ import {
   refreshSkillFromUrl,
   listSkills,
   readSkill,
+  sanitizeSkillSlug,
   saveSkill,
   syncStarterSkills,
 } from './skills-engine.mjs';
@@ -303,10 +305,23 @@ async function readJsonBody(req, limitBytes = 4 * 1024 * 1024) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
+  let body = null;
   try {
-    return JSON.parse(raw);
-  } catch {
-    const err = new Error('Request body is not valid JSON');
+    body = JSON.parse(raw);
+  } catch {}
+  if (body === null || typeof body !== 'object') {
+    const err = new Error('Request body is not a valid JSON object');
+    err.statusCode = 400;
+    throw err;
+  }
+  return body;
+}
+
+/** Check a name from a request, so that a bad one is the caller's mistake, not a server failure. */
+function requestName(sanitize, name) {
+  try {
+    return sanitize(name);
+  } catch (err) {
     err.statusCode = 400;
     throw err;
   }
@@ -1396,6 +1411,7 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/skills') {
         const body = await readJsonBody(req);
+        requestName(sanitizeSkillSlug, body.name);
         const saved = await saveSkill(body, paths);
         return sendJson(res, 200, { ok: true, saved });
       }
@@ -1413,7 +1429,7 @@ export function createAgentServer({
 
       const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
       if (skillMatch) {
-        const name = decodeURIComponent(skillMatch[1]);
+        const name = requestName(sanitizeSkillSlug, decodeURIComponent(skillMatch[1]));
         if (req.method === 'GET') {
           const skill = await readSkill(name, paths);
           if (!skill) return sendJson(res, 404, { ok: false, error: 'Skill not found' });
@@ -1439,6 +1455,7 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/knowledge') {
         const body = await readJsonBody(req);
+        requestName(sanitizeKnowledgeName, body.name);
         const saved = await saveKnowledge(body, paths);
         return sendJson(res, 200, { ok: true, saved });
       }
@@ -1505,7 +1522,7 @@ export function createAgentServer({
 
       const knowMatch = pathname.match(/^\/api\/knowledge\/([^/]+)$/);
       if (knowMatch) {
-        const name = decodeURIComponent(knowMatch[1]);
+        const name = requestName(sanitizeKnowledgeName, decodeURIComponent(knowMatch[1]));
         if (req.method === 'GET') {
           const doc = await readKnowledge(name, paths);
           if (!doc) return sendJson(res, 404, { ok: false, error: 'Knowledge doc not found' });
@@ -1581,6 +1598,12 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/models/config') {
         const body = await readJsonBody(req);
+        if (body.provider !== undefined && typeof body.provider !== 'string') {
+          return sendJson(res, 400, { ok: false, error: 'provider must be text.' });
+        }
+        if (body.numCtx !== undefined && !(Number(body.numCtx) > 0)) {
+          return sendJson(res, 400, { ok: false, error: 'numCtx must be a number above 0.' });
+        }
         const apiKeyPatch = Object.create(null);
         if (body.apiKeys && typeof body.apiKeys === 'object') {
           for (const [k, v] of Object.entries(body.apiKeys)) {

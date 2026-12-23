@@ -277,7 +277,7 @@ async function applyAutomationSchedule(
   const initialList = await loadAutomations(paths);
   const existing = initialList.find((a) => a.id === id);
   if (!existing) {
-    throw new Error(`Automation "${id}" not found.`);
+    throw Object.assign(new Error(`Automation "${id}" not found.`), { statusCode: 404 });
   }
 
   const label = `com.localgravity.${id}`;
