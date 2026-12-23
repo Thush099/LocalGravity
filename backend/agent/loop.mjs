@@ -9,7 +9,7 @@ import { listSkills, syncStarterSkills } from '../skills-engine.mjs';
 import { getRepoPath, getRuntimePaths } from '../state/paths.mjs';
 import { saveConfig, saveSession } from '../state/storage.mjs';
 import { executeToolCall, evaluateToolSafety, generateToolPreview, TOOL_DEFINITIONS } from '../tools/registry.mjs';
-import { compactConversation, estimateMessagesTokens, estimateToolsTokens } from './compactor.mjs';
+import { compactConversation, estimateMessagesTokens, estimateToolsTokens, fitMessagesToBudget } from './compactor.mjs';
 import { buildSystemPrompt } from './prompt.mjs';
 import { selectRelevantSkills } from './skill-match.mjs';
 import { compactToolDefinitions, selectToolsForTurn } from './tool-selector.mjs';
@@ -393,6 +393,47 @@ export async function runAgentTurn({
 
   const systemTokens = Math.ceil(systemPrompt.length / 3.5) + 8;
   const toolsTokens = estimateToolsTokens(activeTools);
+  // Keep a quarter of the window free for the reply (capped, for large windows).
+  const replyRoom = Math.min(4096, Math.floor(numCtx / 4));
+  let warnedAboutLongMessage = false;
+
+  const prepareMessages = (sessionMessages, toolTokens) => {
+    const modelMessages = buildModelMessages(systemPrompt, sessionMessages, provider);
+    // Cloud models have far larger windows than the local setting describes.
+    if (!isLocalOllama) return modelMessages;
+    const fitted = fitMessagesToBudget(modelMessages, numCtx - toolTokens - replyRoom);
+    if (fitted.trimmedUser && !warnedAboutLongMessage) {
+      warnedAboutLongMessage = true;
+      onEvent?.({
+        type: 'warning',
+        message: 'Your message is longer than this model can read at once, so its middle was left out. Attach it as a file or send it in parts.',
+      });
+    }
+    return fitted.messages;
+  };
+
+  /** At the step limit, spend one tool-free call on telling the user where things stand. */
+  const summarizeProgress = async () => {
+    const ask = {
+      role: 'user',
+      content:
+        '[Step limit reached] You cannot call any more tools in this turn. In a few short lines, tell the user what is done, what you found, and what is left.',
+    };
+    try {
+      const response = await activeChatFn({
+        messages: prepareMessages([...session.messages, ask], 0),
+        tools: [],
+        signal: abortSignal,
+        onEvent: (evt) => {
+          if (evt?.type === 'text_delta') onEvent?.(evt);
+        },
+      });
+      return String(response?.content || '').trim();
+    } catch (err) {
+      if (abortSignal?.aborted) throw err;
+      return '';
+    }
+  };
 
   try {
     for (let step = 0; step < maxSteps; step++) {
@@ -424,7 +465,7 @@ export async function runAgentTurn({
         });
       }
 
-      const modelMessages = buildModelMessages(systemPrompt, session.messages, provider);
+      const modelMessages = prepareMessages(session.messages, toolsTokens);
 
       onEvent?.({
         type: 'context_stats',
@@ -502,6 +543,7 @@ export async function runAgentTurn({
         content: normalizedCalls.length > 0 ? '' : finalContent || response.content || '',
         thinking: response.thinking || '',
         toolCalls: normalizedCalls.length > 0 ? normalizedCalls : undefined,
+        truncated: response.truncated && normalizedCalls.length === 0 ? true : undefined,
         createdAt: new Date().toISOString(),
       };
       if (!assistantEntry.toolCalls || assistantEntry.toolCalls.length === 0) {
@@ -673,7 +715,9 @@ export async function runAgentTurn({
         const tc = calls[callIdx];
         if (tc.parseError) {
           tracker.recordParseError(tc.name, tc.parseError);
-          const errOut = `Tool call "${tc.name}" failed JSON parsing: ${tc.parseError}. Re-emit valid double-quoted JSON arguments.`;
+          const errOut = /cut off/i.test(tc.parseError)
+            ? `${tc.parseError}. Send a shorter "${tc.name}" call. For a long file, write the first part and add the rest with edit_file.`
+            : `Tool call "${tc.name}" failed JSON parsing: ${tc.parseError}. Re-emit valid double-quoted JSON arguments.`;
           session.messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, ok: false, content: errOut });
           onEvent?.({ type: 'tool_result', toolCallId: tc.id, name: tc.name, ok: false, output: errOut });
           continue;
@@ -788,8 +832,9 @@ export async function runAgentTurn({
       }
     }
 
-    const maxStepsMsg = `Reached maximum step limit (${maxSteps}) for this turn.`;
-    session.messages.push({ role: 'assistant', content: maxStepsMsg, createdAt: new Date().toISOString() });
+    const progress = await summarizeProgress();
+    const maxStepsMsg = `I stopped at the step limit (${maxSteps}) for one turn. Say "continue" and I will carry on.`;
+    session.messages.push({ role: 'assistant', content: progress ? `${progress}\n\n${maxStepsMsg}` : maxStepsMsg, createdAt: new Date().toISOString() });
     if (persistSession) await saveSession(session, paths);
     await Promise.all(pendingConfigSaves);
     onEvent?.({ type: 'text_delta', text: `\n\n${maxStepsMsg}` });

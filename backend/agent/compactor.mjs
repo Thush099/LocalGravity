@@ -29,6 +29,85 @@ export function estimateToolsTokens(tools = []) {
   return Math.ceil(JSON.stringify(tools).length / 3.5);
 }
 
+const CHARS_PER_TOKEN = 3.5;
+const OLD_TOOL_FLOOR = 300;
+const NEW_TOOL_FLOOR = 500;
+const OLD_TEXT_FLOOR = 800;
+
+/** Cut the middle out of a long text, saying so, and keep both ends. */
+function shortenMiddle(text, maxChars, advice = '') {
+  if (text.length <= maxChars) return text;
+  const notice = `\n... [shortened to fit the model's memory: about ${text.length - maxChars} characters left out.${advice}] ...\n`;
+  const room = Math.max(0, maxChars - notice.length);
+  const tail = Math.floor(room / 4);
+  return text.slice(0, room - tail) + notice + (tail > 0 ? text.slice(-tail) : '');
+}
+
+/** The largest per-item cap that keeps the sum of `sizes` within `total`. */
+function evenCap(sizes, total) {
+  let left = total;
+  const ascending = [...sizes].sort((a, b) => a - b);
+  for (let i = 0; i < ascending.length; i += 1) {
+    const share = Math.floor(left / (ascending.length - i));
+    if (ascending[i] > share) return share;
+    left -= ascending[i];
+  }
+  return Infinity;
+}
+
+/**
+ * Make one request fit a local model's window. Ollama drops the start of an oversized
+ * prompt without saying so, which loses the user's request in the middle of a long task.
+ * Older tool output shrinks first, then the newest batch shares what is left, then long
+ * messages lose their middle. Works on copies: the saved conversation keeps everything.
+ */
+export function fitMessagesToBudget(messages, budgetTokens) {
+  const result = { messages, trimmedTools: 0, trimmedUser: false };
+  if (estimateMessagesTokens(messages) <= budgetTokens) return result;
+
+  // Earlier reasoning is never sent back to a local model, so it must not count.
+  const out = messages.map(({ thinking, ...rest }) => rest);
+  result.messages = out;
+  const excessChars = () => Math.ceil((estimateMessagesTokens(out) - budgetTokens) * CHARS_PER_TOKEN);
+  const lengthOf = (i) => String(out[i].content || '').length;
+  const shorten = (i, maxChars, advice) => {
+    const content = String(out[i].content || '');
+    const next = shortenMiddle(content, maxChars, advice);
+    if (next === content) return false;
+    out[i] = { ...out[i], content: next };
+    return true;
+  };
+
+  const lastCall = out.findLastIndex((m) => m.role === 'assistant' && m.toolCalls?.length > 0);
+  const lastUser = out.findLastIndex((m) => m.role === 'user' && !m.images?.length);
+  const tools = out.flatMap((m, i) => (m.role === 'tool' ? [i] : []));
+  // An identical repeat call is blocked as a loop, so point at a smaller read instead.
+  const advice = ' If you need the rest, read a smaller part, such as a line range.';
+
+  for (const i of tools.filter((idx) => idx < lastCall)) {
+    const excess = excessChars();
+    if (excess <= 0) return result;
+    if (shorten(i, Math.max(OLD_TOOL_FLOOR, lengthOf(i) - excess), advice)) result.trimmedTools += 1;
+  }
+
+  const newest = tools.filter((idx) => idx > lastCall);
+  if (excessChars() > 0 && newest.length > 0) {
+    const sizes = newest.map(lengthOf);
+    const total = sizes.reduce((sum, n) => sum + n, 0) - excessChars() - newest.length * 4;
+    const cap = Math.max(NEW_TOOL_FLOOR, evenCap(sizes, total));
+    for (const i of newest) if (shorten(i, cap, advice)) result.trimmedTools += 1;
+  }
+
+  for (let i = 0; i < out.length && excessChars() > 0; i += 1) {
+    if (i === lastUser || (out[i].role !== 'user' && out[i].role !== 'assistant')) continue;
+    shorten(i, Math.max(OLD_TEXT_FLOOR, lengthOf(i) - excessChars()));
+  }
+  if (excessChars() > 0 && lastUser >= 0) {
+    result.trimmedUser = shorten(lastUser, Math.max(OLD_TEXT_FLOOR, lengthOf(lastUser) - excessChars() - 4));
+  }
+  return result;
+}
+
 /**
  * One compaction pass: fold every turn before the tail of `keep` most recent messages into
  * a single summary message. The split lands on a user message (never on a compaction
