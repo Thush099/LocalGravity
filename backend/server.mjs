@@ -1886,10 +1886,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     process.exit(0);
   };
 
-  instance.start(Number(process.env.PORT) || 0).then(({ port }) => {
-    process.stdout.write(`READY:${port}\n`);
-    daemonSupervisor.start();
-  });
+  instance
+    .start(Number(process.env.PORT) || 0)
+    .catch((err) => {
+      // The host asks for the port it used last time. If it is taken, any free one will do.
+      if (err?.code !== 'EADDRINUSE') throw err;
+      return instance.start(0);
+    })
+    .then(
+      ({ port }) => {
+        process.stdout.write(`READY:${port}\n`);
+        daemonSupervisor.start();
+      },
+      (err) => {
+        // The host waits for READY and shows this text when the process ends, so do not stay alive.
+        process.stderr.write(`LocalGravity could not start: ${err?.stack || err}\n`, () => process.exit(1));
+      }
+    );
 
   // Self-terminate cleanly if the parent macOS host crashes or exits unexpectedly
   const parentPid = Number(process.env.LOCALGRAVITY_PARENT_PID || 0);
