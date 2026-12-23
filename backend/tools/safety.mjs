@@ -15,7 +15,34 @@ const PRIVATE_HOME_PATHS = [
   '.config/gh',
   '.config/gcloud',
   'Library/Keychains',
+  // Commands typed in the past often include keys.
+  '.zsh_history',
+  '.zsh_sessions',
+  '.bash_history',
+  '.python_history',
+  '.node_repl_history',
 ];
+// Project passwords. The example files are meant to be shared and hold no real ones.
+const ENV_FILE = /^\.env(?!\.(?:example|sample|template|dist)$)(?:\..+)?$/;
+
+// Files that macOS, the shell or git runs without being asked, so a change to one acts
+// long after the approval that made it.
+const STARTUP_HOME_PATHS = [
+  '.zshrc',
+  '.zprofile',
+  '.zshenv',
+  '.zlogin',
+  '.zlogout',
+  '.bashrc',
+  '.bash_profile',
+  '.bash_login',
+  '.profile',
+  '.gitconfig',
+  '.config/git/config',
+  'Library/LaunchAgents',
+];
+const GIT_STARTUP_PATH = /\/\.git$|\.git\/(?:.*\/)?(?:hooks(?:\/|$)|config(?:\.worktree)?$)/;
+
 export const SETTINGS_BLOCK_REASON =
   "LocalGravity's settings file holds the user's API keys, so tools cannot open it. Settings are changed in the app.";
 
@@ -29,24 +56,31 @@ function realPath(target) {
   }
 }
 
+/** A path as written and the place its symlinks lead to, in lower case like macOS compares. */
+const bothForms = (target) => [path.resolve(target), realPath(target)].map((form) => form.toLowerCase());
+const homeForms = (names) => names.flatMap((name) => bothForms(path.join(os.homedir(), name)));
+const isInside = (forms, roots) => forms.some((form) => roots.some((root) => form === root || form.startsWith(root + path.sep)));
+
+/** Whether writing to a path changes something that later runs without being asked. */
+export function runsLater(target) {
+  const forms = bothForms(target);
+  return isInside(forms, homeForms(STARTUP_HOME_PATHS)) || forms.some((form) => GIT_STARTUP_PATH.test(form));
+}
+
 /**
  * Build a check that names what a path would open: 'settings' for LocalGravity's own
- * settings, 'private' for keys and credentials, null for everything else. Both the path as
- * written and the place its symlinks lead to count, in any letter case.
+ * settings, 'private' for keys, passwords and typed history, null for everything else.
  */
 export function privatePathMatcher({ cwd = os.homedir(), dataDir } = {}) {
-  const bothForms = (target) => [path.resolve(target), realPath(target)].map((form) => form.toLowerCase());
   const settingsDirs = [getRuntimePaths().root, dataDir].filter(Boolean).flatMap(bothForms);
-  const privateRoots = PRIVATE_HOME_PATHS.flatMap((name) => bothForms(path.join(os.homedir(), name)));
+  const privateRoots = homeForms(PRIVATE_HOME_PATHS);
   return (target) => {
     // Not normalised first: `link/..` means the parent of where the link leads.
     const forms = bothForms(path.isAbsolute(target) ? target : `${cwd}/${target}`);
     if (forms.some((form) => settingsDirs.includes(path.dirname(form)) && /^\.?config\.json/.test(path.basename(form)))) {
       return 'settings';
     }
-    return forms.some((form) => privateRoots.some((root) => form === root || form.startsWith(root + path.sep)))
-      ? 'private'
-      : null;
+    return isInside(forms, privateRoots) || forms.some((form) => ENV_FILE.test(path.basename(form))) ? 'private' : null;
   };
 }
 
@@ -333,8 +367,8 @@ function privateWord(word, matcher, cwd) {
   const absolute = path.isAbsolute(text) ? text : `${cwd}/${text}`;
   const paths = word.glob === -1 ? [absolute] : expandWildcards(absolute);
   if (!paths) return 'private';
-  // Paths can also be attached to a flag: `--file=path` or `-fpath`.
-  if (text.includes('=')) paths.push(text.slice(text.indexOf('=') + 1));
+  // Paths can also be attached: `--file=path`, `-fpath`, or `HEAD:path` for git.
+  for (const mark of ['=', ':']) if (text.includes(mark)) paths.push(text.slice(text.indexOf(mark) + 1));
   if (/^-[^-]./.test(text)) paths.push(text.slice(2));
   const kinds = paths.filter(Boolean).map(matcher);
   return kinds.includes('settings') ? 'settings' : kinds.find(Boolean) || null;

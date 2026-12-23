@@ -28,7 +28,7 @@ import {
 } from './macos-tool.mjs';
 import { searchWebTool } from './web-tool.mjs';
 import { updatePlanTool } from './plan-tool.mjs';
-import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, privatePathMatcher } from './safety.mjs';
+import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, privatePathMatcher, runsLater } from './safety.mjs';
 import {
   deleteScheduleEntry,
   entriesForDate,
@@ -862,13 +862,22 @@ function openedPaths(name, args) {
       return [args.db_path];
     case 'move_file':
       return moveFilePairs(args).flatMap(({ source, destination }) => [source, destination]);
+    case 'download_media':
+      return [args.output_dir];
     default:
       return [];
   }
 }
 
-/** Keys and passwords: ask even in Auto mode, and refuse when nobody is there to answer. */
-function gatePrivate(reason, preview, isHeadless) {
+/** The paths a tool would create or change. */
+function writtenPaths(name, args) {
+  if (name === 'write_file' || name === 'edit_file') return [args.path];
+  if (name === 'move_file') return moveFilePairs(args).map(({ destination }) => destination);
+  return name === 'download_media' ? [args.output_dir] : [];
+}
+
+/** Keys, passwords and files that run by themselves: ask even in Auto mode, and refuse when nobody is there to answer. */
+function gateSensitive(reason, preview, isHeadless) {
   return isHeadless
     ? { decision: 'block', reason: `${reason} A scheduled run cannot ask, so it is not allowed.` }
     : { decision: 'ask', reason, ...(preview ? { preview } : {}) };
@@ -901,8 +910,13 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
       return { decision: 'block', reason: SETTINGS_BLOCK_REASON };
     }
     const secret = resolved.find((file) => matcher(file) === 'private');
-    if (secret) return gatePrivate(`This opens a file that can hold keys or passwords: ${secret}.`, '', isHeadless);
+    if (secret) return gateSensitive(`This opens a file that can hold keys or passwords: ${secret}.`, '', isHeadless);
   }
+  const startup = writtenPaths(name, args)
+    .filter(Boolean)
+    .map((file) => expandUserPath(String(file), cwd))
+    .find(runsLater);
+  if (startup) return gateSensitive(`This changes something that runs on its own later, without asking: ${startup}.`, '', isHeadless);
 
   if (ALWAYS_READONLY_TOOLS.has(name)) {
     return { decision: 'allow' };
@@ -928,7 +942,7 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
       return { decision: 'block', reason: classification.reason };
     }
     if (classification.level === 'private') {
-      return gatePrivate(classification.reason, String(args.command || ''), isHeadless);
+      return gateSensitive(classification.reason, String(args.command || ''), isHeadless);
     }
     if (classification.level === 'readonly') {
       return { decision: 'allow' };
