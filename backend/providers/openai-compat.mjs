@@ -69,8 +69,8 @@ export const CLOUD_PRESETS = {
     id: 'anthropic',
     label: 'Anthropic Claude (API Key)',
     baseUrl: 'https://api.anthropic.com',
-    defaultModel: 'claude-sonnet-4-20250514',
-    suggestedModels: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest'],
+    defaultModel: 'claude-sonnet-5-6',
+    suggestedModels: ['claude-sonnet-5-6', 'claude-haiku-5-5'],
   },
   custom: {
     id: 'custom',

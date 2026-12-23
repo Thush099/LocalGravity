@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { runAgentTurn } from '../backend/agent/loop.mjs';
 import { streamAnthropicChat } from '../backend/providers/anthropic.mjs';
-import { streamOpenAIChat } from '../backend/providers/openai-compat.mjs';
+import { CLOUD_PRESETS, streamOpenAIChat } from '../backend/providers/openai-compat.mjs';
 import { delegateTaskTool, verifyTaskTool } from '../backend/tools/agent-tool.mjs';
 import { getRuntimePaths } from '../backend/state/paths.mjs';
 
@@ -150,4 +150,32 @@ test('local and custom servers keep the window set in Settings', async (t) => {
   for (const provider of ['ollama', 'custom']) {
     assert.deepEqual((await shortChat(t, provider)).windows, [8192], provider);
   }
+});
+
+const ask = (model) => streamAnthropicChat({ apiKey: 'k', model, messages: [{ role: 'user', content: 'hi' }] });
+
+test('Claude defaults to a current model with room for thinking and long files', async (t) => {
+  const requests = stubFetch(t, [says('ok')]);
+  await ask(undefined);
+  assert.equal(requests[0].body.model, 'claude-sonnet-5-6');
+  assert.equal(CLOUD_PRESETS.anthropic.defaultModel, 'claude-sonnet-5-6');
+  assert.deepEqual(CLOUD_PRESETS.anthropic.suggestedModels, ['claude-sonnet-5-6', 'claude-haiku-5-5']);
+  // Every Claude model still offered can write at least this much in one reply.
+  assert.equal(requests[0].body.max_tokens, 64000);
+  // Current models refuse a request that carries any of these.
+  for (const field of ['temperature', 'top_p', 'top_k', 'thinking', 'tool_choice']) assert.ok(!(field in requests[0].body), field);
+});
+
+test('a saved model that was retired gets a message naming the one to pick', async (t) => {
+  const gone = (model) =>
+    new Response(JSON.stringify({ type: 'error', error: { type: 'not_found_error', message: `model: ${model}` } }), { status: 404 });
+  stubFetch(t, [gone('claude-sonnet-4-20250514'), gone('claude-3-5-haiku-latest'), new Response('no such page', { status: 404 })]);
+  await assert.rejects(ask('claude-sonnet-4-20250514'), /"claude-sonnet-4-20250514" is no longer available.*claude-sonnet-5-6/);
+  await assert.rejects(ask('claude-3-5-haiku-latest'), /"claude-3-5-haiku-latest" is no longer available.*claude-haiku-5-5/);
+  await assert.rejects(ask('claude-sonnet-5-6'), /Anthropic error \(404\): no such page/);
+});
+
+test('a refusal is explained instead of looking like an empty answer', async (t) => {
+  stubFetch(t, [[{ type: 'message_delta', delta: { stop_reason: 'refusal' }, usage: { output_tokens: 0 } }]]);
+  await assert.rejects(ask('claude-sonnet-5-6'), /declined/);
 });
