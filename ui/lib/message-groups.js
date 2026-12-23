@@ -96,3 +96,14 @@ export function parsePlanFromOutput(output) {
   }
   return steps.length > 0 ? steps : null;
 }
+
+/**
+ * Add a reply that was on screen to a chat that was reloaded without it: a stopped turn whose
+ * text did not reach the disk, or a finished one when the reload failed. A chat that already
+ * ends in a written reply is returned untouched.
+ */
+export function keepPartialReply(messages, content, extra = {}) {
+  const last = messages.at(-1);
+  if (!String(content || '').trim() || (last?.role === 'assistant' && last.content)) return messages;
+  return [...messages, { role: 'assistant', content, ...extra }];
+}

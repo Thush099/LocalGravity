@@ -25,7 +25,7 @@ import {
   workspaceTabLabel,
 } from './lib/workspace-tabs.js';
 import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
-import { groupMessagesForDisplay } from './lib/message-groups.js';
+import { groupMessagesForDisplay, keepPartialReply } from './lib/message-groups.js';
 import { buildPlanHtml, buildToolsHtml, formatTelemetryBadge, formatToolDisplayMeta } from './lib/tool-cards.js';
 import { applyRunEvent, newLiveItem } from './lib/run-events.js';
 import { canFoldTurn, followupsFor, stepsOf, turnStepsLabel, visibleWhenFolded } from './lib/turn-view.js';
@@ -224,6 +224,7 @@ const state = {
   isStarting: false, // a send is waiting for its chat to be created
   runningSessionId: null,
   runAbort: null,
+  cancelRequest: null, // set while a stopped run is being wound down
   runStartedAt: 0,
   timerHandle: null,
   rafPending: false,
@@ -1264,6 +1265,7 @@ function renderMonitor() {
  * watchdog has gone quiet. Rendering and the 1s timer must agree, so both call this.
  */
 function livePhaseLabel(item, model, isWarming) {
+  if (state.cancelRequest) return 'Stopping';
   return getLivePhase(item, model, isWarming, Boolean(state.streamStalled));
 }
 
@@ -2640,6 +2642,8 @@ async function sendPrompt(overridePayload = null) {
       }
     );
   } catch (err) {
+    // A stopped run still has to save what it wrote; the chat is reloaded after that.
+    await state.cancelRequest;
     // The turn ended without its done event (dead stream, provider crash). An unreachable
     // provider usually leaves the model resident but wedged, so drop it: the next prompt
     // reloads a clean copy instead of streaming into the same stall.
@@ -2651,6 +2655,9 @@ async function sendPrompt(overridePayload = null) {
       unloadOllamaMemory().catch(() => {});
     }
   } finally {
+    const { content, isError } = state.liveAssistantMsg;
+    const shown = [content, { isError, stoppedEarly: state.runAbort.signal.aborted }];
+    state.cancelRequest = null;
     state.streamStalled = false;
     clearInterval(state.timerHandle);
     state.timerHandle = null;
@@ -2667,10 +2674,12 @@ async function sendPrompt(overridePayload = null) {
         const refreshed = await apiRequest(`/api/sessions/${encodeURIComponent(runSessionId)}`);
         if (isOnScreen()) {
           state.activeSession = refreshed.session;
+          if (shown[1].stoppedEarly) refreshed.session.messages = keepPartialReply(refreshed.session.messages, ...shown);
           syncSessionToolbar();
         }
       } catch {
-        // Keep current messages if reload fails
+        // Keep what is on screen if the reload fails, this reply included.
+        if (isOnScreen()) state.activeSession.messages = keepPartialReply(state.activeSession.messages, ...shown);
       }
       state.contextTokens = estimateTokens(state.activeSession?.messages || []);
       updateContextMeter(state.contextTokens, state.config?.numCtx);
@@ -2697,8 +2706,13 @@ function sendQueued(index) {
 /** End the reply that is streaming. The run's own cleanup then resets the page. */
 async function cancelRun() {
   if (!state.isRunning) return;
-  state.runAbort?.abort();
-  await apiRequest(`/api/sessions/${encodeURIComponent(state.runningSessionId)}/cancel`, { method: 'POST' }).catch(() => {});
+  state.cancelRequest ||= apiRequest(`/api/sessions/${encodeURIComponent(state.runningSessionId)}/cancel`, {
+    method: 'POST',
+    timeoutMs: 6000,
+  }).catch(() => {});
+  state.runAbort.abort();
+  scheduleLiveUpdate();
+  await state.cancelRequest;
 }
 
 // Model Switcher Popover

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupMessagesForDisplay, parsePlanFromOutput } from '../ui/lib/message-groups.js';
+import { groupMessagesForDisplay, keepPartialReply, parsePlanFromOutput } from '../ui/lib/message-groups.js';
 
 test('one turn of assistant and tool messages becomes a single display item', () => {
   const items = groupMessagesForDisplay([
@@ -53,4 +53,19 @@ test('plan output is read into steps, and text without steps is no plan', () => 
     { text: 'Test', status: 'pending' },
   ]);
   assert.equal(parsePlanFromOutput('nothing here'), null);
+});
+
+test('a partial reply is kept only when the saved chat has no reply for that turn', () => {
+  const user = { role: 'user', content: 'q' };
+  const kept = keepPartialReply([user], 'Half', { stoppedEarly: true });
+  assert.equal(kept.length, 2);
+  assert.deepEqual([kept[1].role, kept[1].content, kept[1].stoppedEarly], ['assistant', 'Half', true]);
+
+  const afterTool = [user, { role: 'assistant', content: '', toolCalls: [{ id: 't', name: 'x' }] }, { role: 'tool', toolCallId: 't', content: 'r' }];
+  assert.equal(keepPartialReply(afterTool, 'Half', {}).length, 4);
+
+  const saved = [user, { role: 'assistant', content: 'Half of it', stoppedEarly: true }];
+  assert.equal(keepPartialReply(saved, 'Half', { stoppedEarly: true }), saved);
+  const nothing = [user];
+  assert.equal(keepPartialReply(nothing, '  ', { stoppedEarly: true }), nothing);
 });

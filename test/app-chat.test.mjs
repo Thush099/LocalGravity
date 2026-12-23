@@ -226,3 +226,51 @@ appTest('a reply waiting for approval in another chat says so', twoChats, async 
   run.end();
   await finished;
 });
+
+appTest('Stop keeps the partial reply when the saved chat lacks it', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'question');
+  app.saved.get('A').messages = [{ role: 'user', content: 'question' }];
+  run.send({ type: 'text_delta', text: 'Half of the answer' });
+  await until(() => app.state.liveAssistantMsg.content, 'the first words');
+  await app.$('#stop-btn').click();
+  await finished;
+  const last = app.state.activeSession.messages.at(-1);
+  assert.deepEqual([last.role, last.content, last.stoppedEarly], ['assistant', 'Half of the answer', true]);
+  assert.match(app.$('#chat-messages').innerHTML, /Half of the answer/);
+  assert.match(app.$('#chat-messages').innerHTML, /retry-turn-btn/, 'a stopped reply can be regenerated');
+});
+
+appTest('Stop reloads the chat only after the server has saved it', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'question');
+  run.send({ type: 'text_delta', text: 'Half' });
+  await until(() => app.state.liveAssistantMsg.content, 'the first words');
+  app.on(/cancel$/, async () => {
+    await pause(40);
+    app.saved.get('A').messages = [
+      { role: 'user', content: 'question' },
+      { role: 'assistant', content: 'Half', stoppedEarly: true },
+    ];
+  });
+  app.calls.length = 0;
+  app.$('#stop-btn').click();
+  await pause(10);
+  assert.equal(app.state.isRunning, true, 'the run is not over until the server says so');
+  assert.match(app.$('#chat-messages').innerHTML, /question/);
+  await finished;
+  assert.deepEqual(app.urls(/sessions\/A/), ['POST /api/sessions/A/cancel', 'GET /api/sessions/A']);
+  assert.equal(app.state.activeSession.messages.length, 2, 'the saved reply must not be shown twice');
+});
+
+appTest('a finished reply stays on screen when the chat cannot be reloaded', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'question');
+  run.send({ type: 'text_delta', text: 'Full answer' });
+  await until(() => app.state.liveAssistantMsg.content, 'the answer');
+  app.on(/^GET \/api\/sessions\/A$/, () => app.reply({ ok: false, error: 'busy' }, 500));
+  run.end();
+  await finished;
+  assert.match(app.$('#chat-messages').innerHTML, /Full answer/);
+  assert.ok(!app.state.activeSession.messages.at(-1).stoppedEarly);
+});

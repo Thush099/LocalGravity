@@ -399,9 +399,23 @@ export function createAgentServer({
   pullOllamaModelFn = pullOllamaModel,
   runAgentTurnFn = runAgentTurn,
   gatherBriefingFn = null,
+  runSettleMs = 3000,
 } = {}) {
   const token = authToken || process.env.AUTH_TOKEN || crypto.randomBytes(32).toString('hex');
   const activeRuns = new Map();
+  /** Stop a run and wait, within reason, until it has saved the chat for the last time. */
+  const stopRun = async (runState, reason) => {
+    runState.abortController.abort();
+    resolveRunApprovals(runState, reason);
+    let timer;
+    await Promise.race([
+      runState.donePromise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, runSettleMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  };
   const modelWarmups = new Map();
   const modelWarmupControllers = new Map();
   const modelWarmupStatuses = new Map();
@@ -1143,10 +1157,8 @@ export function createAgentServer({
 
         if (action === 'cancel' && req.method === 'POST') {
           const runState = activeRuns.get(sessionId);
-          if (runState) {
-            runState.abortController.abort();
-            resolveRunApprovals(runState, 'Run cancelled by user.');
-          }
+          // The page reloads the chat on this answer, so the stopped reply must be saved by then.
+          if (runState) await stopRun(runState, 'Run cancelled by user.');
           return sendJson(res, 200, { ok: true });
         }
 
