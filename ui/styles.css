@@ -2323,7 +2323,13 @@ button, input, textarea, select {
 
 .toolbar-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.view-header .toolbar-actions {
+  flex: none;
+  white-space: nowrap;
 }
 
 .text-input, .select-input {
@@ -3796,7 +3802,7 @@ button, input, textarea, select {
   height: 100%;
   width: 0;
   border-radius: inherit;
-  background: var(--signal-green);
+  background: var(--tile, var(--signal-green));
   transition: width 0.4s ease;
 }
 
@@ -3840,7 +3846,8 @@ button, input, textarea, select {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  #dash-stats {
+  #dash-stats,
+  #monitor-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -4295,7 +4302,6 @@ button, input, textarea, select {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
-  align-items: start;
 }
 
 .monitor-details {

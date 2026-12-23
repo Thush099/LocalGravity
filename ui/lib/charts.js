@@ -124,6 +124,13 @@ export function summarizeTelemetrySeries(history = []) {
   };
 }
 
+/** The System Monitor metrics, in the colors of their stat tiles. */
+export const TELEMETRY_SERIES = [
+  { key: 'cpu', label: 'CPU', color: 'var(--app-1)' },
+  { key: 'mem', label: 'Memory', color: 'var(--app-2)' },
+  { key: 'gpu', label: 'GPU', color: 'var(--app-3)' },
+];
+
 /**
  * Render multi-series SVG telemetry line chart for System Monitor (CPU, Memory, GPU).
  */
@@ -142,11 +149,7 @@ export function renderMultiSeriesChart(
   const innerW = w - padLeft - padRight;
   const innerH = h - padTop - padBottom;
 
-  const seriesMeta = [
-    { key: 'cpu', label: 'CPU', color: 'var(--accent)' },
-    { key: 'mem', label: 'Memory', color: 'var(--signal-green)' },
-    { key: 'gpu', label: 'GPU', color: 'var(--signal-amber)' },
-  ].filter((s) => activeSeries === 'all' || s.key === activeSeries);
+  const seriesMeta = TELEMETRY_SERIES.filter((s) => activeSeries === 'all' || s.key === activeSeries);
 
   const gridLevels = [0, 25, 50, 75, 100];
   const gridHtml = gridLevels
@@ -206,7 +209,7 @@ export function renderMultiSeriesChart(
     layers.push(`
       <path d="${areaD}" fill="url(#${gradId})" />
       <path d="${pathD}" fill="none" stroke="${s.color}" stroke-width="${activeSeries === s.key ? '2.4' : '2'}" stroke-linecap="round" stroke-linejoin="round" />
-      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4" fill="${s.color}" stroke="#0b0d11" stroke-width="1.5" />
+      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4" fill="${s.color}" stroke="var(--bg-surface)" stroke-width="1.5" />
     `);
   }
 

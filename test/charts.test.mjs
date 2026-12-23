@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   formatDuration,
   friendlyAppName,
@@ -11,7 +12,10 @@ import {
   renderSparkline,
   renderWeeklyScheduleChart,
   summarizeTelemetrySeries,
+  TELEMETRY_SERIES,
 } from '../ui/lib/charts.js';
+
+const styles = fs.readFileSync(new URL('../ui/styles.css', import.meta.url), 'utf8');
 
 test('renderSparkline handles empty, single, multi-point, and out-of-range inputs safely', () => {
   const emptySvg = renderSparkline([], { label: 'CPU' });
@@ -50,6 +54,24 @@ test('renderMultiSeriesChart and summarizeTelemetrySeries plot CPU/Mem/GPU and s
   const cpuOnly = renderMultiSeriesChart(history, { activeSeries: 'cpu' });
   assert.match(cpuOnly.svg, /lg-tel-cpu/);
   assert.doesNotMatch(cpuOnly.svg, /lg-tel-mem/);
+});
+
+test('a metric has one color on the System Monitor: tile, chart line and legend', () => {
+  const { svg } = renderMultiSeriesChart([
+    { t: 1, cpu: 10, mem: 50, gpu: 5 },
+    { t: 2, cpu: 20, mem: 60, gpu: 8 },
+  ]);
+  for (const { key, color } of TELEMETRY_SERIES) {
+    assert.ok(styles.includes(`.stat-tile[data-metric="${key}"] { --tile: ${color}; }`), `${key} tile`);
+    assert.ok(svg.includes(`stroke="${color}"`), `${key} line`);
+  }
+  assert.doesNotMatch(svg, /#[0-9a-f]{6}/i, 'a fixed color would not follow the theme');
+});
+
+test('renderMultiSeriesChart draws at the size it is given, so the plot fills its card', () => {
+  assert.match(renderMultiSeriesChart([], { width: 916, height: 205 }).svg, /viewBox="0 0 916 205"/);
+  // A hidden view reports no width; the default keeps the chart drawable.
+  assert.match(renderMultiSeriesChart([], { width: 0 }).svg, /viewBox="0 0 820 /);
 });
 
 test('renderMemoryDonut computes segments, swap bar, Ollama VRAM highlight, and tolerates zeros', () => {

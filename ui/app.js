@@ -36,6 +36,7 @@ import {
   renderMultiSeriesChart,
   renderSparkline,
   renderWeeklyScheduleChart,
+  TELEMETRY_SERIES,
 } from './lib/charts.js';
 import {
   formatClockDate,
@@ -1182,6 +1183,7 @@ function renderMonitor() {
     disk?.usedPercent,
     disk ? `${formatBytes(disk.availableBytes)} free` : '—'
   );
+  $('#mon-disk')?.closest('.stat-tile')?.classList.toggle('is-critical', isStorageLow(disk));
 
   const runningModels = state.health?.ollama?.runningModels || [];
   const totalVram = runningModels.reduce((acc, m) => acc + (m.sizeVram || m.size || 0), 0);
@@ -1189,18 +1191,18 @@ function renderMonitor() {
   const telChart = $('#monitor-timeline-chart');
   const telStats = $('#monitor-telemetry-stats');
   if (telChart) {
-    const chart = renderMultiSeriesChart(state.metricsHistory, { activeSeries: state.monitorChartSeries });
+    const chart = renderMultiSeriesChart(state.metricsHistory, {
+      activeSeries: state.monitorChartSeries,
+      width: telChart.clientWidth,
+      height: 205,
+    });
     telChart.innerHTML = chart.svg;
     if (telStats) {
       const fmtMetric = (label, color, s) =>
         s.current === null
           ? `<span class="telemetry-stat-pill"><span class="telemetry-dot" style="background:${color}"></span>${label}: —</span>`
           : `<span class="telemetry-stat-pill"><span class="telemetry-dot" style="background:${color}"></span><strong>${label}</strong> ${s.current}% · peak ${s.peak}% · avg ${s.avg}%</span>`;
-      telStats.innerHTML = [
-        fmtMetric('CPU', 'var(--accent)', chart.stats.cpu),
-        fmtMetric('Memory', 'var(--signal-green)', chart.stats.mem),
-        fmtMetric('GPU', 'var(--signal-amber)', chart.stats.gpu),
-      ].join('');
+      telStats.innerHTML = TELEMETRY_SERIES.map((m) => fmtMetric(m.label, m.color, chart.stats[m.key])).join('');
     }
   }
 
