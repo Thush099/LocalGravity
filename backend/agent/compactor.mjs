@@ -81,10 +81,15 @@ export function fitMessagesToBudget(messages, budgetTokens) {
   // An identical repeat call is blocked as a loop, so point at a smaller read instead.
   const advice = ' If you need the rest, read a smaller part, such as a line range.';
 
+  // Free a quarter of the window at a time. Freeing the exact excess changes an early message
+  // on every step, and Ollama then has to read everything after it again.
+  const stride = Math.max(1, Math.floor((budgetTokens * CHARS_PER_TOKEN) / 4));
+  let toFree = Math.ceil(excessChars() / stride) * stride;
   for (const i of tools.filter((idx) => idx < lastCall)) {
-    const excess = excessChars();
-    if (excess <= 0) return result;
-    if (shorten(i, Math.max(OLD_TOOL_FLOOR, lengthOf(i) - excess), advice)) result.trimmedTools += 1;
+    if (toFree <= 0) break;
+    const before = lengthOf(i);
+    if (shorten(i, Math.max(OLD_TOOL_FLOOR, before - toFree), advice)) result.trimmedTools += 1;
+    toFree -= before - lengthOf(i);
   }
 
   const newest = tools.filter((idx) => idx > lastCall);
