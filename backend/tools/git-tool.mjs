@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import { promisify } from 'node:util';
 import { expandUserPath } from './safety.mjs';
 
@@ -11,6 +12,7 @@ export async function gitTool(args = {}, opts = {}) {
   const { action = 'status', directory, message, branch, remote, count = 20 } = args;
   try {
     const cwd = expandUserPath(directory || '.', opts.cwd);
+    if (!fs.existsSync(cwd)) throw new Error(`Folder does not exist: ${cwd}. Check the directory argument.`);
     switch (action) {
       case 'status': {
         const { stdout } = await execFileAsync('git', ['status', '-s'], { cwd });

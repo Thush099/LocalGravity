@@ -1117,7 +1117,30 @@ function friendlyToolError(err) {
   return phrase ? `${phrase} \u2014 ${detail}` : detail;
 }
 
-export async function executeToolCall({ name: rawName, args: rawArgs = {} }, context = {}) {
+/**
+ * Give every result the `output` text the model and the UI read. Some tools answer with
+ * named fields or an `error` instead; those fields stay as they are.
+ */
+function withOutput(result) {
+  if (!result || typeof result.output === 'string') return result;
+  const { ok, error, ...fields } = result;
+  const output =
+    error ||
+    Object.entries(fields)
+      .map(([key, value]) => {
+        const text = (typeof value === 'string' ? value : JSON.stringify(value) ?? '').trimEnd() || '(none)';
+        return text.includes('\n') ? `${key}:\n${text}` : `${key}: ${text}`;
+      })
+      .join('\n') ||
+    (ok ? 'Done.' : 'The tool failed without saying why.');
+  return { ...result, output };
+}
+
+export async function executeToolCall(call, context = {}) {
+  return withOutput(await runTool(call, context));
+}
+
+async function runTool({ name: rawName, args: rawArgs = {} }, context) {
   const normalized = normalizeToolCall({ name: rawName, arguments: rawArgs });
   const name = normalized.name;
   const args = normalized.arguments;
