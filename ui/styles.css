@@ -3171,6 +3171,10 @@ button, input, textarea, select {
   font-size: 13px;
 }
 
+.palette-item.active .palette-item-hint {
+  color: var(--text-secondary);
+}
+
 .palette-item-hint {
   color: var(--text-muted);
   font-size: 11.5px;
