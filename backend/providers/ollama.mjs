@@ -555,7 +555,7 @@ export async function streamOllamaChat({
   }
 
   // Extract inline <think>...</think> if model emitted thinking tags inside content
-  if (/<think>/i.test(content)) {
+  if (/<\/?think>/i.test(content)) {
     const inline = extractInlineThinking(content);
     content = inline.cleanedText;
     if (inline.thinkingText) {
@@ -567,7 +567,7 @@ export async function streamOllamaChat({
     return { content, thinking: thinkingText, toolCalls: nativeCalls, usage, resolvedModel: activeModel };
   }
 
-  const fallback = extractFallbackToolCalls(content);
+  const fallback = extractFallbackToolCalls(content, tools);
   return {
     content: fallback.toolCalls.length > 0 ? fallback.cleanedText : content,
     thinking: thinkingText,

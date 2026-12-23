@@ -244,7 +244,7 @@ export async function streamOpenAIChat({
     return { content, thinking: thinkingText, toolCalls, usage };
   }
 
-  const fallback = extractFallbackToolCalls(content);
+  const fallback = extractFallbackToolCalls(content, tools);
   return {
     content: fallback.toolCalls.length > 0 ? fallback.cleanedText : content,
     thinking: thinkingText,
