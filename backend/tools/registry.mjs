@@ -1,4 +1,6 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { LEARNED_FIXES_DOC, normalizeToolCall } from '../agent/self-improver.mjs';
 import { invalidateKnowledgeCache, listKnowledge, readKnowledge, saveKnowledge, searchKnowledge } from '../knowledge-engine.mjs';
 import { readCappedText, safePublicFetch } from '../net-guard.mjs';
@@ -26,7 +28,7 @@ import {
 } from './macos-tool.mjs';
 import { searchWebTool } from './web-tool.mjs';
 import { updatePlanTool } from './plan-tool.mjs';
-import { classifyCommand, classifyFileWrite, expandUserPath } from './safety.mjs';
+import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, privatePathMatcher } from './safety.mjs';
 import {
   deleteScheduleEntry,
   entriesForDate,
@@ -846,6 +848,32 @@ function moveFilePairs(args) {
   return items.map((item) => normalizeMoveItem(item || {}));
 }
 
+/** The paths whose contents a file tool would read or change. */
+function openedPaths(name, args) {
+  switch (name) {
+    case 'read_file':
+    case 'read_document':
+    case 'write_file':
+    case 'edit_file':
+      return [args.path];
+    case 'search_files':
+      return [args.root];
+    case 'sqlite_query':
+      return [args.db_path];
+    case 'move_file':
+      return moveFilePairs(args).flatMap(({ source, destination }) => [source, destination]);
+    default:
+      return [];
+  }
+}
+
+/** Keys and passwords: ask even in Auto mode, and refuse when nobody is there to answer. */
+function gatePrivate(reason, preview, isHeadless) {
+  return isHeadless
+    ? { decision: 'block', reason: `${reason} A scheduled run cannot ask, so it is not allowed.` }
+    : { decision: 'ask', reason, ...(preview ? { preview } : {}) };
+}
+
 /**
  * Evaluate whether a tool call should auto-run, pause for approval, or be blocked.
  */
@@ -862,6 +890,19 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     knowledgeDir = getRuntimePaths().knowledgeDir,
     allowedReadCommands = [],
   } = context;
+  const cwd = context.cwd || os.homedir();
+  const dataDir = path.dirname(skillsDir);
+
+  const files = openedPaths(name, args).filter(Boolean);
+  if (files.length > 0) {
+    const matcher = privatePathMatcher({ cwd, dataDir });
+    const resolved = files.map((file) => expandUserPath(String(file), cwd));
+    if (resolved.some((file) => matcher(file) === 'settings')) {
+      return { decision: 'block', reason: SETTINGS_BLOCK_REASON };
+    }
+    const secret = resolved.find((file) => matcher(file) === 'private');
+    if (secret) return gatePrivate(`This opens a file that can hold keys or passwords: ${secret}.`, '', isHeadless);
+  }
 
   if (ALWAYS_READONLY_TOOLS.has(name)) {
     return { decision: 'allow' };
@@ -879,9 +920,15 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   if (name === 'run_command') {
-    const classification = classifyCommand(args.command, allowedReadCommands);
-    if (classification.level === 'catastrophic') {
+    const classification = classifyCommand(args.command, allowedReadCommands, {
+      cwd: args.cwd ? expandUserPath(String(args.cwd), cwd) : cwd,
+      dataDir,
+    });
+    if (classification.level === 'catastrophic' || classification.level === 'blocked') {
       return { decision: 'block', reason: classification.reason };
+    }
+    if (classification.level === 'private') {
+      return gatePrivate(classification.reason, String(args.command || ''), isHeadless);
     }
     if (classification.level === 'readonly') {
       return { decision: 'allow' };
@@ -1123,7 +1170,10 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return { ok: true, output: lines.join('\n') };
       }
       case 'search_files':
-        return await searchFilesTool(args, { cwd: context.cwd });
+        return await searchFilesTool(args, {
+          cwd: context.cwd,
+          privateKind: privatePathMatcher({ dataDir: paths.root }),
+        });
       case 'run_command': {
         const result = await runCommandTool({
           ...args,

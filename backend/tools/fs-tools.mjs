@@ -355,6 +355,12 @@ export async function searchFilesTool({ root, query, glob }, opts = {}) {
   const extFilter = glob && glob.startsWith('*.') ? glob.slice(1).toLowerCase() : null;
   const MAX_DEPTH = 12;
   const MAX_MATCHES = 60;
+  // A wide search leaves keys out; a search the user approved inside a private folder works.
+  const rootIsPrivate = opts.privateKind?.(resolvedRoot) === 'private';
+  const isHidden = (file) => {
+    const kind = opts.privateKind?.(file);
+    return kind === 'settings' || (kind === 'private' && !rootIsPrivate);
+  };
 
   async function scanFile(full, name) {
     if (extFilter && !name.toLowerCase().endsWith(extFilter)) return;
@@ -390,6 +396,7 @@ export async function searchFilesTool({ root, query, glob }, opts = {}) {
       if (matches.length >= MAX_MATCHES) break;
       if (entry.name === '.git' || entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
       const full = path.join(dir, entry.name);
+      if (isHidden(full)) continue;
       if (entry.isDirectory()) {
         await walk(full, depth + 1);
       } else if (entry.isFile()) {

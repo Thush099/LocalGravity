@@ -1,6 +1,54 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { getRuntimePaths } from '../state/paths.mjs';
+
+// Places under the home folder that hold keys, passwords or tokens. Opening one always
+// asks, because a page or file the model reads could otherwise have it sent elsewhere.
+const PRIVATE_HOME_PATHS = [
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.kube',
+  '.netrc',
+  '.git-credentials',
+  '.config/gh',
+  '.config/gcloud',
+  'Library/Keychains',
+];
+export const SETTINGS_BLOCK_REASON =
+  "LocalGravity's settings file holds the user's API keys, so tools cannot open it. Settings are changed in the app.";
+
+/** Resolve symlinks for as much of a path as exists. */
+function realPath(target) {
+  try {
+    return fs.realpathSync.native(target);
+  } catch {
+    const parent = path.dirname(target);
+    return parent === target ? target : path.join(realPath(parent), path.basename(target));
+  }
+}
+
+/**
+ * Build a check that names what a path would open: 'settings' for LocalGravity's own
+ * settings, 'private' for keys and credentials, null for everything else. Both the path as
+ * written and the place its symlinks lead to count, in any letter case.
+ */
+export function privatePathMatcher({ cwd = os.homedir(), dataDir } = {}) {
+  const bothForms = (target) => [path.resolve(target), realPath(target)].map((form) => form.toLowerCase());
+  const settingsDirs = [getRuntimePaths().root, dataDir].filter(Boolean).flatMap(bothForms);
+  const privateRoots = PRIVATE_HOME_PATHS.flatMap((name) => bothForms(path.join(os.homedir(), name)));
+  return (target) => {
+    // Not normalised first: `link/..` means the parent of where the link leads.
+    const forms = bothForms(path.isAbsolute(target) ? target : `${cwd}/${target}`);
+    if (forms.some((form) => settingsDirs.includes(path.dirname(form)) && /^\.?config\.json/.test(path.basename(form)))) {
+      return 'settings';
+    }
+    return forms.some((form) => privateRoots.some((root) => form === root || form.startsWith(root + path.sep)))
+      ? 'private'
+      : null;
+  };
+}
 
 // Verbs that only read, whatever flags they are given. A verb with flags that write, set
 // or fetch belongs in RESTRICTED_VERBS below instead.
@@ -244,6 +292,54 @@ function tokenizeCommand(command) {
   return tokens;
 }
 
+// Verbs that print names and sizes but never what is inside a file.
+const NAMES_ONLY_VERBS = new Set([
+  'ls', 'll', 'stat', 'du', 'df', 'find', 'which', 'whereis', 'type', 'wc', 'mdls', 'mdfind', 'sips', 'ffprobe',
+]);
+const MAX_WILDCARD_PATHS = 5000;
+
+/** The files a wildcard could open, or null when there are too many to check. */
+function expandWildcards(target) {
+  let found = [''];
+  for (const part of target.split('/').slice(1)) {
+    if (part.includes('**')) return null;
+    if (!/[*?[]/.test(part)) {
+      found = found.map((dir) => `${dir}/${part}`);
+      continue;
+    }
+    // A bracket set counts as "anything", which can only match more than the shell would.
+    const source = part.replace(/\[.*\]|[*?.+^${}()|[\]\\]/g, (match) =>
+      match === '?' ? '.' : match === '*' || match.length > 1 ? '.*' : `\\${match}`
+    );
+    const pattern = new RegExp(`^${source}$`, 'i');
+    found = found.flatMap((dir) => {
+      try {
+        return fs
+          .readdirSync(dir || '/')
+          .filter((name) => pattern.test(name) && (!name.startsWith('.') || /^[.[]/.test(part)))
+          .map((name) => `${dir}/${name}`);
+      } catch {
+        return [];
+      }
+    });
+    if (found.length > MAX_WILDCARD_PATHS) return null;
+  }
+  return found;
+}
+
+/** What the paths a word could name would open: 'settings', 'private' or null. */
+function privateWord(word, matcher, cwd) {
+  const { text } = word;
+  const absolute = path.isAbsolute(text) ? text : `${cwd}/${text}`;
+  const paths = word.glob === -1 ? [absolute] : expandWildcards(absolute);
+  if (!paths) return 'private';
+  // Paths can also be attached to a flag: `--file=path` or `-fpath`.
+  if (text.includes('=')) paths.push(text.slice(text.indexOf('=') + 1));
+  if (/^-[^-]./.test(text)) paths.push(text.slice(2));
+  const kinds = paths.filter(Boolean).map(matcher);
+  return kinds.includes('settings') ? 'settings' : kinds.find(Boolean) || null;
+}
+
 /** True when a wildcard could expand to a file named like a flag, such as `-delete`. */
 function mayExpandToFlag(word) {
   return word.glob === 0 || (word.glob > 0 && word.text.startsWith('-'));
@@ -417,10 +513,11 @@ const RESTRICTED_VERBS = {
 };
 
 /**
- * Classify a shell command as catastrophic, risky, or readonly. `cwd` is the folder the
- * command would run in.
+ * Classify a shell command: 'catastrophic' and 'blocked' never run, 'private' always asks,
+ * 'risky' asks unless the user chose to auto-run, 'readonly' just runs. `cwd` is the folder
+ * the command would run in, `dataDir` the app's own data folder.
  */
-export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.homedir() } = {}) {
+export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.homedir(), dataDir } = {}) {
   // Trim only what the shell ignores: a non-breaking space, say, is part of a word to it.
   const raw = String(command || '').replace(/^[ \t\n]+|[ \t\n]+$/g, '');
   if (!raw) {
@@ -442,10 +539,21 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
   }
 
   const words = parsePlainWords(raw, cwd);
+  let opened = [];
+  if (!NAMES_ONLY_VERBS.has(words?.[0]?.text)) {
+    const matcher = privatePathMatcher({ cwd, dataDir });
+    opened = (words || []).map((word) => privateWord(word, matcher, cwd));
+    if (opened.includes('settings') || raw.toLowerCase().includes('.localgravity/config.json')) {
+      return { level: 'blocked', reason: SETTINGS_BLOCK_REASON };
+    }
+  }
   if (!words) {
     return { level: 'risky', reason: 'Shell chaining, redirection, expansion or substitution requires approval.' };
   }
-  return classifyPlainWords(words, extraAllowedVerbs, cwd);
+  const verdict = classifyPlainWords(words, extraAllowedVerbs, cwd);
+  return verdict.level === 'readonly' && opened.includes('private')
+    ? { level: 'private', reason: 'This opens a file that can hold keys or passwords.' }
+    : verdict;
 }
 
 /** Classify one simple command, already split into plain words. */
