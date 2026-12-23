@@ -202,7 +202,7 @@ export async function delegateTaskTool(args, context) {
     };
 
     // Run the sub-agent turn
-    await runAgentTurn({
+    const { status } = await runAgentTurn({
       session: subSession,
       userMessage: task,
       attachments: [],
@@ -217,7 +217,12 @@ export async function delegateTaskTool(args, context) {
       onEvent,
       abortSignal: context.abortSignal,
       requestApproval: context.requestApproval, // Sub-agent still respects user approval
+      isHeadless: context.isHeadless,
+      allowAutoRun: context.allowAutoRun,
     });
+    if (status === 'error') {
+      return { ok: false, error: `Delegation failed: ${subSession.messages.at(-1)?.content}` };
+    }
 
     return { 
       ok: true, 
@@ -279,6 +284,8 @@ export async function verifyTaskTool(args, context, deps = {}) {
       },
       abortSignal: context.abortSignal,
       requestApproval: context.requestApproval, // Verifiers still respect user approval.
+      isHeadless: context.isHeadless,
+      allowAutoRun: context.allowAutoRun,
     });
     return resultText;
   };

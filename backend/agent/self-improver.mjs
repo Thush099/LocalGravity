@@ -388,6 +388,7 @@ function stableStringify(value) {
 export class TurnStruggleTracker {
   constructor() {
     this.callCounts = new Map();
+    this.changesMade = new Set();
     this.failedByTool = new Map();
     this.consecutiveFailures = new Map();
     this.struggles = [];
@@ -430,6 +431,19 @@ export class TurnStruggleTracker {
       };
     }
     return { isDuplicate: false, count };
+  }
+
+  /**
+   * A change that worked makes earlier results stale, so the checks before it may run again
+   * (test, fix, test). Only a new change counts, which keeps a real loop blocked.
+   */
+  recordStateChange(name, args) {
+    const signature = `${name}:${stableStringify(args || {})}`;
+    if (this.changesMade.has(signature)) return;
+    this.changesMade.add(signature);
+    const own = this.callCounts.get(signature);
+    this.callCounts.clear();
+    if (own) this.callCounts.set(signature, own);
   }
 
   recordToolOutcome({ name, args, ok, output }) {

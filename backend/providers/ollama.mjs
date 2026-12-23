@@ -48,12 +48,22 @@ function isLocalHttpUrl(urlStr) {
   }
 }
 
+function abortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
 /**
  * Stream a local HTTP POST via node:http with zero idle/header timeouts so heavy local model
  * prefill and deep thinking never trigger undici's 300-second `TypeError: terminated` abort.
  */
 function postLocalHttpStream(urlStr, bodyStr, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
     const parsed = new URL(urlStr);
     const payloadBuf = Buffer.from(bodyStr, 'utf8');
     let settled = false;
@@ -114,20 +124,12 @@ function postLocalHttpStream(urlStr, bodyStr, signal) {
     });
 
     const onAbort = () => {
-      const abortErr = new Error('The operation was aborted.');
-      abortErr.name = 'AbortError';
-      req.destroy(abortErr);
+      req.destroy(abortError());
     };
     const cleanupAbort = () => {
       signal?.removeEventListener('abort', onAbort);
     };
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     req.on('error', (err) => {
       cleanupAbort();

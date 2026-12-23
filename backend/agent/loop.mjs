@@ -4,7 +4,8 @@ import { runInstantAction } from '../actions.mjs';
 import { ensureKnowledgeSeeded, listKnowledge, readKnowledge, recallKnowledge } from '../knowledge-engine.mjs';
 import { streamAnthropicChat } from '../providers/anthropic.mjs';
 import { DEFAULT_OLLAMA_URL, streamOllamaChat } from '../providers/ollama.mjs';
-import { CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
+import { CLOUD_CONTEXT_WINDOW, CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
+import { extractInlineThinking } from '../providers/tool-parser.mjs';
 import { listSkills, readSkill, syncStarterSkills } from '../skills-engine.mjs';
 import { getRepoPath, getRuntimePaths } from '../state/paths.mjs';
 import { saveConfig, saveSession } from '../state/storage.mjs';
@@ -14,7 +15,7 @@ import { buildSystemPrompt, buildTurnContext, SKILL_STEPS_CHARS } from './prompt
 import { selectRelevantSkills } from './skill-match.mjs';
 import { compactToolDefinitions, selectToolsForTurn } from './tool-selector.mjs';
 import { answerDirectSystemStatus, answerDirectWeather, answerDirectLargeFiles } from './direct-status.mjs';
-import { matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
+import { isHereListRequest, matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
 import {
   AUTO_LEARNED_SKILL,
   loadLearnedFixesExcerpt,
@@ -25,8 +26,6 @@ import {
 } from './self-improver.mjs';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.heic', '.gif', '.tiff', '.bmp']);
-const DIRECT_DIRECTORY_LIST_RE =
-  /\bwhat(?:'s| is) in (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$)|\s+(?:just|only|please|show|list|tell)\b)|\bwhat files (?:are )?here\b|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) (?:in|of|inside) (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$))|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) here\b/i;
 const seededRoots = new Set();
 /** Tools whose arguments depend on the current time, so the prompt must state it. */
 const CLOCK_TOOLS = new Set(['set_reminder', 'list_schedule_items', 'add_schedule_item', 'daily_briefing']);
@@ -157,10 +156,25 @@ export function capToolOutput(rawContent, isRecent) {
   return `${content.slice(0, OLDER_TOOL_KEEP_HEAD)}\n... [earlier tool output truncated for speed]`;
 }
 
+/** The readable part of a reply that was cut short: no reasoning, no half-written tool call. */
+function readablePart(text) {
+  return extractInlineThinking(text).cleanedText.replace(/<(?:tool_call>|function=)[\s\S]*$/i, '').trim();
+}
+
 export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ollama') {
   const out = [{ role: 'system', content: systemPrompt }];
   const isAnthropic = provider === 'anthropic';
   let pendingToolImages = [];
+  let unanswered = new Map();
+
+  // Stop can leave calls without a result, and cloud providers then refuse the whole
+  // conversation, so every later message in that chat would fail.
+  const answerCancelledCalls = () => {
+    for (const [id, name] of unanswered) {
+      out.push({ role: 'tool', toolCallId: id, toolName: name, ok: false, content: 'Cancelled by the user.' });
+    }
+    unanswered = new Map();
+  };
 
   const flushImages = () => {
     if (!isAnthropic && pendingToolImages.length > 0) {
@@ -177,10 +191,15 @@ export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ol
   for (let idx = 0; idx < totalCount; idx++) {
     const msg = sessionMessages[idx];
     if (msg.role === 'system') continue;
+    // An empty reply says nothing, and Anthropic refuses a conversation that holds one.
+    if (msg.role === 'assistant' && !msg.toolCalls?.length && !String(msg.content || '').trim()) continue;
     if (msg.role !== 'tool') {
+      answerCancelledCalls();
       flushImages();
       out.push(msg);
+      unanswered = new Map((msg.toolCalls || []).map((tc) => [tc.id, tc.name]));
     } else {
+      unanswered.delete(msg.toolCallId);
       // Cap tool outputs before they reach the model: older ones aggressively (they only
       // need to stay recognisable), the most recent few generously but still bounded.
       const isRecentTool = idx >= totalCount - 4;
@@ -198,6 +217,7 @@ export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ol
       out.push(toolMsg);
     }
   }
+  answerCancelledCalls();
   flushImages();
   return out;
 }
@@ -251,6 +271,8 @@ export async function runAgentTurn({
   }
 
   const provider = providerConfig.provider || 'ollama';
+  // The installed app's server runs from "/", so relative paths need a real starting point.
+  cwd ||= os.homedir();
 
   // Instant actions run deterministically on-device with no model round-trip, so the
   // common Mac lookups answer immediately instead of waiting on local inference.
@@ -290,7 +312,7 @@ export async function runAgentTurn({
     if (provider !== 'ollama' || attachments.length > 0) return null;
     const named = matchNamedHomeList(fullUserText);
     if (named) return path.join(os.homedir(), named.label);
-    if (DIRECT_DIRECTORY_LIST_RE.test(fullUserText)) return cwd || os.homedir();
+    if (isHereListRequest(fullUserText)) return cwd;
     return null;
   })();
 
@@ -334,13 +356,32 @@ export async function runAgentTurn({
 
   const activeChatFn = chatFn || resolveProviderChatFn(providerConfig);
   const safetyMode = providerConfig.safetyMode || 'ask';
-  const numCtx = Number(providerConfig.numCtx) || 8192;
+  // "custom" is usually a server on this Mac, so it keeps the window set in Settings.
+  const numCtx =
+    provider === 'ollama' || provider === 'custom' ? Number(providerConfig.numCtx) || 8192 : CLOUD_CONTEXT_WINDOW;
+  // No requestApproval here: a sub-agent's request would never reach the screen.
+  const toolContext = { paths, cwd, session, abortSignal, onEvent, providerConfig, isHeadless, allowAutoRun };
   const tracker = new TurnStruggleTracker();
   const executedToolResults = [];
   const pendingConfigSaves = [];
   let emptyOutputRetried = false;
 
+  /** Text of the reply being written right now, until the finished reply is saved. */
+  let writtenText = '';
+  const relay = (evt) => {
+    if (evt?.type === 'text_delta') writtenText += evt.text || '';
+    else if (evt?.type === 'response_reset') writtenText = '';
+    onEvent?.(evt);
+  };
+  /** Keep what the user already saw of a reply that will never be finished. */
+  const savePartialReply = () => {
+    const content = readablePart(writtenText);
+    writtenText = '';
+    if (content) session.messages.push({ role: 'assistant', content, stoppedEarly: true, createdAt: new Date().toISOString() });
+  };
+
   const finishCancelledTurn = async () => {
+    savePartialReply();
     session.updatedAt = new Date().toISOString();
     if (persistSession) {
       await saveSession(session, paths).catch((saveError) => {
@@ -457,9 +498,10 @@ export async function runAgentTurn({
         tools: [],
         signal: abortSignal,
         onEvent: (evt) => {
-          if (evt?.type === 'text_delta') onEvent?.(evt);
+          if (evt?.type === 'text_delta' || evt?.type === 'response_reset') relay(evt);
         },
       });
+      writtenText = '';
       return String(response?.content || '').trim();
     } catch (err) {
       if (abortSignal?.aborted) throw err;
@@ -474,6 +516,7 @@ export async function runAgentTurn({
       const compacted = await compactConversation(session.messages, {
         numCtx,
         overheadTokens: systemTokens + toolsTokens,
+        signal: abortSignal,
         summarizeFn: async (transcript) => {
           const sumRes = await activeChatFn({
             messages: [
@@ -521,9 +564,10 @@ export async function runAgentTurn({
               })
             );
           }
-          onEvent?.(evt);
+          relay(evt);
         },
       });
+      writtenText = '';
 
       const rawToolCalls = Array.isArray(response.toolCalls) ? response.toolCalls : [];
       const normalizedCalls = rawToolCalls.map((tc) => {
@@ -631,6 +675,7 @@ export async function runAgentTurn({
             allowAutoRun,
             skillsDir: paths.skillsDir,
             knowledgeDir: paths.knowledgeDir,
+            cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
           }
         );
@@ -644,6 +689,11 @@ export async function runAgentTurn({
           ok: result.ok,
           output: result.output,
         });
+
+        // A call that Ask mode would stop to confirm is one that changes something.
+        if (result.ok && evaluateToolSafety({ name: tc.name, args: effectiveArgs }, { safetyMode: 'ask' }).decision === 'ask') {
+          tracker.recordStateChange(tc.name, effectiveArgs);
+        }
 
         const enrichedOutput =
           outcome.failed && outcome.hint
@@ -706,11 +756,7 @@ export async function runAgentTurn({
               const result = await executeToolCall(
                 { name: entry.tc.name, args: entry.effectiveArgs },
                 {
-                  paths,
-                  cwd,
-                  session,
-                  abortSignal,
-                  onEvent,
+                  ...toolContext,
                   onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: entry.tc.id, stream: 'stdout', text: chunk }),
                   onStderr: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: entry.tc.id, stream: 'stderr', text: chunk }),
                 }
@@ -786,6 +832,7 @@ export async function runAgentTurn({
             allowAutoRun,
             skillsDir: paths.skillsDir,
             knowledgeDir: paths.knowledgeDir,
+            cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
           }
         );
@@ -798,7 +845,7 @@ export async function runAgentTurn({
         }
 
         if (gate.decision === 'ask') {
-          const preview = gate.preview || (await generateToolPreview({ name: tc.name, args: effectiveArgs }));
+          const preview = gate.preview || (await generateToolPreview({ name: tc.name, args: effectiveArgs }, { cwd }));
           onEvent?.({
             type: 'approval_required',
             toolCallId: tc.id,
@@ -823,7 +870,7 @@ export async function runAgentTurn({
             effectiveArgs.command = decision.editedCommand.trim();
             const recheck = evaluateToolSafety(
               { name: tc.name, args: effectiveArgs },
-              { safetyMode: 'auto', isHeadless, allowAutoRun, skillsDir: paths.skillsDir, knowledgeDir: paths.knowledgeDir }
+              { safetyMode: 'auto', isHeadless, allowAutoRun, skillsDir: paths.skillsDir, knowledgeDir: paths.knowledgeDir, cwd }
             );
             if (recheck.decision === 'block') {
               const blockedMsg = `Blocked edited command: ${recheck.reason}`;
@@ -837,11 +884,7 @@ export async function runAgentTurn({
         const result = await executeToolCall(
           { name: tc.name, args: effectiveArgs },
           {
-            paths,
-            cwd,
-            session,
-            abortSignal,
-            onEvent,
+            ...toolContext,
             onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: tc.id, stream: 'stdout', text: chunk }),
             onStderr: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: tc.id, stream: 'stderr', text: chunk }),
           }
@@ -882,6 +925,7 @@ export async function runAgentTurn({
       lesson: `Runtime error "${err.message}": verify model availability and tool arguments before execution.`,
     });
     await persistTurnLearnings({ tracker, userMessage, paths }).catch(() => {});
+    savePartialReply();
     session.messages.push({
       role: 'assistant',
       content: `> Error: ${err.message}`,

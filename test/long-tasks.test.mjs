@@ -44,6 +44,27 @@ test('a long run of file reads is made to fit, keeping the request and the newes
   assert.equal(JSON.stringify(messages), before, 'the saved conversation is not modified');
 });
 
+test('a full window is not re-read from the start on every step', () => {
+  const budget = 5600;
+  const messages = [{ role: 'system', content: 's'.repeat(3500) }, { role: 'user', content: REQUEST }];
+  let previous = [];
+  let fullSteps = 0;
+  let rereads = 0;
+  for (let step = 0; step < 20; step += 1) {
+    const { messages: sent } = fitMessagesToBudget(messages, budget);
+    assert.ok(estimateMessagesTokens(sent) <= budget, `step ${step} is too long`);
+    if (sent !== messages) {
+      fullSteps += 1;
+      // Ollama reuses its work only up to the first message that changed.
+      if (previous.some((m, i) => m.content !== sent[i].content)) rereads += 1;
+    }
+    previous = sent;
+    messages.push(...readTurn(1, 2300).slice(2));
+  }
+  assert.ok(fullSteps >= 10, `${fullSteps} full steps`);
+  assert.ok(rereads <= fullSteps * 0.6, `${rereads} of ${fullSteps} steps changed an earlier message`);
+});
+
 test('results from one batch share the space instead of the last one taking it all', () => {
   const calls = [0, 1, 2, 3].map((i) => ({ id: `t${i}`, name: 'read_file', arguments: { path: `f${i}` } }));
   const messages = [

@@ -10,6 +10,28 @@
  */
 import { evaluateExpression, extractPureCalculation } from './calc-tool.mjs';
 
+// Words any plain question can contain. Deliberately short: a missed shortcut costs a few
+// seconds of model time, but a wrong one answers a request the user did not make.
+const QUESTION_WORDS =
+  "what what's whats which how how's is are do does i me my the this it its of on in have has right now currently current please hi hey can could you tell show give get";
+
+/**
+ * True when every word of the message is a question word or one of `topicWords`. This is the
+ * one guard all instant answers share: "what is my ip" passes, while "email my ip to Sam",
+ * "which chip is in the PS5" and "write a haiku about rain" each hold a word that does not
+ * belong in the question, so the model gets them.
+ */
+export function isPlainQuestion(message, topicWords) {
+  const allowed = new Set(`${QUESTION_WORDS} ${topicWords}`.split(/\s+/));
+  const words = String(message || '')
+    .toLowerCase()
+    .replace(/’/g, "'")
+    .split(/\s+/)
+    .map((word) => word.replace(/^["'(]+|["'),.!?:;]+$/g, ''))
+    .filter(Boolean);
+  return words.length > 0 && words.every((word) => allowed.has(word));
+}
+
 // Standard home subfolders we can list instantly. Named folders outside this
 // whitelist ("this folder named archive") stay ambiguous and fall to the model.
 const HOME_FOLDERS = {
@@ -17,6 +39,9 @@ const HOME_FOLDERS = {
   pictures: 'Pictures', photos: 'Pictures', movies: 'Movies', music: 'Music',
   applications: 'Applications', public: 'Public',
 };
+
+const LIST_WORDS =
+  'list just only here inside file files folder folders directory directories content contents entries items everything all top level top-level';
 
 // Extra qualifiers mean the request wants more than a plain top-level list —
 // sorting, recursion, filtering, or a date/size window — so it needs the model.
@@ -33,6 +58,7 @@ const LIST_COMPLEXITY_RE =
 export function matchNamedHomeList(message) {
   const text = String(message || '').trim();
   if (!text || text.length > 80) return null;
+  if (!isPlainQuestion(text, `${LIST_WORDS} ${Object.keys(HOME_FOLDERS).join(' ')}`)) return null;
   if (LIST_COMPLEXITY_RE.test(text)) return null;
   const intent =
     /\b(?:list|show|what(?:'s|\s+is|\s+are)?\s+(?:in|inside|are\s+in)|contents?\s+of|files?\s+(?:in|of))\b/i;
@@ -45,6 +71,17 @@ export function matchNamedHomeList(message) {
   return label ? { name: m[1], label } : null;
 }
 
+const HERE_LIST_RE =
+  /\bwhat(?:'s| is) in (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$)|\s+(?:just|only|please|show|list|tell)\b)|\bwhat files (?:are )?here\b|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) (?:in|of|inside) (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$))|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) here\b/i;
+
+/** True for a plain request to list the current folder ("What's in this folder?"). */
+export function isHereListRequest(message) {
+  return HERE_LIST_RE.test(String(message || '')) && isPlainQuestion(message, LIST_WORDS);
+}
+
+// Sums and dates are answered only when they are the whole message, give or take an opener.
+const ASK_RE = "^(?:please\\s+)?(?:(?:what(?:'s|’s|\\s+is|s)|how\\s+much\\s+is|calculate|compute|convert)\\s+)?";
+const END_RE = '(?:\\s+please)?\\s*[?.!]*$';
 const NUM_RE = '(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)';
 const WORD_RE = '([a-z]+)';
 
@@ -127,13 +164,13 @@ function fmtNumber(n) {
 
 function matchConversion(text) {
   // "5 km to miles" / "convert 100 f to c" / "5 kg in lbs"
-  let m = text.match(new RegExp(`(?:convert\\s+)?${NUM_RE}\\s*${WORD_RE}\\s+(?:to|in|into|as)\\s+${WORD_RE}`, 'i'));
+  let m = text.match(new RegExp(`${ASK_RE}${NUM_RE}\\s*${WORD_RE}\\s+(?:to|in|into|as)\\s+${WORD_RE}${END_RE}`, 'i'));
   if (m) {
     const converted = convert(parseNum(m[1]), m[2], m[3]);
     if (converted) return { value: parseNum(m[1]), from: m[2], converted };
   }
   // "how many miles in 5 km" / "how many hours are in 2 days"
-  m = text.match(new RegExp(`how\\s+many\\s+${WORD_RE}\\s+(?:are\\s+)?in\\s+${NUM_RE}\\s*${WORD_RE}`, 'i'));
+  m = text.match(new RegExp(`^how\\s+many\\s+${WORD_RE}\\s+(?:are\\s+)?in\\s+${NUM_RE}\\s*${WORD_RE}${END_RE}`, 'i'));
   if (m) {
     const converted = convert(parseNum(m[2]), m[3], m[1]);
     if (converted) return { value: parseNum(m[2]), from: m[3], converted };
@@ -142,7 +179,7 @@ function matchConversion(text) {
 }
 
 function matchPercent(text) {
-  const m = text.match(new RegExp(`${NUM_RE}\\s*(?:%|percent)\\s+(?:of|of\\s+what\\s+is)\\s+${NUM_RE}`, 'i'));
+  const m = text.match(new RegExp(`${ASK_RE}${NUM_RE}\\s*(?:%|percent)\\s+(?:of|of\\s+what\\s+is)\\s+${NUM_RE}${END_RE}`, 'i'));
   if (!m) return null;
   const pct = parseNum(m[1]);
   const base = parseNum(m[2]);
@@ -193,7 +230,7 @@ function parseDateToken(raw, now) {
 function matchDateMath(text) {
   const now = new Date();
   const fmt = (d) => d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  let m = text.match(/how\s+many\s+days\s+(until|till|to|before|since|ago)\s+(.+)/i);
+  let m = text.match(/^how\s+many\s+days\s+(until|till|to|before|since|ago)\s+(.+)/i);
   if (m) {
     const target = parseDateToken(m[2], now);
     if (target) {
@@ -203,7 +240,7 @@ function matchDateMath(text) {
       return { kind: 'date-math', ok: true, answer: forward ? `**${days} days** until ${fmt(target)}.` : `**${days} days** since ${fmt(target)}.` };
     }
   }
-  m = text.match(/how\s+many\s+(days?|weeks?)\s+between\s+(.+?)\s+and\s+(.+)/i);
+  m = text.match(/^how\s+many\s+(days?|weeks?)\s+between\s+(.+?)\s+and\s+(.+)/i);
   if (m) {
     const a = parseDateToken(m[2], now);
     const b = parseDateToken(m[3], now);
@@ -217,7 +254,7 @@ function matchDateMath(text) {
       };
     }
   }
-  m = text.match(/(\d+)\s+(days?|weeks?)\s+(?:from\s+(?:now|today)|later|out)/i);
+  m = text.match(/^(?:what\s+(?:date|day)\s+(?:is|will\s+it\s+be)\s+(?:in\s+)?)?(\d+)\s+(days?|weeks?)\s+(?:from\s+(?:now|today)|later|out)\s*[?.!]*$/i);
   if (m) {
     const n = Number(m[1]) * (/week/i.test(m[2]) ? 7 : 1);
     const target = addDays(now, n);
