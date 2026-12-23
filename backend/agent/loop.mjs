@@ -14,7 +14,7 @@ import { buildSystemPrompt } from './prompt.mjs';
 import { selectRelevantSkills } from './skill-match.mjs';
 import { compactToolDefinitions, selectToolsForTurn } from './tool-selector.mjs';
 import { answerDirectSystemStatus, answerDirectWeather, answerDirectLargeFiles } from './direct-status.mjs';
-import { matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
+import { isHereListRequest, matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
 import {
   loadLearnedFixesExcerpt,
   normalizeToolCall,
@@ -24,8 +24,6 @@ import {
 } from './self-improver.mjs';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.heic', '.gif', '.tiff', '.bmp']);
-const DIRECT_DIRECTORY_LIST_RE =
-  /\bwhat(?:'s| is) in (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$)|\s+(?:just|only|please|show|list|tell)\b)|\bwhat files (?:are )?here\b|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) (?:in|of|inside) (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$))|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) here\b/i;
 const seededRoots = new Set();
 /** Tools whose arguments depend on the current time, so the prompt must state it. */
 const CLOCK_TOOLS = new Set(['set_reminder', 'list_schedule_items', 'add_schedule_item', 'daily_briefing']);
@@ -289,7 +287,7 @@ export async function runAgentTurn({
     if (provider !== 'ollama' || attachments.length > 0) return null;
     const named = matchNamedHomeList(fullUserText);
     if (named) return path.join(os.homedir(), named.label);
-    if (DIRECT_DIRECTORY_LIST_RE.test(fullUserText)) return cwd || os.homedir();
+    if (isHereListRequest(fullUserText)) return cwd || os.homedir();
     return null;
   })();
 
