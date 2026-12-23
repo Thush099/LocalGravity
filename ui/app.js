@@ -41,12 +41,11 @@ import {
 import {
   formatClockDate,
   formatClockTime,
-  formatMinutesUntil,
   formatUptime,
   greetingFor,
   isStorageLow,
   metricsPollDelay,
-  nextEntryFrom,
+  summarizeDay,
   usageTone,
   visibleSuggestions,
 } from './lib/dashboard.js';
@@ -930,7 +929,7 @@ function renderBriefing() {
     el.textContent = 'Loading today’s briefing…';
     return;
   }
-  if (sub) sub.textContent = `Updated ${formatClockTime(new Date(b.updatedAt))} · weather, news & email`;
+  if (sub) sub.textContent = `Updated ${formatClockTime(new Date(b.updatedAt))}`;
 
   const newsItems = (b.news || []).slice(0, 5);
   const newsHtml = newsItems.length
@@ -975,35 +974,36 @@ function renderNetwork() {
     el.textContent = 'Loading network usage…';
     return;
   }
-  // Month-to-date per-app totals are the honest source for a "this month" ring;
-  // the since-launch counters are only a fallback before the first sample lands.
+  // The ring only holds traffic macOS could trace to an app, so it never matches the
+  // totals below it. The since-launch counters stand in until the first sample lands.
   const monthApps = (net.monthApps || []).filter((a) => Number(a?.total) > 0);
   const usingMonth = monthApps.length > 0;
   const donut = renderNetworkDonut(usingMonth ? monthApps : net.topApps || [], {
     size: 132,
-    centerLabel: usingMonth ? 'this month' : 'since launch',
+    centerLabel: 'traced to apps',
   });
   const bars = renderNetworkHistoryChart(net.history || {}, {
     month: net.month || '',
     width: el.clientWidth || undefined,
-    height: 80,
+    height: 70,
   });
   const hasTraffic = Object.values(net.history || {}).some((v) => Number(v) > 0);
   const legendNote = usingMonth
-    ? ''
-    : '<div class="net-legend-note">Per-app totals build up while LocalGravity runs.</div>';
-  const emptyHint = (() => {
-    if (!hasTraffic && !Number(net.monthBytes || 0)) {
-      return '<div class="net-empty-hint">No traffic sampled yet — this fills in after the first five-minute sample.</div>';
-    }
+    ? 'macOS only shows apps with an open connection, so this is part of the total.'
+    : 'Per-app totals build up while LocalGravity runs.';
+  const emptyHint =
+    !hasTraffic && !Number(net.monthBytes || 0)
+      ? '<div class="net-empty-hint">No traffic sampled yet — this fills in after the first five-minute sample.</div>'
+      : '';
+  const recordedSince = (() => {
     // A month that only has a few recorded days (the app started tracking
     // mid-month) reads as broken unless we say so. Name the start date so the
     // empty leading days look intentional rather than like missing data.
     const activeDays = Object.keys(net.history || {}).filter((k) => Number(net.history[k]) > 0).sort();
     const first = activeDays[0] || '';
     if (first && !first.endsWith('-01') && activeDays.length < 20) {
-      const since = new Date(first).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-      return `<div class="net-empty-hint">Daily totals recorded since ${escapeHtml(since)}.</div>`;
+      const since = new Date(`${first}T00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      return ` · recorded since ${escapeHtml(since)}`;
     }
     return '';
   })();
@@ -1011,14 +1011,16 @@ function renderNetwork() {
   el.innerHTML = `
     <div class="net-flex">
       ${donut.svg}
-      <div class="donut-legend">${donut.legendHtml}${legendNote}</div>
+      <div class="donut-legend">${donut.legendHtml}</div>
     </div>
-    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month</div>${bars}${emptyHint}</div>` : emptyHint}
+    <div class="net-legend-note">${legendNote}</div>
+    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month${recordedSince}</div>${bars}</div>` : emptyHint}
     <div class="net-stats">
+      <div class="brief-label">All Wi-Fi and Ethernet traffic</div>
       <div class="net-stat"><span class="k">This month</span><span class="v">${escapeHtml(formatBytes(net.monthBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Today</span><span class="v">${escapeHtml(formatBytes(net.todayBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Since restart</span><span class="v">${escapeHtml(formatBytes(net.sinceBootBytes || 0))}</span></div>
-      <div class="net-stat"><span class="k">Live speed</span><span class="v" id="dash-live-speed">${speedMbps ? `${Math.round(speedMbps)} Mbps` : '—'}</span></div>
+      <div class="net-stat"><span class="k">Last speed test</span><span class="v" id="dash-live-speed">${speedMbps ? `${Math.round(speedMbps)} Mbps` : '—'}</span></div>
     </div>`;
 }
 
@@ -1083,15 +1085,8 @@ function renderDashboard() {
     diskSub.textContent = disk ? `${formatBytes(disk.usedBytes)} of ${formatBytes(disk.totalBytes)} used` : 'SSD capacity';
   }
 
-  const now = new Date();
-  const next = nextEntryFrom(state.scheduleToday, now);
-  const remaining = state.scheduleToday.filter((e) => e.startMinutes + (e.durationMin || 0) > now.getHours() * 60 + now.getMinutes()).length;
   const summary = $('#dash-summary');
-  if (summary) {
-    summary.textContent = next
-      ? `${remaining} item${remaining === 1 ? '' : 's'} left today · ${next.inProgress ? `now: ${next.entry.title}` : `next: ${next.entry.title} ${formatMinutesUntil(next.minutesUntil)}`}`
-      : `${remaining} item${remaining === 1 ? '' : 's'} left today · nothing else scheduled`;
-  }
+  if (summary) summary.textContent = summarizeDay(state.scheduleToday);
   renderSidebarBadges();
   renderBriefing();
   renderNetwork();
@@ -1122,11 +1117,11 @@ function renderDashboard() {
   const rt = describeModelRuntime();
   if (modePill) {
     modePill.textContent = rt.isLocal
-      ? `Local · ${rt.model} · ${rt.mode}`
+      ? `On this Mac · ${rt.model} · ${rt.mode}`
       : `Cloud · ${rt.provLabel} · ${rt.model}`;
   }
   if (runtimeEl) {
-    const activeLabel = `${rt.model} (${rt.isLocal ? 'Local' : rt.provLabel})`;
+    const activeLabel = `${rt.model} (${rt.isLocal ? 'on this Mac' : rt.provLabel})`;
     const running = rt.runningModels;
     if (running.length > 0) {
       const totalVram = running.reduce((acc, m) => acc + (m.sizeVram || m.size || 0), 0);
@@ -3855,7 +3850,7 @@ function openScheduleModal(auto) {
     `
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
       <input type="checkbox" id="m-sched-enabled" ${sched.enabled ? 'checked' : ''} />
-      <span>Enable background launchd schedule</span>
+      <span>Run this on a schedule</span>
     </label>
     <div class="form-field">
       <label for="m-sched-freq">Frequency</label>

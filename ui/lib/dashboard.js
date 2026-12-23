@@ -3,10 +3,9 @@
  * No DOM access here so every helper stays unit-testable.
  */
 
-export function formatClockTime(date = new Date()) {
-  const pad = (n) => String(n).padStart(2, '0');
+export function formatClockTime(date = new Date(), locale = undefined) {
   // Hours and minutes only — a ticking second hand is visual noise on a dashboard.
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return date.toLocaleTimeString(locale, { timeStyle: 'short' });
 }
 
 export function formatClockDate(date = new Date(), locale = undefined) {
@@ -45,6 +44,19 @@ export function isStorageLow(disk = null, { minFreeBytes = 25 * 1024 ** 3, maxUs
   const freeBytes = Number(disk.availableBytes ?? 0);
   const usedPercent = Number(disk.usedPercent ?? 0);
   return freeBytes < minFreeBytes || usedPercent >= maxUsedPercent;
+}
+
+/** One line about the rest of the day, for under the greeting. */
+export function summarizeDay(todayEntries, now = new Date()) {
+  const entries = Array.isArray(todayEntries) ? todayEntries : [];
+  const next = nextEntryFrom(entries, now);
+  if (!next) return entries.length ? 'Nothing left today' : 'Nothing scheduled today';
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  const left = entries.filter((e) => e.startMinutes + (e.durationMin || 0) > minutes).length;
+  const upcoming = next.inProgress
+    ? `now: ${next.entry.title}`
+    : `next: ${next.entry.title} ${formatMinutesUntil(next.minutesUntil)}`;
+  return `${left} item${left === 1 ? '' : 's'} left today · ${upcoming}`;
 }
 
 /** A low disk already has its own alert with the same actions, so do not suggest it as well. */

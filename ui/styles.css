@@ -3722,13 +3722,14 @@ button, input, textarea, select {
   box-shadow: var(--card-sheen);
 }
 
-/* The least each card needs once filled, so the page below does not jump while they load. */
-.dash-briefing-card {
-  min-height: 340px;
+/* While they only say "Loading…", the cards hold the height they usually fill, so the page
+   below does not jump. */
+.dash-network:not(:has(*)) {
+  min-height: 366px;
 }
 
-.dash-network-card {
-  min-height: 292px;
+.brief-layout:has(> .dash-briefing:not(:has(*))) {
+  min-height: 300px;
 }
 
 .stat-top {
@@ -3917,11 +3918,16 @@ button, input, textarea, select {
 
 .net-stats {
   display: flex;
-  gap: 22px;
-  margin-top: 16px;
-  padding-top: 14px;
+  gap: 6px 22px;
+  margin-top: 12px;
+  padding-top: 11px;
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
+}
+
+.net-stats .brief-label {
+  flex: 1 0 100%;
+  margin: 0;
 }
 
 .net-stat {
@@ -3944,7 +3950,7 @@ button, input, textarea, select {
 }
 
 .net-bars-wrap {
-  margin-top: 16px;
+  margin-top: 12px;
 }
 
 .net-bars {

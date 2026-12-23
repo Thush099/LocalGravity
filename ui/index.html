@@ -310,7 +310,6 @@
                 </div>
                 <div class="composer-hint">
                   <span><kbd>↵</kbd> send <span class="hint-divider">·</span> <kbd>⇧↵</kbd> newline <span class="hint-divider">·</span> <kbd>/</kbd> commands &amp; skills <span class="hint-divider">·</span> <kbd>⌘K</kbd> palette</span>
-                  <span>Sandboxed canvas with ask-mode safety</span>
                 </div>
               </div>
             </div>
@@ -362,7 +361,7 @@
             </div>
             <button id="dash-mode-pill" class="dash-mode-pill" type="button" title="Open Models &amp; Settings">
               <span class="status-dot online"></span>
-              <span id="dash-mode-text">Local AI</span>
+              <span id="dash-mode-text">On this Mac</span>
             </button>
           </header>
 
@@ -417,7 +416,7 @@
 
           <div id="dash-smart-assist" class="smart-assist-strip hidden" role="region" aria-label="Smart Assist suggestions"></div>
 
-          <div id="dash-stats" class="stat-grid" aria-live="polite">
+          <div id="dash-stats" class="stat-grid">
             <div class="stat-tile" data-metric="cpu">
               <div class="stat-top">
                 <span class="stat-label">CPU</span>
@@ -595,7 +594,7 @@
             </div>
           </header>
 
-          <div id="monitor-updated" class="status-sub monitor-updated" aria-live="polite">Not sampled yet.</div>
+          <div id="monitor-updated" class="status-sub monitor-updated">Not sampled yet.</div>
           <div id="monitor-memory-alert" class="monitor-alert hidden" role="status"></div>
           <div id="monitor-stats" class="stat-grid">
             <div class="stat-tile" data-metric="cpu"><div class="stat-top"><span class="stat-label">CPU</span><span class="stat-value" id="mon-cpu">—</span></div><div class="usage-bar"><span id="mon-cpu-bar"></span></div></div>
@@ -732,7 +731,7 @@
           <header class="view-header">
             <div>
               <h2>Skills &amp; Knowledge</h2>
-              <p class="view-sub">Teach repeatable workflows (SKILL.md), inspect self-learned mistake rules, and store personal context.</p>
+              <p class="view-sub">Teach repeatable workflows (SKILL.md), review the lessons it learned from past mistakes, and store personal context.</p>
             </div>
             <div class="segmented-tabs">
               <button type="button" class="seg-btn active" data-subtab="skills">Skills</button>
@@ -745,7 +744,7 @@
             <div class="learned-fixes-info">
               <div class="learned-fixes-title-row">
                 <span class="learned-fixes-badge">Auto-Learning Active</span>
-                <strong>Self-Learned Fixes (<code>LEARNED_FIXES.md</code>)</strong>
+                <strong>Lessons learned</strong>
                 <span id="learned-fixes-count" class="status-sub">Loading rules...</span>
               </div>
               <div id="learned-fixes-preview" class="learned-fixes-preview">
@@ -753,8 +752,8 @@
               </div>
             </div>
             <div class="learned-fixes-actions">
-              <button id="reset-learned-fixes-btn" class="secondary-btn" type="button" title="Restore default self-learned rules">Reset to Defaults</button>
-              <button id="open-learned-fixes-btn" class="primary-btn" type="button">Inspect &amp; Edit LEARNED_FIXES.md</button>
+              <button id="reset-learned-fixes-btn" class="secondary-btn" type="button" title="Restore the default lessons">Reset to defaults</button>
+              <button id="open-learned-fixes-btn" class="primary-btn" type="button">View and edit lessons</button>
             </div>
           </div>
 
@@ -789,7 +788,7 @@
           <header class="view-header">
             <div>
               <h2>Automations</h2>
-              <p class="view-sub">Run saved workflows in one click or schedule background launchd jobs with silent Mac notifications.</p>
+              <p class="view-sub">Run saved workflows in one click, or on a schedule with silent Mac notifications.</p>
             </div>
             <button id="new-automation-btn" class="primary-btn" type="button">+ Create automation</button>
           </header>
@@ -801,7 +800,7 @@
           <header class="view-header">
             <div>
               <h2>Models &amp; Settings</h2>
-              <p class="view-sub">Local Ollama models on your M4 plus optional Gemini, Claude, ChatGPT, Groq, and OpenRouter endpoints.</p>
+              <p class="view-sub">Local Ollama models on this Mac plus optional Gemini, Claude, ChatGPT, Groq, and OpenRouter endpoints.</p>
             </div>
           </header>
 
@@ -816,7 +815,7 @@
                 <label class="field-inline">
                   <span>Ollama context budget</span>
                   <select id="num-ctx-select" class="select-input">
-                    <option value="8192" selected>8,192 tokens (Recommended for 16 GB M4 · Fastest)</option>
+                    <option value="8192" selected>8,192 tokens (Recommended for 16 GB · Fastest)</option>
                     <option value="16384">16,384 tokens (Larger context · Uses more RAM)</option>
                     <option value="32768">32,768 tokens (Heavy tasks)</option>
                   </select>
@@ -857,7 +856,7 @@
               </div>
               <div class="preset-chips">
                 <button type="button" class="chip-btn pull-preset" data-model="qwen3.5:4b">qwen3.5:4b (~4.0 GB · Fast Vision + Tools)</button>
-                <button type="button" class="chip-btn pull-preset" data-model="qwen3.5:9b">qwen3.5:9b (~7.6 GB · Higher IQ Vision + Tools)</button>
+                <button type="button" class="chip-btn pull-preset" data-model="qwen3.5:9b">qwen3.5:9b (~7.6 GB · More capable, slower · Vision + Tools)</button>
                 <button type="button" class="chip-btn pull-preset" data-model="gemma4:12b">gemma4:12b (~8 GB · Vision + Audio)</button>
               </div>
               <div id="pull-progress" class="pull-progress hidden"></div>

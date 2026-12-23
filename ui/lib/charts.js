@@ -366,7 +366,7 @@ export function friendlyAppName(name) {
  * from the categorical palette so the mix reads at a glance; the longest tail is folded
  * into a muted "Other" arc. Returns the same shape as renderMemoryDonut.
  */
-export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'this month' } = {}) {
+export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'traced to apps' } = {}) {
   const s = Math.max(120, Number(size) || 176);
   const cx = s / 2;
   const cy = s / 2;
@@ -410,17 +410,24 @@ export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'this 
     })
     .join('');
 
-  // Both lines sit off-centre, where the hole is narrower than its diameter. The stylesheet's
-  // sizes suit "44%"; a total such as "128.45 GB" has to shrink to stay inside the ring.
-  const holeWidth = (r - strokeW / 2) * 1.75;
-  const fitted = (text, maxSize) => `style="font-size:${Math.min(maxSize, holeWidth / (text.length * 0.6)).toFixed(1)}px"`;
+  // The text sits off-centre, where the hole is narrower than its diameter. The stylesheet's
+  // size suits "44%"; a total such as "128.45 GB" has to shrink to stay inside the ring, and
+  // a long caption takes a second line.
+  const holeWidth = (r - strokeW / 2) * 1.6;
   const totalText = formatBytes(total);
+  const totalSize = Math.min(17, holeWidth / (totalText.length * 0.6)).toFixed(1);
+  const lastSpace = centerLabel.lastIndexOf(' ');
+  const caption =
+    centerLabel.length * 11 * 0.6 > holeWidth && lastSpace > 0
+      ? [centerLabel.slice(0, lastSpace), centerLabel.slice(lastSpace + 1)]
+      : [centerLabel];
+  const top = cy - 3 - (caption.length - 1) * 6;
 
   const svg = `<svg viewBox="0 0 ${s} ${s}" class="donut-svg" role="img" aria-label="Network usage by app">
     <circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="none" stroke="currentColor" stroke-opacity="0.1" stroke-width="${strokeW}" />
     ${arcsHtml}
-    <text x="${cx}" y="${(cy - 3).toFixed(1)}" text-anchor="middle" class="donut-pct" ${fitted(totalText, 22)}>${escapeHtml(totalText)}</text>
-    <text x="${cx}" y="${(cy + 14).toFixed(1)}" text-anchor="middle" class="donut-sub" ${fitted(centerLabel, 11)}>${escapeHtml(centerLabel)}</text>
+    <text x="${cx}" y="${top.toFixed(1)}" text-anchor="middle" class="donut-pct" style="font-size:${totalSize}px">${escapeHtml(totalText)}</text>
+    ${caption.map((line, i) => `<text x="${cx}" y="${(top + 17 + i * 12).toFixed(1)}" text-anchor="middle" class="donut-sub" style="font-size:11px">${escapeHtml(line)}</text>`).join('')}
   </svg>`;
 
   const legendHtml = segments

@@ -180,16 +180,20 @@ test('formatDuration renders compact human-readable durations across the scale',
 });
 
 test('the total and its caption fit inside the ring', () => {
-  for (const [bytes, centerLabel] of [[128.45 * 1024 ** 3, 'since launch'], [3 * 1024 ** 2, 'this month']]) {
+  for (const [bytes, centerLabel] of [[128.45 * 1024 ** 3, 'traced to apps'], [2.9 * 1024 ** 3, 'traced to apps'], [3 * 1024 ** 2, 'this month']]) {
     const size = 132;
     const { svg } = renderNetworkDonut([{ name: 'Safari', total: bytes }], { size, centerLabel });
     const ring = Number(/ r="([\d.]+)"/.exec(svg)[1]) - Number(/stroke-width="([\d.]+)"/.exec(svg)[1]) / 2;
     const texts = [...svg.matchAll(/<text[^>]*style="font-size:([\d.]+)px"[^>]*>([^<]+)</g)];
-    assert.equal(texts.length, 2);
-    for (const [, fontSize, text] of texts) {
+    assert.equal(texts.map(([, , text]) => text).slice(1).join(' '), centerLabel);
+    for (const [html, fontSize, text] of texts) {
       const width = text.length * Number(fontSize) * 0.6; // monospaced digits
-      assert.ok(width <= ring * 1.85, `"${text}" is ${width.toFixed(0)}px wide in a ${(ring * 2).toFixed(0)}px ring`);
-      assert.ok(Number(fontSize) >= 9, `"${text}" would be too small to read`);
+      // The outer corners are what reach the ring: the top ones above the centre, else the baseline.
+      const baseline = Number(/ y="([\d.]+)"/.exec(html)[1]) - size / 2;
+      const edge = Math.max(Math.abs(baseline), Math.abs(baseline - Number(fontSize) * 0.72));
+      const reach = Math.hypot(width / 2, edge);
+      assert.ok(reach <= ring - 1, `"${text}" reaches ${reach.toFixed(0)}px from the centre of a ${ring.toFixed(0)}px hole`);
+      assert.ok(Number(fontSize) >= 11, `"${text}" would be too small to read`);
     }
   }
 });

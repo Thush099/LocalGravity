@@ -230,6 +230,24 @@ test('the briefing card carries the agenda, and late suggestions load below it',
   assert.ok(at('id="dash-smart-assist"') > network, 'suggestions must not load above the hero cards');
 });
 
+test('the network card does not call two different amounts "this month"', async () => {
+  const app = await readAppSource();
+  const start = app.indexOf('function renderNetwork(');
+  const card = app.slice(start, app.indexOf('\n}', start));
+  // The ring only counts what macOS can trace to an app; the figures count all traffic.
+  assert.match(card, /centerLabel: 'traced to apps'/);
+  assert.match(card, /macOS only shows apps with an open connection, so this is part of the total\./);
+  assert.match(card, /All Wi-Fi and Ethernet traffic/);
+  assert.match(card, /Last speed test/);
+});
+
+test('values that change every few seconds are not read out each time', async () => {
+  const index = await readIndexSource();
+  for (const id of ['dash-stats', 'monitor-updated']) {
+    assert.doesNotMatch(index.match(new RegExp(`<[^>]*id="${id}"[^>]*>`))[0], /aria-live/, id);
+  }
+});
+
 test('dashboard resource tiles render live waves and an actionable storage alert', async () => {
   const index = await readIndexSource();
   const app = await readAppSource();
