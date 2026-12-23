@@ -414,7 +414,7 @@ appTest('Regenerate and Edit ask only when later turns would be lost', {
   await pressed;
 });
 
-appTest('a file or localhost link in a reply opens through the Mac app', twoChats, async (app) => {
+appTest('a file link in a reply is shown in Finder, and web links are left alone', twoChats, async (app) => {
   const sent = [];
   let prevented = 0;
   const press = (href) => {
@@ -435,8 +435,7 @@ appTest('a file or localhost link in a reply opens through the Mac app', twoChat
     delete globalThis.webkit;
   }
   assert.deepEqual(sent, [
-    { type: 'openExternal', url: 'http://localhost:3000/' },
     { type: 'revealInFinder', path: '/tmp/report.md' },
   ]);
-  assert.equal(prevented, 2);
+  assert.equal(prevented, 1);
 });
