@@ -2309,13 +2309,15 @@ async function openSession(id) {
 }
 
 async function createNewTask() {
-  const res = await apiRequest('/api/sessions', {
-    method: 'POST',
-    body: JSON.stringify({
-      title: 'New Task',
-      mode: $('#composer-mode-select')?.value || 'auto',
-    }),
-  });
+  const mode = $('#composer-mode-select')?.value || 'auto';
+  await loadSessions();
+  // An untouched task is as good as a new one, and keeps empty rows out of the history.
+  const untouched = state.sessions.find(
+    (s) => s.title === 'New Task' && s.messageCount === 0 && s.mode === mode && s.id !== state.runningSessionId
+  );
+  const res = untouched
+    ? await apiRequest(`/api/sessions/${encodeURIComponent(untouched.id)}`)
+    : await apiRequest('/api/sessions', { method: 'POST', body: JSON.stringify({ title: 'New Task', mode }) });
   state.openRequest += 1;
   state.activeSession = res.session;
   state.expandedToolGroups.clear();

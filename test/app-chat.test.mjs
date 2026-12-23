@@ -440,3 +440,25 @@ appTest('a file link in a reply is shown in Finder, and web links are left alone
   ]);
   assert.equal(prevented, 1);
 });
+
+appTest('New task opens an untouched task again instead of adding another', { sessions: [{ id: 'A', messages: [{ role: 'user', content: 'hi' }] }] }, async (app) => {
+  const press = async () => {
+    const count = app.urls(/^GET \/api\/sessions$/).length;
+    app.$('#new-task-btn').click();
+    await until(() => app.urls(/^GET \/api\/sessions$/).length >= count + 2, 'the chat list');
+    await pause(20);
+  };
+  await press();
+  assert.equal(app.state.activeSession.id, 'new-1');
+  await app.openSession('A');
+  await press();
+  assert.equal(app.state.activeSession.id, 'new-1');
+  assert.equal(app.urls(/^POST \/api\/sessions$/).length, 1);
+
+  // A task whose first message is still being answered is not untouched.
+  const { run, finished } = await startRun(app, 'question');
+  await press();
+  assert.equal(app.state.activeSession.id, 'new-2');
+  run.end();
+  await finished;
+});
