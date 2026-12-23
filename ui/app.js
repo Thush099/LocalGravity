@@ -1912,17 +1912,17 @@ function renderSessionItemHtml(s) {
   return `
     <div class="session-item ${state.activeSession?.id === s.id ? 'active' : ''}${s.pinned ? ' is-pinned' : ''}" data-id="${escapeHtml(s.id)}">
       ${state.isRunning && state.runningSessionId === s.id ? '<span class="session-running-dot" title="Running"></span>' : ''}
-      <span class="session-title-wrap">
+      <button type="button" class="session-title-wrap"${state.activeSession?.id === s.id ? ' aria-current="true"' : ''}>
         <span class="session-title" title="${escapeHtml(s.title)}">${s.pinned ? '<span class="session-pin-badge" title="Pinned"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg></span>' : ''}${escapeHtml(s.title)}</span>
         ${s.snippet ? `<span class="session-snippet" title="${escapeHtml(s.snippet)}">${escapeHtml(s.snippet)}</span>` : ''}
-      </span>
+      </button>
       ${s.source === 'scheduled' ? '<span class="session-badge">Auto</span>' : ''}
       <span class="session-meta">
         <span class="session-time">${escapeHtml(formatRelativeTime(s.updatedAt))}</span>
         <span class="session-actions">
-          <button type="button" class="session-action-icon session-pin-btn" data-pin="${escapeHtml(s.id)}" title="${s.pinned ? 'Unpin conversation' : 'Pin conversation'}">${s.pinned ? '★' : '☆'}</button>
-          <button type="button" class="session-action-icon session-rename-btn" data-rename="${escapeHtml(s.id)}" title="Rename conversation">✎</button>
-          <button type="button" class="session-del-btn" data-del="${escapeHtml(s.id)}" title="Delete session">×</button>
+          <button type="button" class="session-action-icon session-pin-btn" data-pin="${escapeHtml(s.id)}" title="${s.pinned ? 'Unpin conversation' : 'Pin conversation'}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${escapeHtml(s.title)}">${s.pinned ? '★' : '☆'}</button>
+          <button type="button" class="session-action-icon session-rename-btn" data-rename="${escapeHtml(s.id)}" title="Rename conversation" aria-label="Rename ${escapeHtml(s.title)}">✎</button>
+          <button type="button" class="session-del-btn" data-del="${escapeHtml(s.id)}" title="Delete session" aria-label="Delete ${escapeHtml(s.title)}">×</button>
         </span>
       </span>
     </div>`;
@@ -4955,7 +4955,10 @@ function wireEvents() {
       return;
     }
     const item = e.target.closest('.session-item');
-    if (item?.dataset.id) openSession(item.dataset.id);
+    if (!item?.dataset.id) return;
+    await openSession(item.dataset.id);
+    // Opening redraws the list, which would drop the place of someone using the keyboard.
+    if (e.detail === 0) $('#sessions-list .session-item.active .session-title-wrap')?.focus();
   });
 
   $('#attachments-bar')?.addEventListener('click', (e) => {

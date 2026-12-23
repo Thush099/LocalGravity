@@ -169,6 +169,35 @@ test('dashboard bottom half uses the responsive card grid', async () => {
   assert.ok(css.includes('.dash-runtime-card'), 'the runtime summary bar keeps its full-width treatment');
 });
 
+/** Buttons in a markup source whose visible content is only a symbol or an icon. */
+function symbolButtons(source) {
+  return [...source.matchAll(/<button\b((?:[^>$]|\$\{[^}]*\}|\$)*)>([\s\S]*?)<\/button>/g)].filter(([, , body]) => {
+    const text = body.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]*>/g, '');
+    const literals = [...text.matchAll(/\$\{([^}]*)\}/g)].flatMap(([, code]) => {
+      const strings = [...code.matchAll(/'([^']*)'/g)].map((m) => m[1]);
+      return strings.length ? strings : ['a computed label'];
+    });
+    return !/[a-z]/i.test(text.replace(/\$\{[^}]*\}/g, '').replace(/&\w+;/g, '') + literals.join(''));
+  });
+}
+
+test('every icon-only button has a spoken name', async () => {
+  // A symbol such as "×" or "☆" is read out in place of the title, so the title is not enough.
+  const sources = [await readIndexSource(), await readAppSource()];
+  const buttons = sources.flatMap(symbolButtons);
+  assert.ok(buttons.length > 10, 'the markup scan should find the icon buttons');
+  const unnamed = buttons.filter(([, attributes]) => !/aria-label(ledby)?=/.test(attributes)).map(([html]) => html);
+  assert.deepEqual(unnamed, []);
+});
+
+test('a task in the sidebar opens from a real button, separate from its pin, rename and delete', async () => {
+  const app = await readAppSource();
+  const start = app.indexOf('function renderSessionItemHtml(');
+  const row = app.slice(start, app.indexOf('function renderSessionsList(', start));
+  assert.match(row, /<button type="button" class="session-title-wrap"/);
+  assert.ok(row.indexOf('</button>') < row.indexOf('session-pin-btn'), 'buttons must not be nested');
+});
+
 test('the briefing card carries the agenda, and late suggestions load below it', async () => {
   const index = await readIndexSource();
   const at = (marker) => {
