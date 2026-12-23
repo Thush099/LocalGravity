@@ -73,7 +73,8 @@ export function runsLater(target) {
  */
 export function privatePathMatcher({ cwd = os.homedir(), dataDir } = {}) {
   const settingsDirs = [getRuntimePaths().root, dataDir].filter(Boolean).flatMap(bothForms);
-  const privateRoots = homeForms(PRIVATE_HOME_PATHS);
+  // Files that a move replaced are kept beside the settings, and may have been private.
+  const privateRoots = [...homeForms(PRIVATE_HOME_PATHS), ...settingsDirs.map((dir) => path.join(dir, 'replaced-files'))];
   return (target) => {
     // Not normalised first: `link/..` means the parent of where the link leads.
     const forms = bothForms(path.isAbsolute(target) ? target : `${cwd}/${target}`);
@@ -276,7 +277,7 @@ function splitPlainCommands(line) {
   return parts;
 }
 
-const isFolder = (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
+export const isFolder = (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
 /**
  * Read a command line as a list of simple commands, each with its words and the folder it

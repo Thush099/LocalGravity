@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { moveFileTool } from '../tools/fs-tools.mjs';
@@ -10,6 +11,37 @@ import { moveFileTool } from '../tools/fs-tools.mjs';
  */
 const MAX_ENTRIES = 500;
 const journalQueues = new Map();
+// Files that a move replaced, kept so undo can bring them back. The oldest go first.
+const MAX_KEPT_FILES = 50;
+const MAX_KEPT_BYTES = 500 * 1024 * 1024;
+
+/** Copy a file or link as it is, sharing the data when both are on the same disk. */
+const copyAsIs = (from, to) =>
+  fs.cp(from, to, {
+    mode: constants.COPYFILE_FICLONE,
+    preserveTimestamps: true,
+    verbatimSymlinks: true,
+    force: false,
+    errorOnExist: true,
+  });
+
+/** Copy a file about to be replaced; returns where, or null when it is too large to keep. */
+export async function keepReplacedFile(paths, file) {
+  if ((await fs.lstat(file)).size > MAX_KEPT_BYTES) return null;
+  const folder = path.join(paths.root, 'replaced-files');
+  await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+  const kept = path.join(folder, `${Date.now()}-${crypto.randomUUID()}`);
+  await copyAsIs(file, kept);
+
+  let bytes = 0;
+  const newestFirst = (await fs.readdir(folder)).sort().reverse();
+  for (const [index, name] of newestFirst.entries()) {
+    const stat = await fs.lstat(path.join(folder, name)).catch(() => null);
+    bytes += stat?.size ?? 0;
+    if (index >= MAX_KEPT_FILES || bytes > MAX_KEPT_BYTES) await fs.rm(path.join(folder, name), { force: true });
+  }
+  return kept;
+}
 
 async function readJournal(paths) {
   let raw;
@@ -66,13 +98,14 @@ export async function recordFileMoves(paths, moves) {
   try {
     await withJournalLock(paths, async () => {
       const entries = await readJournal(paths);
-      entries.push(...moves.map(({ from, to, createdDirs, opId }) => ({
+      entries.push(...moves.map(({ from, to, createdDirs, opId, replaced }) => ({
         ts: Date.now(),
         op: 'move',
         from,
         to,
         createdDirs: Array.isArray(createdDirs) ? createdDirs : [],
         opId: opId ?? null,
+        ...(replaced ? { replaced } : {}),
       })));
       await writeJournal(paths, entries);
     });
@@ -126,9 +159,11 @@ async function undoFileMovesUnlocked(paths, count) {
   const droppedRefs = new Set();
 
   for (const entry of [...toUndo].reverse()) {
-    const targetExists = await fs.stat(entry.to).then(() => true).catch(() => false);
-    const originFree = await fs.stat(entry.from).then(() => false).catch(() => true);
-    if (!targetExists) {
+    const target = await fs.stat(entry.to).catch(() => null);
+    const origin = await fs.stat(entry.from).catch(() => null);
+    // After a rename that only changed the case, both paths are the same file.
+    const originFree = !origin || (target && origin.dev === target.dev && origin.ino === target.ino);
+    if (!target) {
       skipped.push({ from: entry.from, to: entry.to, reason: 'already undone or moved away' });
       // This entry can never be reversed, so keep it out of the journal. Otherwise every
       // later undo reports the same stale skip and never reaches earlier moves.
@@ -141,7 +176,17 @@ async function undoFileMovesUnlocked(paths, count) {
     }
     const result = await moveFileTool({ source: entry.to, destination: entry.from, overwrite: false });
     if (result.ok) {
-      undone.push({ from: entry.from, to: entry.to });
+      let note = '';
+      if (entry.replaced) {
+        try {
+          await copyAsIs(entry.replaced, entry.to);
+          await fs.rm(entry.replaced, { force: true });
+          note = 'and the file it had replaced';
+        } catch (error) {
+          note = error.code === 'ENOENT' ? 'the file it had replaced is no longer kept' : `the file it had replaced is still at ${entry.replaced}`;
+        }
+      }
+      undone.push({ from: entry.from, to: entry.to, ...(note ? { note } : {}) });
       undoneRefs.add(entry);
       // Remove folders this move created (deepest first), but only when empty — rmdir refuses
       // non-empty dirs, so a folder the user already had, or that still holds files, stays.

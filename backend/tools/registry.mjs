@@ -6,11 +6,11 @@ import { invalidateKnowledgeCache, listKnowledge, readKnowledge, saveKnowledge, 
 import { assertHostResolvesPublic, assertPublicHttpUrl, readCappedText, safePublicFetch } from '../net-guard.mjs';
 import { invalidateSkillsCache, listSkills, readSkill, saveSkill } from '../skills-engine.mjs';
 import { getRuntimePaths } from '../state/paths.mjs';
-import { recordFileMoves, undoFileMoves } from '../state/file-journal.mjs';
+import { keepReplacedFile, recordFileMoves, undoFileMoves } from '../state/file-journal.mjs';
 import { runAppleScriptTool } from './applescript-tool.mjs';
 import { calculateTool } from './calc-tool.mjs';
 import { runCommandTool } from './exec-tool.mjs';
-import { buildCompactDiff, editFileTool, fileText, listDir, moveFileTool, normalizeMoveItem, planEdit, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
+import { buildCompactDiff, editFileTool, fileText, listDir, moveFileTool, planEdit, planMoves, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
 import { inspectMediaTool } from './media-tool.mjs';
 import { downloadMediaTool } from './download-tool.mjs';
 import { readDocumentTool } from './doc-tool.mjs';
@@ -844,14 +844,8 @@ const HARMLESS_ACTION_TOOLS = new Set([
   'set_reminder',
 ]);
 
-/** The source/destination pairs a move_file call acts on, batch form included. */
-function moveFilePairs(args) {
-  const items = Array.isArray(args.moves) && args.moves.length > 0 ? args.moves : [args];
-  return items.map((item) => normalizeMoveItem(item || {}));
-}
-
 /** The paths whose contents a file tool would read or change. */
-function openedPaths(name, args) {
+function openedPaths(name, args, moves) {
   switch (name) {
     case 'read_file':
     case 'read_document':
@@ -863,7 +857,7 @@ function openedPaths(name, args) {
     case 'sqlite_query':
       return [args.db_path];
     case 'move_file':
-      return moveFilePairs(args).flatMap(({ source, destination }) => [source, destination]);
+      return moves.flatMap(({ source, destination }) => [source, destination]);
     case 'download_media':
       return [args.output_dir];
     case 'git_op':
@@ -874,10 +868,31 @@ function openedPaths(name, args) {
 }
 
 /** The paths a tool would create or change. */
-function writtenPaths(name, args) {
+function writtenPaths(name, args, moves) {
   if (name === 'write_file' || name === 'edit_file') return [args.path];
-  if (name === 'move_file') return moveFilePairs(args).map(({ destination }) => destination);
+  if (name === 'move_file') return moves.map(({ destination }) => destination);
   return name === 'download_media' ? [args.output_dir] : [];
+}
+
+/**
+ * The moves a call plans, plus each path as it is now when it goes through something an
+ * earlier move in the same call puts in place, such as a folder holding a link.
+ */
+function movesToCheck(args, cwd) {
+  const moves = planMoves(args, cwd);
+  const asItIsNow = (target, index) => {
+    const earlier = moves.slice(0, index).findLast(({ destination }) => target.startsWith(destination + path.sep));
+    return earlier ? asItIsNow(earlier.source + target.slice(earlier.destination.length), index - 1) : target;
+  };
+  return moves.flatMap((move, i) => [
+    move,
+    { source: asItIsNow(move.source, i), destination: asItIsNow(move.destination, i) },
+  ]);
+}
+
+function describeUndo({ count }) {
+  const what = count == null ? 'the last move, every file in it' : `${Math.max(1, Math.floor(count) || 1)} recent file move(s)`;
+  return `Undo ${what}, restoring files to their original paths.`;
 }
 
 /** Keys, passwords and files that run by themselves: ask even in Auto mode, and refuse when nobody is there to answer. */
@@ -906,7 +921,8 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   const cwd = context.cwd || os.homedir();
   const dataDir = path.dirname(skillsDir);
 
-  const files = openedPaths(name, args).filter(Boolean);
+  const moves = name === 'move_file' ? movesToCheck(args, cwd) : [];
+  const files = openedPaths(name, args, moves).filter(Boolean);
   if (files.length > 0) {
     const matcher = privatePathMatcher({ cwd, dataDir });
     const resolved = files.map((file) => expandUserPath(String(file), cwd));
@@ -916,7 +932,7 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     const secret = resolved.find((file) => matcher(file) === 'private');
     if (secret) return gateSensitive(`This opens a file that can hold keys or passwords: ${secret}.`, '', isHeadless);
   }
-  const startup = writtenPaths(name, args)
+  const startup = writtenPaths(name, args, moves)
     .filter(Boolean)
     .map((file) => expandUserPath(String(file), cwd))
     .find(runsLater);
@@ -1053,10 +1069,7 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
 
   if (name === 'move_file') {
     // A move touches both paths: frictionless only when every source and destination is app-managed.
-    const pairs = moveFilePairs(args).map(({ source, destination }) => ({
-      source: expandUserPath(source || '', cwd),
-      destination: expandUserPath(destination || '', cwd),
-    }));
+    const pairs = planMoves(args, cwd);
     const allManaged = pairs.every(({ source, destination }) => {
       const sourceInfo = classifyFileWrite(source, skillsDir, knowledgeDir);
       const destInfo = classifyFileWrite(destination, skillsDir, knowledgeDir);
@@ -1094,7 +1107,7 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
       ? { decision: 'allow' }
       : {
           decision: 'ask',
-          reason: `Undo ${Math.max(1, Number(args.count) || 1)} recent file move(s), restoring files to their original paths.`,
+          reason: describeUndo(args),
         };
   }
 
@@ -1115,12 +1128,12 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} },
 
   if (name === 'run_command') return String(args.command || '');
   if (name === 'move_file') {
-    return moveFilePairs(args)
-      .map(({ source, destination }) => `Move ${expandUserPath(source || '', cwd)} -> ${expandUserPath(destination || '', cwd)}`)
+    return planMoves(args, cwd)
+      .map(({ source, destination, overwrite }) => `Move ${source} -> ${destination}${overwrite ? ' (replacing what is there)' : ''}`)
       .join('\n');
   }
   if (name === 'undo_file_moves') {
-    return `Undo ${Math.max(1, Number(args.count) || 1)} recent file move(s), restoring files to their original paths.`;
+    return describeUndo(args);
   }
   if (name === 'run_applescript') return String(args.script || '');
   if (name === 'run_shortcut') return `shortcuts run ${String(args.name || '')}`;
@@ -1221,9 +1234,9 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
         return result;
       }
       case 'move_file': {
-        const result = await moveFileTool(args, { cwd });
+        const result = await moveFileTool(args, { cwd, keepReplaced: (file) => keepReplacedFile(paths, file) });
         const movedList =
-          result.moved || (result.ok ? [{ from: result.from, to: result.to, createdDirs: result.createdDirs }] : []);
+          result.moved || (result.ok ? [result] : []);
         // One opId per move_file call so a batch of moves undoes as a single unit.
         const moveOpId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
         await recordFileMoves(paths, movedList.map((m) => ({ ...m, opId: moveOpId })));
@@ -1242,7 +1255,7 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
           lines.push('No file moves to undo.');
         } else {
           lines.push(`Undid ${undone.length} move${undone.length === 1 ? '' : 's'}.`);
-          for (const u of undone) lines.push(`  restored ${u.from} <- ${u.to}`);
+          for (const u of undone) lines.push(`  restored ${u.from} <- ${u.to}${u.note ? ` (${u.note})` : ''}`);
           for (const s of skipped) lines.push(`  skipped ${s.to}: ${s.reason}`);
         }
         return { ok: true, output: lines.join('\n') };
