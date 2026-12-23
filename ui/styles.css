@@ -1239,6 +1239,13 @@ button, input, textarea, select {
   gap: 22px;
 }
 
+/* Past messages sit one level below .chat-messages, out of reach of its gap. */
+#chat-history-items {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
 .msg-row {
   display: flex;
   flex-direction: column;

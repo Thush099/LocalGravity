@@ -243,6 +243,7 @@ appTest('Stop keeps the partial reply when the saved chat lacks it', twoChats, a
   const last = app.state.activeSession.messages.at(-1);
   assert.deepEqual([last.role, last.content, last.stoppedEarly], ['assistant', 'Half of the answer', true]);
   assert.match(app.$('#chat-messages').innerHTML, /Half of the answer/);
+  assert.match(app.$('#chat-messages').innerHTML, /stopped before it was finished/);
   assert.match(app.$('#chat-messages').innerHTML, /retry-turn-btn/, 'a stopped reply can be regenerated');
 });
 

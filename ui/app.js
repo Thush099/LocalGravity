@@ -950,7 +950,7 @@ function renderNetwork() {
   const usingMonth = monthApps.length > 0;
   const donut = renderNetworkDonut(usingMonth ? monthApps : net.topApps || [], {
     size: 132,
-    centerLabel: usingMonth ? 'traced to apps' : 'open connections',
+    centerLabel: usingMonth ? 'traced to apps' : 'open now',
     totalBytes: usingMonth ? net.tracedBytes : 0,
   });
   const bars = renderNetworkHistoryChart(net.history || {}, {
@@ -1998,10 +1998,12 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
     ? `<button type="button" class="steps-toggle" data-idx="${idx}" aria-expanded="${!isFolded}">${escapeHtml(turnStepsLabel(item))}</button>`
     : '';
   const toolsHtml = isFolded ? buildToolsHtml(steps.filter(visibleWhenFolded), { compact: true }) : buildToolsHtml(steps);
-  const cutOffHtml =
-    item.truncated && !item.isStreaming
-      ? '<div class="empty-reply-note">This reply was cut off because the model ran out of room.</div>'
+  const cutOffReason = item.truncated
+    ? 'This reply was cut off because the model ran out of room.'
+    : item.stoppedEarly
+      ? 'This reply was stopped before it was finished.'
       : '';
+  const cutOffHtml = cutOffReason && !item.isStreaming ? `<div class="empty-reply-note">${cutOffReason}</div>` : '';
   // The debugging tree is an explorable view of the whole turn (plan → reasoning → tools →
   // answer), toggled from the actions row and mirrored full-screen in the Artifact Canvas.
   const hasTrace = tools.length > 0 || thinkingCombined.length > 0;
