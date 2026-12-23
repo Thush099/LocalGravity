@@ -107,8 +107,8 @@ appTest('Teach as skill and running an automation leave the draft alone', {
 
 const twoChats = {
   sessions: [
-    { id: 'A', mode: 'code', cwd: '/work/a' },
-    { id: 'B', mode: 'plan', cwd: '/work/b' },
+    { id: 'A', mode: 'engineer', cwd: '/work/a' },
+    { id: 'B', mode: 'researcher', cwd: '/work/b' },
   ],
 };
 
@@ -130,7 +130,7 @@ appTest('a queued follow-up runs in its own chat while another chat stays open',
   const next = await until(() => app.runs[1], 'the queued run');
   assert.equal(next.sessionId, 'A');
   assert.equal(next.body.message, 'follow-up for A');
-  assert.equal(next.body.mode, 'code', "the run must use the mode chosen in A, not the one showing in B");
+  assert.equal(next.body.mode, 'engineer', "the run must use the mode chosen in A, not the one showing in B");
   assert.equal(next.body.cwd, '/work/a');
   assert.equal(app.state.activeSession.id, 'B', 'the chat being read must not be swapped away');
   assert.equal(app.state.activeSession.messages.length, 0);
@@ -285,4 +285,51 @@ appTest('a reply cut off by a lost connection keeps what had arrived', twoChats,
   await finished;
   assert.equal(app.state.activeSession.messages.at(-1).content, 'Half of the answer');
   assert.equal(app.state.activeSession.messages.at(-1).stoppedEarly, true);
+});
+
+const threeTurns = [1, 2, 3].flatMap((n) => [{ role: 'user', content: `q${n}` }, { role: 'assistant', content: `r${n}` }]);
+
+appTest('Regenerate and Edit wait until the running reply is over', {
+  sessions: [{ id: 'A', messages: threeTurns }],
+}, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'q4');
+  await app.clickIn('#chat-messages', '.retry-turn-btn', { idx: '5' });
+  assert.match(app.toasts().at(-1), /Stop/);
+  await app.clickIn('#chat-messages', '.user-edit-btn', { idx: '4' });
+  assert.equal(app.state.editingMessageIndex, null);
+  assert.deepEqual(app.urls(/truncate/), []);
+  assert.equal(app.state.queuedMessages.length, 0);
+  run.end();
+  await finished;
+});
+
+appTest('deleting the running chat drops what was queued for it', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'first');
+  await queue(app, 'second');
+  app.on(/^DELETE/, () => { run.end(); });
+  await app.clickIn('#sessions-list', '.session-del-btn', { del: 'A' });
+  await finished;
+  await pause(30);
+  assert.equal(app.runs.length, 1);
+  assert.equal(app.$('#queued-bar').classList.contains('hidden'), true);
+});
+
+appTest('reopening a chat that is replying shows its steps once', twoChats, async (app) => {
+  await app.openSession('A');
+  const { run, finished } = await startRun(app, 'question');
+  run.send({ type: 'tool_call', toolCallId: 't1', name: 'list_dir', arguments: { path: '/x' } });
+  await until(() => app.state.liveAssistantMsg.tools.length, 'the tool');
+  app.saved.get('A').messages = [
+    { role: 'user', content: 'question' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 't1', name: 'list_dir', arguments: { path: '/x' } }] },
+    { role: 'tool', toolCallId: 't1', content: 'a.txt', ok: true },
+  ];
+  await app.openSession('B');
+  await app.openSession('A');
+  assert.equal(app.$('#chat-messages').innerHTML.match(/class="msg-assistant/g).length, 1);
+  assert.deepEqual(app.state.displayedItems.map((item) => item.type), ['user', 'assistant']);
+  run.end();
+  await finished;
 });

@@ -1062,7 +1062,8 @@ export function createAgentServer({
 
         if (!action && req.method === 'PATCH') {
           const body = await readJsonBody(req);
-          const session = await loadSession(sessionId, paths);
+          // A running turn saves its own copy of the chat when it ends, so change that copy.
+          const session = activeRuns.get(sessionId)?.session || (await loadSession(sessionId, paths));
           if (!session) return sendJson(res, 404, { ok: false, error: 'Session not found' });
 
           if (typeof body.title === 'string' && body.title.trim()) {
@@ -1098,8 +1099,16 @@ export function createAgentServer({
         }
 
         if (!action && req.method === 'DELETE') {
+          const runState = activeRuns.get(sessionId);
+          if (runState) await stopRun(runState, 'The chat was deleted.');
           const deleted = await deleteSession(sessionId, paths);
+          // A turn too slow to stop in time saves the chat again; remove that copy as well.
+          runState?.donePromise.then(() => deleteSession(sessionId, paths));
           return sendJson(res, 200, { ok: true, deleted });
+        }
+
+        if ((action === 'truncate' || action === 'compact') && activeRuns.has(sessionId)) {
+          return sendJson(res, 409, { ok: false, error: 'This chat is still replying. Stop the reply first.' });
         }
 
         if (action === 'truncate' && req.method === 'POST') {
@@ -1269,7 +1278,7 @@ export function createAgentServer({
           const donePromise = new Promise((resolve) => {
             resolveDone = resolve;
           });
-          const runEntry = { abortController, approvals, donePromise };
+          const runEntry = { session, abortController, approvals, donePromise };
           activeRuns.set(sessionId, runEntry);
 
           // A request's 'close' fires when its body has been read, not when the client

@@ -2089,6 +2089,8 @@ function renderMessages(forceScroll = false) {
   }
 
   const historyItems = groupMessagesForDisplay(messages);
+  // A chat reopened mid-reply already has this turn's finished steps saved; the live row shows them.
+  if (showLiveHere && historyItems.at(-1)?.type === 'assistant') historyItems.pop();
   state.displayedItems = showLiveHere ? [...historyItems, state.liveAssistantMsg] : historyItems;
 
   const historyHtml = historyItems
@@ -2703,6 +2705,13 @@ function sendQueued(index) {
   const [payload] = state.queuedMessages.splice(index, 1);
   renderQueuedBar();
   sendPrompt(payload);
+}
+
+/** Earlier turns cannot be rewritten under a reply that builds on them; says so if one is running. */
+function isReplyingHere() {
+  if (!state.isRunning || state.activeSession?.id !== state.runningSessionId) return false;
+  showToast('Stop the current reply first, then change earlier messages.');
+  return true;
 }
 
 /** End the reply that is streaming. The run's own cleanup then resets the page. */
@@ -4436,6 +4445,7 @@ function wireEvents() {
 
     const userEditBtn = e.target.closest('.user-edit-btn');
     if (userEditBtn) {
+      if (isReplyingHere()) return;
       const idx = Number(userEditBtn.dataset.idx);
       state.editingMessageIndex = idx;
       renderMessages(false);
@@ -4456,6 +4466,7 @@ function wireEvents() {
 
     const userEditSaveBtn = e.target.closest('.user-edit-save-btn');
     if (userEditSaveBtn) {
+      if (isReplyingHere()) return;
       const idx = Number(userEditSaveBtn.dataset.idx);
       const target = state.displayedItems[idx];
       const newText = ($('#user-inline-edit-input')?.value || '').trim();
@@ -4541,6 +4552,7 @@ function wireEvents() {
 
     const retryBtn = e.target.closest('.retry-turn-btn');
     if (retryBtn) {
+      if (isReplyingHere()) return;
       const idx = Number(retryBtn.dataset.idx);
       let userItem = null;
       for (let i = idx - 1; i >= 0; i -= 1) {
@@ -4642,6 +4654,8 @@ function wireEvents() {
     if (delBtn) {
       e.stopPropagation();
       const id = delBtn.dataset.del;
+      state.queuedMessages = state.queuedMessages.filter((message) => message.sessionId !== id);
+      renderQueuedBar();
       await apiRequest(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (state.activeSession?.id === id) {
         state.activeSession = null;
