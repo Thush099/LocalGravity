@@ -1024,7 +1024,16 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
   if (deletes.has('unclear')) return { level: 'unclear', reason: UNCLEAR_DELETE_REASON };
   if (deletes.has('moved')) return { level: 'unclear', reason: MOVE_REASON };
   if (deletes.has('homeFolder')) return { level: 'unclear', reason: HOME_FOLDER_DELETE_REASON };
+  // Auto mode runs what is only risky, so anything naming a file it must not touch alone is told apart.
+  const namesGuarded = raw
+    .split(/[\s;&|<>()'"`=]+/)
+    .filter((word) => /[/.~]/.test(word))
+    .map((word) => word.replace(/^~(?=\/|$)/, os.homedir()).replace(HOME_VAR_RE, os.homedir()))
+    .map((word) => (path.isAbsolute(word) ? word : `${cwd}/${word}`))
+    .some((target) => matcher(target) || runsLater(target));
+  const guarded = { level: 'private', reason: 'This names a file that can hold keys or passwords, or that runs by itself later.' };
   if (!commands) {
+    if (namesGuarded) return guarded;
     return { level: 'risky', reason: 'Shell chaining, redirection, expansion or substitution requires approval.' };
   }
   const opensPrivate = { level: 'private', reason: 'This opens a file that can hold keys or passwords.' };
@@ -1035,7 +1044,7 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
   }
   const verdicts = commands.map((simple) => classifyPlainWords(simple.words, extraAllowedVerbs, simple.cwd));
   const risky = verdicts.find(({ level }) => level !== 'readonly');
-  if (risky) return risky;
+  if (risky) return namesGuarded ? guarded : risky;
   if (opened.includes('private')) return opensPrivate;
   if (opening.some(({ words, cwd: folder }) => foldersRead(words, folder).some((dir) => holdsPrivateFiles(dir, matcher)))) {
     return {

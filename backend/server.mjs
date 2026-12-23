@@ -13,6 +13,7 @@ import { compactConversation } from './agent/compactor.mjs';
 import { tryFastAnswer } from './tools/fast-answer.mjs';
 import { runAgentTurn } from './agent/loop.mjs';
 import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, repairLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
+import { pageText } from './tools/web-tool.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
 import { networkUsageSummary, perAppUsage, recordNetworkSample, totalInterfaceBytes } from './network-monitor.mjs';
 import {
@@ -281,11 +282,7 @@ function decodeHtmlEntities(value) {
 }
 
 export function htmlToText(raw) {
-  const stripped = String(raw || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ');
-  return decodeHtmlEntities(stripped)
+  return decodeHtmlEntities(pageText(String(raw || '')))
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
