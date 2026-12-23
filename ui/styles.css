@@ -2076,6 +2076,10 @@ button, input, textarea, select {
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
+.composer-dock {
+  container-type: inline-size;
+}
+
 .composer-box:focus-within,
 .composer-dock:focus-within {
   border-color: var(--accent);
@@ -2183,17 +2187,26 @@ button, input, textarea, select {
 }
 
 .composer-local {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11.5px;
   color: var(--text-secondary);
 }
 
 .composer-local .status-dot {
+  display: inline-block;
   width: 6px;
   height: 6px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+/* Beside an open preview there is no room for it, and the header names the model anyway. */
+@container (max-width: 600px) {
+  .composer-local {
+    display: none;
+  }
 }
 
 .hint-divider {

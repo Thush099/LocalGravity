@@ -159,6 +159,8 @@ function isTransientDisconnectError(err) {
   );
 }
 
+const lastAnswers = new Map();
+
 export async function checkOllamaHealth(baseUrl = DEFAULT_OLLAMA_URL) {
   try {
     const res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(2500) });
@@ -172,8 +174,13 @@ export async function checkOllamaHealth(baseUrl = DEFAULT_OLLAMA_URL) {
       parameterSize: m.details?.parameter_size || '',
     }));
     const runningModels = await listRunningOllamaModels(baseUrl);
-    return { running: true, models, runningModels };
-  } catch {
+    const answer = { running: true, models, runningModels };
+    lastAnswers.set(baseUrl, answer);
+    return answer;
+  } catch (err) {
+    // Busy is not stopped: a closed port refuses at once, while an overloaded Mac answers late.
+    if (err?.name === 'TimeoutError' && lastAnswers.has(baseUrl)) return lastAnswers.get(baseUrl);
+    lastAnswers.delete(baseUrl);
     return { running: false, models: [], runningModels: [] };
   }
 }

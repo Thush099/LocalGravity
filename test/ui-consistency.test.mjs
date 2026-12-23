@@ -437,3 +437,10 @@ test('a failed model pull never announces an install', async () => {
   assert.ok(throwAt !== -1 && successAt !== -1 && throwAt < successAt, 'the failure must be checked before the success toast');
   assert.match(pull, /evt\.type === 'error'/, 'the outer error event carries its message on a different field');
 });
+
+test('the message box keeps Send inside when a preview narrows it', async () => {
+  const css = await readCssSource();
+  assert.match(css, /\.composer-dock \{[^}]*container-type: inline-size/);
+  assert.match(css, /@container \(max-width: 600px\) \{\s*\.composer-local \{\s*display: none/);
+  assert.match(css, /\.composer-local \{[^}]*text-overflow: ellipsis/);
+});
