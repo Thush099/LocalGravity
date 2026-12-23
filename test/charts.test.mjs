@@ -7,6 +7,7 @@ import {
   renderMemoryDonut,
   renderMultiSeriesChart,
   renderNetworkDonut,
+  renderNetworkHistoryChart,
   renderSparkline,
   renderWeeklyScheduleChart,
   summarizeTelemetrySeries,
@@ -144,4 +145,25 @@ test('formatDuration renders compact human-readable durations across the scale',
   assert.equal(formatDuration(90061), '1d 1h');
   assert.equal(formatDuration(-5), '0s');
   assert.equal(formatDuration(NaN), '0s');
+});
+
+test('the total and its caption fit inside the ring', () => {
+  for (const [bytes, centerLabel] of [[128.45 * 1024 ** 3, 'since launch'], [3 * 1024 ** 2, 'this month']]) {
+    const size = 132;
+    const { svg } = renderNetworkDonut([{ name: 'Safari', total: bytes }], { size, centerLabel });
+    const ring = Number(/ r="([\d.]+)"/.exec(svg)[1]) - Number(/stroke-width="([\d.]+)"/.exec(svg)[1]) / 2;
+    const texts = [...svg.matchAll(/<text[^>]*style="font-size:([\d.]+)px"[^>]*>([^<]+)</g)];
+    assert.equal(texts.length, 2);
+    for (const [, fontSize, text] of texts) {
+      const width = text.length * Number(fontSize) * 0.6; // monospaced digits
+      assert.ok(width <= ring * 1.85, `"${text}" is ${width.toFixed(0)}px wide in a ${(ring * 2).toFixed(0)}px ring`);
+      assert.ok(Number(fontSize) >= 9, `"${text}" would be too small to read`);
+    }
+  }
+});
+
+test('no chart is drawn for a month without recorded traffic', () => {
+  assert.equal(renderNetworkHistoryChart({}, { month: '2026-12' }), '');
+  assert.equal(renderNetworkHistoryChart({ '2026-11-30': 500 }, { month: '2026-12' }), '');
+  assert.match(renderNetworkHistoryChart({ '2026-12-03': 500 }, { month: '2026-12' }), /<rect/);
 });

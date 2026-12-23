@@ -751,7 +751,7 @@ function renderStorageAlert(disk) {
   const usedPercent = disk?.usedPercent ?? 0;
   el.classList.remove('hidden');
   el.innerHTML = `<span>Storage is low — ${escapeHtml(formatBytes(freeBytes))} free (${Math.round(usedPercent)}% used). Clearing downloads is the fastest way to reclaim space.</span>
-    <button type="button" class="primary-btn" data-storage-audit="1">${storageAuditText ? 'Hide details' : "What's eating space?"}</button>
+    <button type="button" class="secondary-btn" data-storage-audit="1">${storageAuditText ? 'Hide details' : "What's eating space?"}</button>
     <button type="button" class="primary-btn" data-clean-downloads="1">Clean downloads plan</button>
     ${storageAuditText ? `<pre class="storage-audit-out">${escapeHtml(storageAuditText)}</pre>` : ''}`;
 }
@@ -859,6 +859,8 @@ const SUGGESTION_ICONS = {
   'daily-brief': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.2v3.2M7.8 6.3l2 2.2M16.2 6.3l-2 2.2" /><path d="M5 16.2a7 7 0 0 0 14 0" /><path d="M3 20h18" /></svg>`,
   'wrap-up': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.6 8.6 0 1 0 20 14.4Z" /></svg>`,
   'network-insight': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
+  'data-hog': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
+  'free-ram': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" /></svg>`,
 };
 
 function renderSmartAssist() {
@@ -925,9 +927,9 @@ function renderBriefing() {
     el.textContent = 'Loading today’s briefing…';
     return;
   }
-  if (sub) sub.textContent = `Updated ${new Date(b.updatedAt).toLocaleTimeString()} · weather, news & email`;
+  if (sub) sub.textContent = `Updated ${formatClockTime(new Date(b.updatedAt))} · weather, news & email`;
 
-  const newsItems = (b.news || []).slice(0, 3);
+  const newsItems = (b.news || []).slice(0, 5);
   const newsHtml = newsItems.length
     ? `<ol class="brief-list">${newsItems
         .map((n) => {
@@ -1004,7 +1006,7 @@ function renderNetwork() {
       ${donut.svg}
       <div class="donut-legend">${donut.legendHtml}${legendNote}</div>
     </div>
-    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month</div>${bars}${emptyHint}</div>` : ''}
+    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month</div>${bars}${emptyHint}</div>` : emptyHint}
     <div class="net-stats">
       <div class="net-stat"><span class="k">This month</span><span class="v">${escapeHtml(formatBytes(net.monthBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Today</span><span class="v">${escapeHtml(formatBytes(net.todayBytes || 0))}</span></div>

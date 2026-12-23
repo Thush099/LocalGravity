@@ -407,11 +407,17 @@ export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'this 
     })
     .join('');
 
+  // Both lines sit off-centre, where the hole is narrower than its diameter. The stylesheet's
+  // sizes suit "44%"; a total such as "128.45 GB" has to shrink to stay inside the ring.
+  const holeWidth = (r - strokeW / 2) * 1.75;
+  const fitted = (text, maxSize) => `style="font-size:${Math.min(maxSize, holeWidth / (text.length * 0.6)).toFixed(1)}px"`;
+  const totalText = formatBytes(total);
+
   const svg = `<svg viewBox="0 0 ${s} ${s}" class="donut-svg" role="img" aria-label="Network usage by app">
     <circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="none" stroke="currentColor" stroke-opacity="0.1" stroke-width="${strokeW}" />
     ${arcsHtml}
-    <text x="${cx}" y="${(cy - 3).toFixed(1)}" text-anchor="middle" class="donut-pct">${escapeHtml(formatBytes(total))}</text>
-    <text x="${cx}" y="${(cy + 14).toFixed(1)}" text-anchor="middle" class="donut-sub">${escapeHtml(centerLabel)}</text>
+    <text x="${cx}" y="${(cy - 3).toFixed(1)}" text-anchor="middle" class="donut-pct" ${fitted(totalText, 22)}>${escapeHtml(totalText)}</text>
+    <text x="${cx}" y="${(cy + 14).toFixed(1)}" text-anchor="middle" class="donut-sub" ${fitted(centerLabel, 11)}>${escapeHtml(centerLabel)}</text>
   </svg>`;
 
   const legendHtml = segments
@@ -441,6 +447,7 @@ export function renderNetworkHistoryChart(history = {}, { month = '', width = 52
     const key = `${month}-${String(d).padStart(2, '0')}`;
     values.push({ day: d, bytes: Math.max(0, Number(history?.[key]) || 0) });
   }
+  if (values.every((v) => v.bytes === 0)) return '';
   const max = Math.max(1, ...values.map((v) => v.bytes));
   // One huge day (a big download, a backup) shouldn't crush every other bar to a
   // sliver. If the top day dwarfs the runner-up, scale by a lower reference and
