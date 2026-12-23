@@ -73,7 +73,7 @@ function runBinary(bin, args, { input, timeout = 15000 } = {}) {
   });
 }
 
-function escapeAppleScriptString(value) {
+export function escapeAppleScriptString(value) {
   return String(value ?? '')
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"');
