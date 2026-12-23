@@ -228,3 +228,24 @@ test('judging a very long command stays quick', () => {
     assert.ok(Date.now() - started < 5000, command.slice(0, 40));
   }
 });
+
+test('moving or overwriting home or a main folder asks every time', async (t) => {
+  const { level } = await makeHome(t);
+  for (const command of ['mv ~ /tmp/old', 'mv ~/Documents /tmp', 'sudo mv ~/Desktop /tmp', 'cd ~ && mv * /tmp', 'mv -f ~/Library /tmp', 'rsync -a --delete empty/ ~/Documents/', 'mv -t /tmp ~/Documents']) {
+    assert.equal(level(command), 'unclear', command);
+  }
+  for (const command of ['rsync -a --delete empty/ ~/', 'rsync -a --delete-after empty/ ~', 'rsync --del -a empty/ /']) {
+    assert.equal(level(command), 'catastrophic', command);
+  }
+  for (const command of ['mv notes.txt sub/', 'mv ~/notes.txt ~/Documents/', 'mv sub dist', 'rsync -a sub/ dist/', 'rsync -a ~/Documents/ /tmp/copy/', 'rsync -a --delete sub/ dist/']) {
+    assert.equal(level(command), 'risky', command);
+  }
+});
+
+test('a line too long to check in time asks instead', async (t) => {
+  const { level } = await makeHome(t);
+  const started = Date.now();
+  assert.equal(level(`rm ${'x '.repeat(50_000)}`), 'unclear');
+  assert.equal(level(`echo ${'"a" '.repeat(50_000)}`), 'unclear');
+  assert.ok(Date.now() - started < 1000, 'the server must not freeze');
+});

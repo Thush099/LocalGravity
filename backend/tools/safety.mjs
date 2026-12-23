@@ -232,6 +232,10 @@ const SYSTEM_FOLDER = /^\/(?:users|volumes|private|private\/var|var|opt|opt\/hom
 const WIPE_REASON =
   'This would delete your home folder, one of its main folders, a whole disk or part of macOS, so it never runs. Name the items inside that should go.';
 const UNCLEAR_DELETE_REASON = 'What this would delete is not clear beforehand, so it asks every time.';
+const MOVE_REASON = 'This moves or overwrites your home folder or one of its main folders, so it asks every time.';
+const TOO_LONG_REASON = 'This command is too long to check, so it asks every time.';
+// Far beyond anything typed by hand. Checking takes longer the more words there are.
+const MAX_CHECKED_LENGTH = 20_000;
 const HOME_FOLDER_DELETE_REASON = 'This deletes a whole folder from your home folder, so it asks every time.';
 
 // Words that can come before the command that really runs.
@@ -239,6 +243,7 @@ const COMMAND_PREFIX =
   /^(?:env|command|exec|nohup|time|sudo|doas|builtin|noglob|nocorrect|nice|caffeinate|g?timeout|xargs|parallel|watch|then|do|else|elif|if|while|until|!|\{|\w+=.*)$/;
 const DELETER = /^(?:g?rm|srm)$/;
 const FINDER = /^g?find$/;
+const MOVER = /^(?:g?mv|rsync)$/;
 const SHELL = /^(?:(?:ba|z|da|k)?sh|eval)$/;
 const RUNS_CODE = /^(?:trap|python[\d.]*|node|perl|ruby|php|osascript)$/;
 const MENTIONS_DELETE = /\brm\b|rmtree|rm_rf|rmSync|rmdir|unlink|removedirs/;
@@ -393,7 +398,7 @@ function judgeDeletes(line, startFolders, places, depth = 0) {
     if (COMMAND_PREFIX.test(name) || COMMAND_PREFIX.test(words[0]?.text || '')) {
       // The words given to xargs come from somewhere else.
       if (/^(?:xargs|parallel)$/.test(name)) clear = false;
-      const at = words.findIndex(({ text }) => [DELETER, FINDER, SHELL, RUNS_CODE].some((kind) => kind.test(path.basename(text))));
+      const at = words.findIndex(({ text }) => [DELETER, FINDER, MOVER, SHELL, RUNS_CODE].some((kind) => kind.test(path.basename(text))));
       const moves = words.findIndex(({ text }) => /^(?:cd|pushd|popd)$/.test(text));
       words = words.slice(Math.max(at === -1 ? moves : at, 0));
       name = path.basename(words[0]?.text || '');
@@ -415,6 +420,18 @@ function judgeDeletes(line, startFolders, places, depth = 0) {
       if ((part.before === '|' || !clear || isLost) && MENTIONS_DELETE.test(line)) found.add('unclear');
     } else if (RUNS_CODE.test(name)) {
       if (MENTIONS_DELETE.test(part.text)) found.add('unclear');
+    } else if (MOVER.test(name)) {
+      const isSync = name === 'rsync';
+      if (isSync && !args.some(({ text }) => /^--del/.test(text))) continue;
+      const named = args.filter(({ text }) => !text.startsWith('-'));
+      const namesPlaceFirst = args.some(({ text }) => /^(?:-\w*t|--target)/.test(text));
+      // A sync with --delete empties the place it copies to. A move takes away all but its last word.
+      const targets = isSync ? named.slice(-1) : namesPlaceFirst ? named : named.slice(0, -1);
+      for (const target of now.flatMap((folder) => targets.flatMap((word) => deleteTargets(word, folder) || []))) {
+        const verdict = judgeTarget({ ...target, isInside: isSync || target.isInside }, places);
+        if (verdict === 'wipe' && isSync) found.add('wipe');
+        else if (verdict === 'wipe' || verdict === 'main') found.add('moved');
+      }
     } else if (DELETER.test(name) || FINDER.test(name)) {
       const flagsEnd = args.findIndex(({ text }) => text === '--');
       let targets = args.filter(({ text }, i) => !text.startsWith('-') || (flagsEnd !== -1 && i > flagsEnd));
@@ -984,6 +1001,8 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
     }
   }
 
+  if (raw.length > MAX_CHECKED_LENGTH) return { level: 'unclear', reason: TOO_LONG_REASON };
+
   const deletes = judgeDeletes(raw, [cwd], {
     homes: bothForms(os.homedir()),
     mainFolders: homeForms(MAIN_HOME_FOLDERS),
@@ -1003,6 +1022,7 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
     return { level: 'blocked', reason: SETTINGS_BLOCK_REASON };
   }
   if (deletes.has('unclear')) return { level: 'unclear', reason: UNCLEAR_DELETE_REASON };
+  if (deletes.has('moved')) return { level: 'unclear', reason: MOVE_REASON };
   if (deletes.has('homeFolder')) return { level: 'unclear', reason: HOME_FOLDER_DELETE_REASON };
   if (!commands) {
     return { level: 'risky', reason: 'Shell chaining, redirection, expansion or substitution requires approval.' };
