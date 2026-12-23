@@ -69,3 +69,13 @@ test('tools resolve relative paths in the session folder, or in home when none i
   const status = await executeToolCall({ name: 'git_op', args: { action: 'status', directory: '~/my project/sub' } }, { paths, cwd: home });
   assert.equal(status.ok, true);
 });
+
+test('a path that cannot be looked at still gets a decision', () => {
+  const long = 'x'.repeat(2000);
+  for (const [name, args] of [
+    ['run_command', { command: `cd ${long} && ls` }],
+    ['move_file', { source: 'a', destination: long }],
+  ]) {
+    assert.equal(evaluateToolSafety({ name, args }, { safetyMode: 'ask' }).decision, 'ask');
+  }
+});

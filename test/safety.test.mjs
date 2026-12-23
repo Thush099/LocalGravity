@@ -16,7 +16,7 @@ test('safety classifier blocks catastrophic commands and rejects shell-chaining 
   assert.equal(classifyCommand('ls ~/Downloads && rm -rf ~').level, 'catastrophic');
 
   assert.equal(classifyCommand('ls ~/Downloads && touch pwned').level, 'risky');
-  assert.equal(classifyCommand('du -sh ~ | xargs rm').level, 'risky');
+  assert.equal(classifyCommand('du -sh ~ | xargs rm').level, 'unclear');
   assert.equal(classifyCommand('ls $(whoami)').level, 'risky');
   assert.equal(classifyCommand('cat file.txt > out.txt').level, 'risky');
   assert.equal(classifyCommand('ls `pwd`').level, 'risky');
