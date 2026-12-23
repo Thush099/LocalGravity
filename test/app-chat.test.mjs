@@ -8,9 +8,14 @@ const loadedModel = { ollama: { running: true, models: [], runningModels: [{ nam
 function appTest(name, options, body) {
   test(name, async () => {
     const app = await loadApp(options);
+    let giveUp;
     try {
-      await body(app);
+      await Promise.race([
+        body(app),
+        new Promise((_, reject) => { giveUp = setTimeout(() => reject(new Error('the test never finished')), 20_000); }),
+      ]);
     } finally {
+      clearTimeout(giveUp);
       await app.close();
     }
   });
@@ -309,7 +314,7 @@ appTest('deleting the running chat drops what was queued for it', twoChats, asyn
   const { run, finished } = await startRun(app, 'first');
   await queue(app, 'second');
   app.on(/^DELETE/, () => { run.end(); });
-  await app.clickIn('#sessions-list', '.session-del-btn', { del: 'A' });
+  await answer(app, app.clickIn('#sessions-list', '.session-del-btn', { del: 'A' }), /A/, '#m-confirm');
   await finished;
   await pause(30);
   assert.equal(app.runs.length, 1);
@@ -332,4 +337,79 @@ appTest('reopening a chat that is replying shows its steps once', twoChats, asyn
   assert.deepEqual(app.state.displayedItems.map((item) => item.type), ['user', 'assistant']);
   run.end();
   await finished;
+});
+
+/** Press a button that asks first, check the question, and answer it. */
+async function answer(app, pressed, question, button) {
+  await until(() => !app.$('#modal-backdrop').classList.contains('hidden'), 'the question');
+  assert.match(`${app.$('#modal-title').textContent} ${app.$('#modal-body').innerHTML}`, question);
+  await app.$(button).click();
+  await pressed;
+  assert.equal(app.$('#modal-backdrop').classList.contains('hidden'), true);
+}
+
+appTest('deleting a chat, skill or knowledge doc asks first and names it', {
+  sessions: [{ id: 'A', title: 'Tax <2026>' }],
+}, async (app) => {
+  await app.openSession('A');
+  app.state.knowledge = [{ name: 'prefs', title: 'My preferences' }];
+  for (const [container, button, dataset, question, url] of [
+    ['#sessions-list', '.session-del-btn', { del: 'A' }, /Tax &lt;2026&gt;/, 'DELETE /api/sessions/A'],
+    ['#skills-grid', '.del-skill-btn', { slug: 'reel-export' }, /reel-export/, 'DELETE /api/skills/reel-export'],
+    ['#knowledge-grid', '.del-know-btn', { name: 'prefs' }, /My preferences/, 'DELETE /api/knowledge/prefs'],
+  ]) {
+    await answer(app, app.clickIn(container, button, dataset), question, '#m-cancel');
+    await answer(app, app.clickIn(container, button, dataset), question, '#modal-close-btn');
+    assert.deepEqual(app.urls(/^DELETE/), [], `${button} must wait for a yes`);
+    await answer(app, app.clickIn(container, button, dataset), question, '#m-confirm');
+    assert.deepEqual(app.urls(/^DELETE/), [url]);
+    app.calls.length = 0;
+  }
+});
+
+appTest('removing an Ollama model asks first and names it', {
+  health: { ollama: { running: true, models: [{ name: 'qwen3.5:9b', size: 6e9 }], runningModels: [] } },
+}, async (app) => {
+  const remove = app.$('.del-ollama-btn');
+  remove.dataset.model = 'qwen3.5:9b';
+  app.$('#ollama-models-list').querySelectorAll = (sel) => (sel === '.del-ollama-btn' ? [remove] : []);
+  app.switchView('settings');
+  await until(() => remove.handlers.click, 'the settings page');
+  await answer(app, remove.click(), /qwen3\.5:9b/, '#m-cancel');
+  assert.deepEqual(app.urls(/^DELETE/), []);
+  await answer(app, remove.click(), /qwen3\.5:9b/, '#m-confirm');
+  assert.deepEqual(app.urls(/^DELETE/), ['DELETE /api/models/ollama/qwen3.5%3A9b']);
+});
+
+appTest('Regenerate and Edit ask only when later turns would be lost', {
+  sessions: [{ id: 'A', messages: threeTurns }],
+}, async (app) => {
+  await app.openSession('A');
+  const retry = (idx) => app.clickIn('#chat-messages', '.retry-turn-btn', { idx: String(idx) });
+  await answer(app, retry(1), /2 later turns/, '#m-cancel');
+  assert.deepEqual(app.urls(/truncate|run/), []);
+
+  app.$('#user-inline-edit-input').value = 'q2 but better';
+  const save = () => app.clickIn('#chat-messages', '.user-edit-save-btn', { idx: '2' });
+  app.state.editingMessageIndex = 2;
+  await answer(app, save(), /1 later turn[^s]/, '#m-cancel');
+  assert.equal(app.state.editingMessageIndex, 2, 'saying no must keep the edit open');
+  assert.equal(app.saved.get('A').messages.length, 6);
+
+  const last = retry(5);
+  const run = await until(() => app.runs[0], 'the last reply to regenerate without a question');
+  assert.equal(run.body.message, 'q3');
+  run.end();
+  await last;
+
+  app.saved.get('A').messages = threeTurns;
+  await app.openSession('A');
+  const pressed = retry(1);
+  await until(() => !app.$('#modal-backdrop').classList.contains('hidden'), 'the question');
+  app.$('#m-confirm').click();
+  const again = await until(() => app.runs[1], 'the confirmed run');
+  assert.equal(again.body.message, 'q1');
+  assert.equal(app.saved.get('A').messages.length, 0);
+  again.end();
+  await pressed;
 });

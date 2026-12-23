@@ -3177,6 +3177,12 @@ function renderSettingsView() {
 
   $('#ollama-models-list').querySelectorAll('.del-ollama-btn').forEach((b) => {
     b.addEventListener('click', async () => {
+      const yes = await confirmAction({
+        title: 'Remove this model?',
+        text: `${b.dataset.model} will be deleted from this Mac. To use it again you have to download it again.`,
+        confirmLabel: 'Remove',
+      });
+      if (!yes) return;
       await apiRequest(`/api/models/ollama/${encodeURIComponent(b.dataset.model)}`, { method: 'DELETE' });
       await refreshHealth();
       showToast(`Removed ${b.dataset.model}`);
@@ -3257,6 +3263,7 @@ function renderSettingsView() {
 
 // Modals
 let modalReturnFocusEl = null;
+let modalOnClose = null;
 let paletteReturnFocusEl = null;
 
 // While a dialog is open nothing behind it should be reachable by Tab, a screen
@@ -3310,6 +3317,42 @@ function closeModal() {
     modalReturnFocusEl.focus();
   }
   modalReturnFocusEl = null;
+  const onClose = modalOnClose;
+  modalOnClose = null;
+  onClose?.();
+}
+
+/** Ask before something that cannot be undone. Closing the dialog any other way means no. */
+function confirmAction({ title, text, confirmLabel }) {
+  return new Promise((resolve) => {
+    openModal(
+      title,
+      `
+    <p class="section-hint">${escapeHtml(text)}</p>
+    <div class="modal-footer">
+      <button type="button" class="secondary-btn" id="m-cancel">Cancel</button>
+      <button type="button" class="danger-btn" id="m-confirm">${escapeHtml(confirmLabel)}</button>
+    </div>`
+    );
+    modalOnClose = () => resolve(false);
+    $('#m-cancel').onclick = closeModal;
+    $('#m-confirm').onclick = () => {
+      resolve(true);
+      closeModal();
+    };
+    $('#m-cancel').focus();
+  });
+}
+
+/** Rewriting an earlier turn drops every turn after it, so say how many before doing it. */
+async function confirmLosingLaterTurns(userItem, confirmLabel) {
+  const later = state.displayedItems.filter((item) => item.type === 'user' && item.rawStartIndex > userItem.rawStartIndex).length;
+  if (later === 0) return true;
+  return confirmAction({
+    title: `${confirmLabel} from here?`,
+    text: `This removes the ${later} later ${later === 1 ? 'turn' : 'turns'} in this chat. It cannot be undone.`,
+    confirmLabel,
+  });
 }
 
 function openSkillModal(existing) {
@@ -4472,6 +4515,7 @@ function wireEvents() {
       const newText = ($('#user-inline-edit-input')?.value || '').trim();
       if (!newText) return;
       if (state.activeSession?.id && Number.isInteger(target?.rawStartIndex)) {
+        if (!(await confirmLosingLaterTurns(target, 'Edit & re-run'))) return;
         try {
           const trunc = await apiRequest(
             `/api/sessions/${encodeURIComponent(state.activeSession.id)}/truncate`,
@@ -4562,6 +4606,7 @@ function wireEvents() {
         }
       }
       if (userItem && state.activeSession?.id && Number.isInteger(userItem.rawStartIndex)) {
+        if (!(await confirmLosingLaterTurns(userItem, 'Regenerate'))) return;
         const cleanUserText = String(userItem.msg?.content || '').replace(/\n\n\[Attached files\][\s\S]*$/, '');
         try {
           const trunc = await apiRequest(
@@ -4654,6 +4699,13 @@ function wireEvents() {
     if (delBtn) {
       e.stopPropagation();
       const id = delBtn.dataset.del;
+      const chat = state.sessions.find((s) => s.id === id);
+      const yes = await confirmAction({
+        title: 'Delete this chat?',
+        text: `"${chat?.title || 'Untitled'}" and its messages will be deleted. This cannot be undone.`,
+        confirmLabel: 'Delete',
+      });
+      if (!yes) return;
       state.queuedMessages = state.queuedMessages.filter((message) => message.sessionId !== id);
       renderQueuedBar();
       await apiRequest(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -4706,6 +4758,12 @@ function wireEvents() {
     }
     const delBtn = e.target.closest('.del-skill-btn');
     if (delBtn) {
+      const yes = await confirmAction({
+        title: 'Delete this skill?',
+        text: `The skill "${delBtn.dataset.slug}" will be deleted. This cannot be undone.`,
+        confirmLabel: 'Delete',
+      });
+      if (!yes) return;
       await apiRequest(`/api/skills/${encodeURIComponent(delBtn.dataset.slug)}`, { method: 'DELETE' });
       await loadSkills();
       showToast(`Deleted skill ${delBtn.dataset.slug}`);
@@ -4721,6 +4779,13 @@ function wireEvents() {
     }
     const delBtn = e.target.closest('.del-know-btn');
     if (delBtn) {
+      const doc = state.knowledge.find((d) => d.name === delBtn.dataset.name);
+      const yes = await confirmAction({
+        title: 'Delete this knowledge doc?',
+        text: `"${doc?.title || delBtn.dataset.name}" will be deleted. This cannot be undone.`,
+        confirmLabel: 'Delete',
+      });
+      if (!yes) return;
       await apiRequest(`/api/knowledge/${encodeURIComponent(delBtn.dataset.name)}`, { method: 'DELETE' });
       await loadKnowledge();
       showToast(`Deleted knowledge doc ${delBtn.dataset.name}`);
