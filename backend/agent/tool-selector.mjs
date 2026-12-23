@@ -38,7 +38,7 @@ const COMPOSITION_RE = new RegExp(
 // …unless it has to be sent or saved somewhere, or built from something that must be looked up.
 const NEEDS_LOOKUP_RE =
   /\b(?:send|save|files?|notes\s+app|clipboard|copy|desktop|documents?|folder|latest|recent|today'?s|news|search|online|web)\b|\.\w{2,4}\b|https?:/i;
-const HOW_TO_RE = /^\s*(?:how\s+(?:do|does|did|can|could|should|would|to)|why\s+(?:do|does|did|is|are)|what\s+(?:makes?|should|would))\b/i;
+const HOW_TO_RE = /^\s*(?:(?:show|tell|teach)\s+me\s+)?(?:how\s+(?:do|does|did|can|could|should|would|to)|why\s+(?:do|does|did|is|are)|what\s+(?:makes?|should|would))\b/i;
 
 /** True when the request is purely to rewrite/summarize text the user pasted, not to act on files. */
 function isPureTextTransform(msg) {
@@ -69,6 +69,16 @@ const TASK_FALLBACK_TOOLS = {
   read: ['list_dir', 'read_file', 'search_files'],
   mutating: ['list_dir', 'read_file', 'search_files', 'write_file', 'edit_file', 'run_command'],
 };
+// For an order, or a question about the user's own things, that no group above recognised.
+// Without any tool the model can only say it has no access.
+const GENERAL_KIT = ['spotlight_search', 'list_dir', 'read_file', 'run_command'];
+// People have endless words for "delete", but few for what is on a computer, so look for those.
+const COMPUTER_THING_RE =
+  /\b(?:files?|folders?|director(?:y|ies)|screen\s?shots?|photos?|pictures?|images?|videos?|clips?|recordings?|documents?|docs?|spreadsheets?|slides?|pdfs?|downloads?|installers?|attachments?|backups?|desktop|trash|disk|drive|usb|apps?|programs?|process(?:es)?|browsers?|tabs|terminal|printers?|screen|wallpaper|keyboard|mouse|trackpad|speakers?|headphones|macs?|macbook|laptop|computer|python|node|homebrew|brew|git|docker|port\s+\d+|localhost|server|logins?|sign(?:ed)?\s+(?:me\s+)?(?:in|out))\b/i;
+const ABOUT_THINGS_RE = /^\s*(?:explain|describe|define|compare|what(?:'s|\s+is|\s+are|\s+does)\s+(?:an?|the\s+(?:difference|point|best|history))\b|(?:recommend|suggest)\b)/i;
+const ORDER_RE = /^\s*(?:(?:please|can\s+you|could\s+you|now)[,\s]+)*(?:get\s+rid|dig\s+(?:out|up)|fetch|print|swap|scan|install|uninstall|back\s*up)\b/im;
+const OWN_THINGS_RE =
+  /^\s*(?:what|which|where|when|is|are|do|does|did|have|has|how\s+(?:many|much|long|big|old))(?:'s)?\b.{0,80}\b(?:did\s+i|have\s+i|am\s+i|do\s+i\s+have|i\s+(?:\w{3,}ed|sent|wrote|made|took|got|bought)|my\s+(?!(?:rights?|options?|chances?|age|life|career|future)\b))/im;
 // Once any of these investigative tools is selected, the request is already actionable.
 const DISCOVERY_TOOLS = new Set([
   'list_dir',
@@ -261,7 +271,7 @@ const DOMAIN_TOOL_GROUPS = [
     // question; a bare mention used to drag three schedule schemas into every
     // turn that said "today", slowing local prefill for no reason.
     pattern:
-      /\b(?:schedule|timetable|agenda|calendar|meeting|appointment|class|workout|routine|timeblock|what'?s next|plan my day)\b|\b(?:do\s+i\s+have|have\s+i\s+got)\s+(?:on|planned|today|tomorrow|tonight)\b|\b(?:am\s+i\s+(?:free|busy|available)|how\s+busy\s+am\s+i)\b|\b(?:do\s+i\s+have|have\s+i\s+got|is\s+there|^)\s*(?:anything|plans|something)\b.{0,12}\b(?:on|planned|today|tonight|tomorrow)\b|\bmy\s+(?:day|week|weekend)\s+look|\b(?:daily|weekly)\s+(?:plan|schedule|routine|agenda|review|standup)\b|\b(?:add|remove|delete|move|cancel|reschedule)\b.{0,40}\b(?:block|session)\b|\b(?:today|tomorrow)\b.{0,30}\b(?:schedule|plan|agenda|blocks?|timetable)\b|\b(?:schedule|plan|agenda|blocks?|timetable)\b.{0,30}\b(?:today|tomorrow)\b/im,
+      /\b(?:schedule|timetable|agenda|calendar|meeting|appointment|class|workout|routine|timeblock|what'?s next|plan my day)\b|\b(?:do\s+i\s+have|have\s+i\s+got)\s+(?:on|planned|today|tomorrow|tonight)\b|\bwhat\s+am\s+i\s+doing\b|\b(?:am\s+i\s+(?:free|busy|available)|how\s+busy\s+am\s+i)\b|\b(?:do\s+i\s+have|have\s+i\s+got|is\s+there|^)\s*(?:anything|plans|something)\b.{0,12}\b(?:on|planned|today|tonight|tomorrow)\b|\bmy\s+(?:day|week|weekend)\s+look|\b(?:daily|weekly)\s+(?:plan|schedule|routine|agenda|review|standup)\b|\b(?:add|remove|delete|move|cancel|reschedule)\b.{0,40}\b(?:block|session)\b|\b(?:today|tomorrow)\b.{0,30}\b(?:schedule|plan|agenda|blocks?|timetable)\b|\b(?:schedule|plan|agenda|blocks?|timetable)\b.{0,30}\b(?:today|tomorrow)\b/im,
   },
   {
     tools: ['list_schedule_items', 'add_schedule_item'],
@@ -344,6 +354,12 @@ const DOMAIN_TOOL_GROUPS = [
   },
 ];
 
+function needsGeneralKit(orders) {
+  return orders
+    .split('\n')
+    .some((line) => ORDER_RE.test(line) || OWN_THINGS_RE.test(line) || (COMPUTER_THING_RE.test(line) && !ABOUT_THINGS_RE.test(line)));
+}
+
 /**
  * Select the optimal set of tool definitions for the current turn.
  * Cloud providers receive the full catalog; local Ollama models receive only tools relevant
@@ -418,6 +434,8 @@ export function selectToolsForTurn(
     for (const name of TASK_FALLBACK_TOOLS.mutating) selected.add(name);
   } else if (isTaskLike && !hasDiscoveryTool) {
     for (const name of TASK_FALLBACK_TOOLS.read) selected.add(name);
+  } else if (selected.size === 0 && needsGeneralKit(orders)) {
+    for (const name of GENERAL_KIT) selected.add(name);
   }
 
   return allTools.filter((tool) => selected.has(tool?.function?.name));
