@@ -82,3 +82,77 @@ test('the css palettes define the full accent and signal surface', () => {
     }
   }
 });
+
+// ---- Contrast (WCAG AA: 4.5:1 for text) ----
+
+const declarations = (block) =>
+  Object.fromEntries([...block.matchAll(/^\s*([\w-]+):\s*([^;]+);/gm)].map((m) => [m[1], m[2].trim()]));
+
+/** A theme's tokens as the browser sees them: its own on top of the :root defaults. */
+const tokensFor = (theme) => ({ ...declarations(paletteBlock('dark')), ...declarations(paletteBlock(theme)) });
+
+/** A token's color as [r, g, b], following var() references. */
+function colorOf(tokens, name) {
+  const value = tokens[name] ?? '';
+  const reference = value.match(/^var\((--[\w-]+)\)$/);
+  if (reference) return colorOf(tokens, reference[1]);
+  assert.match(value, /^#[0-9a-f]{6}$/i, `${name} must be a plain color`);
+  return [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
+}
+const mix = (top, bottom, share) => top.map((v, i) => v * share + bottom[i] * (1 - share));
+const luminance = (color) => {
+  const [r, g, b] = color.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+};
+
+test('text colors stay readable on every surface of every theme', () => {
+  const failures = [];
+  for (const theme of offeredThemes()) {
+    const tokens = tokensFor(theme);
+    const check = (label, text, background) => {
+      const ratio = contrast(text, background);
+      if (ratio < 4.5) failures.push(`${theme}: ${label} is ${ratio.toFixed(2)}`);
+    };
+    for (const surfaceName of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-elevated']) {
+      const surface = colorOf(tokens, surfaceName);
+      for (const name of ['--text-primary', '--text-secondary', '--text-muted', '--accent-2']) {
+        check(`${name} on ${surfaceName}`, colorOf(tokens, name), surface);
+      }
+      // Badges, pills and warnings put colored text on a tint of the same color.
+      for (const [textName, fillName] of [
+        ['--accent-text', '--accent'],
+        ['--green-text', '--signal-green'],
+        ['--amber-text', '--signal-amber'],
+        ['--red-text', '--signal-red'],
+      ]) {
+        const text = colorOf(tokens, textName);
+        check(`${textName} on ${surfaceName}`, text, surface);
+        check(`${textName} on its tint over ${surfaceName}`, text, mix(colorOf(tokens, fillName), surface, 0.16));
+      }
+    }
+    const white = [255, 255, 255];
+    const button = colorOf(tokens, '--btn-accent-bg');
+    const sheen = Number(styles.match(/color-mix\(in srgb, #ffffff (\d+)%, var\(--btn-accent-bg\)\)/)[1]) / 100;
+    check('white on the primary button', white, mix(white, button, sheen));
+    const stop = Number(styles.match(/color-mix\(in srgb, var\(--signal-red\) (\d+)%, #000000\)/)?.[1] ?? 100) / 100;
+    check('white on the stop button', white, mix(colorOf(tokens, '--signal-red'), [0, 0, 0], stop));
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('colored text uses the readable text tokens, not the fill colors', () => {
+  const raw = [...styles.matchAll(/[{;]\s*color: (?:#(?!fff)[0-9a-f]+|var\(--(?:accent|signal-\w+)\));/g)].map((m) => m[0].slice(1).trim());
+  assert.deepEqual(raw, []);
+});
+
+test('native controls follow the theme, and automatic light never leaks into a chosen one', () => {
+  const automatic = styles.match(/@media \(prefers-color-scheme: light\) \{\s*(html[^{]*) \{([^}]*)\}/);
+  assert.equal(automatic[1], 'html:not([data-theme])');
+  assert.deepEqual(declarations(automatic[2]), declarations(paletteBlock('light')), 'both light palettes must match');
+  assert.equal(tokensFor('light')['color-scheme'], 'light');
+  assert.equal(tokensFor('dark')['color-scheme'], 'dark');
+});
