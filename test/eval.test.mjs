@@ -44,7 +44,12 @@ test('a task that errors or runs out of time is a failure, not a crash', async (
     timeoutMs: 50,
     chatFn: ({ signal }) =>
       new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+        // Stands in for the open connection, which is what keeps Node running until the time limit.
+        const connection = setTimeout(() => {}, 5000);
+        signal.addEventListener('abort', () => {
+          clearTimeout(connection);
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        });
       }),
   });
   assert.equal(slow.results[0].pass, false);
