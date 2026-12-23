@@ -66,3 +66,31 @@ test('normal local builds keep the stable signing-identity path', async (t) => {
   assert.match(codesignCalls, /--sign FAKE-CI-IDENTITY /);
   assert.match(codesignCalls, /--options runtime/, 'hardened runtime flags apply to identity signing');
 });
+
+for (const [failure, tool, script] of [
+  ['does not compile', 'swiftc', 'echo "error: does not compile" >&2\nexit 1'],
+  // Only the last step, moving the finished app into place, fails.
+  ['cannot be moved into place', 'mv', 'case "$1 $2" in *-build.*/LocalGravity.app\\ *) exit 1;; esac\nexec /bin/mv "$@"'],
+]) test(`a build that ${failure} leaves the installed app as it was`, async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'lg-build-fail-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const bin = path.join(root, 'bin');
+  await fsp.mkdir(bin);
+  const compiles = 'while [ "$1" != "-o" ]; do shift; done\nprintf "#!/bin/sh\\n" > "$2"\nchmod +x "$2"';
+  for (const [name, body] of [['swiftc', compiles], ['codesign', 'exit 0'], [tool, script]]) {
+    await fsp.writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  }
+  const appBundle = path.join(root, 'apps', 'LocalGravity.app');
+  await fsp.mkdir(path.join(appBundle, 'Contents'), { recursive: true });
+  await fsp.writeFile(path.join(appBundle, 'Contents', 'working-version'), 'yes');
+
+  const result = spawnSync('bash', [path.join(repoRoot, 'scripts/build-app.sh')], {
+    cwd: repoRoot,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, APP_BUNDLE_OVERRIDE: appBundle, LOCALGRAVITY_ADHOC_SIGNING: '1' },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(path.join(appBundle, 'Contents', 'working-version'), 'utf8'), 'yes');
+  assert.deepEqual(await fsp.readdir(path.join(root, 'apps')), ['LocalGravity.app'], 'no half-built copy is left behind');
+});

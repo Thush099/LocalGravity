@@ -1,8 +1,16 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { LEARNED_FIXES_DOC, normalizeToolCall } from '../agent/self-improver.mjs';
-import { invalidateKnowledgeCache, listKnowledge, readKnowledge, saveKnowledge, searchKnowledge } from '../knowledge-engine.mjs';
+import { addLearnedRules, LEARNED_FIXES_DOC, normalizeToolCall, redactSecrets } from '../agent/self-improver.mjs';
+import {
+  invalidateKnowledgeCache,
+  isMemoryName,
+  listKnowledge,
+  readKnowledge,
+  saveKnowledge,
+  searchKnowledge,
+  updateMemory,
+} from '../knowledge-engine.mjs';
 import { assertHostResolvesPublic, assertPublicHttpUrl, readCappedText, safePublicFetch } from '../net-guard.mjs';
 import { invalidateSkillsCache, listSkills, readSkill, saveSkill } from '../skills-engine.mjs';
 import { getRuntimePaths } from '../state/paths.mjs';
@@ -470,7 +478,8 @@ export const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'save_knowledge',
-      description: 'Save or update a Knowledge Base document or MEMORY with persistent facts and preferences.',
+      description:
+        'Remember something for later chats. For a fact or preference about the user, use name MEMORY with one short line; it is added to what is saved. Any other name creates or replaces a document.',
       parameters: {
         type: 'object',
         properties: {
@@ -478,8 +487,9 @@ export const TOOL_DEFINITIONS = [
           title: { type: 'string' },
           tags: { type: 'array', items: { type: 'string' } },
           content: { type: 'string' },
+          remove: { type: 'string', description: 'MEMORY only: words from a saved line to forget or correct.' },
         },
-        required: ['name', 'title', 'content'],
+        required: ['name', 'content'],
       },
     },
   },
@@ -1435,33 +1445,8 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
         if (!mistake || !fix) {
           return { ok: false, output: 'Both "mistake" and "fix" are required for self_improve.' };
         }
-        const existing = await readKnowledge(LEARNED_FIXES_DOC, paths);
-        const prevLines = existing?.content
-          ? existing.content
-              .split('\n')
-              .map((l) => l.trim())
-              .filter((l) => l.startsWith('- '))
-          : [];
-        const newRule = `- **Avoid**: ${mistake} -> **Fix**: ${fix}`;
-        if (!prevLines.some((l) => l.toLowerCase() === newRule.toLowerCase())) {
-          prevLines.push(newRule);
-        }
-        const body = [
-          '# Autonomous Self-Learned Mistake Prevention Rules',
-          '',
-          'Automatically programmed from past tool errors, command recoveries, and output struggles:',
-          '',
-          ...prevLines.slice(-25),
-        ].join('\n');
-        await saveKnowledge(
-          {
-            name: LEARNED_FIXES_DOC,
-            title: 'Self-Learned Mistake Prevention & Recovery Rules',
-            tags: ['self-improvement', 'mistakes', 'auto-learned'],
-            content: body,
-          },
-          paths
-        );
+        const rule = redactSecrets(`**Avoid**: ${mistake} -> **Fix**: ${fix}`).replace(/\s+/g, ' ');
+        await addLearnedRules([rule], paths);
         let skillMsg = '';
         if (args.skill_name && args.skill_content) {
           const slug = String(args.skill_name)
@@ -1530,6 +1515,22 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
           : { ok: false, output: `Knowledge doc "${args.name}" not found.` };
       }
       case 'save_knowledge': {
+        if (isMemoryName(args.name)) {
+          const { added, removed, tooMany } = await updateMemory(args, paths);
+          if (tooMany) {
+            return { ok: false, output: `"${args.remove}" matches ${tooMany} saved lines. Use more words from the one line to remove.` };
+          }
+          if (!added.length && !removed.length) {
+            return args.remove
+              ? { ok: false, output: `Nothing in memory matches "${args.remove}".` }
+              : { ok: true, output: 'Already remembered; nothing to add.' };
+          }
+          const parts = [
+            added.length ? `Remembered: ${added.join('; ')}` : '',
+            removed.length ? `Forgot: ${removed.join('; ')}` : '',
+          ];
+          return { ok: true, output: parts.filter(Boolean).join('\n') };
+        }
         const saved = await saveKnowledge(args, paths);
         return { ok: true, output: `Saved knowledge doc "${saved.name}" to ${saved.path}` };
       }

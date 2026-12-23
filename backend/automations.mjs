@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { getRuntimePaths } from './state/paths.mjs';
-import { loadAutomations, saveAutomations } from './state/storage.mjs';
+import { loadAutomations, saveAutomations, withFileLock } from './state/storage.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -17,6 +17,15 @@ function escapeXml(str) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
+}
+
+function unescapeXml(str) {
+  return str
+    .replaceAll('&apos;', "'")
+    .replaceAll('&quot;', '"')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&amp;', '&');
 }
 
 const SAFE_AUTOMATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -31,6 +40,20 @@ export function isSafeAutomationId(id) {
 
 export function getCliRunnerPath() {
   return path.resolve(__dirname, 'cli-run.mjs');
+}
+
+/**
+ * The Node path to store in a launch agent. Homebrew runs Node from a folder named after its
+ * version and deletes that folder on upgrade, so use the link that leads there instead.
+ */
+export async function stableNodePath(
+  nodePath = process.execPath,
+  links = ['/opt/homebrew/bin/node', '/usr/local/bin/node']
+) {
+  for (const link of links) {
+    if ((await fs.realpath(link).catch(() => null)) === nodePath) return link;
+  }
+  return nodePath;
 }
 
 /**
@@ -104,43 +127,14 @@ async function launchctlUnload(plistPath) {
 }
 
 async function launchctlLoad(plistPath) {
-  await execFileAsync('launchctl', ['load', '-w', plistPath]);
+  // `launchctl load` exits with 0 even when it fails; only its message says so.
+  const { stderr } = await execFileAsync('launchctl', ['load', '-w', plistPath]);
+  const failure = /^Load failed.*$/m.exec(stderr);
+  if (failure) throw new Error(`macOS did not accept the schedule. ${failure[0]}`);
 }
 
-async function withAutomationsLock(paths, fn) {
-  await fs.mkdir(paths.root, { recursive: true });
-  const lockPath = `${paths.automationsFile}.lock`;
-  let handle = null;
-
-  for (let i = 0; i < 40; i++) {
-    try {
-      handle = await fs.open(lockPath, 'wx');
-      break;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      try {
-        const st = await fs.stat(lockPath);
-        if (Date.now() - st.mtimeMs > 15000) {
-          await fs.rm(lockPath, { force: true });
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      await new Promise((r) => setTimeout(r, 75));
-    }
-  }
-
-  if (!handle) {
-    throw new Error('Timed out waiting for the automations lock.');
-  }
-
-  try {
-    return await fn();
-  } finally {
-    await handle.close().catch(() => {});
-    await fs.rm(lockPath, { force: true }).catch(() => {});
-  }
+function withAutomationsLock(paths, fn) {
+  return withFileLock(paths.automationsFile, 'automations', fn);
 }
 
 async function updateAutomationRecordLocked(id, patchFn, paths) {
@@ -251,7 +245,7 @@ async function applyAutomationSchedule(
   const initialList = await loadAutomations(paths);
   const existing = initialList.find((a) => a.id === id);
   if (!existing) {
-    throw new Error(`Automation "${id}" not found.`);
+    throw Object.assign(new Error(`Automation "${id}" not found.`), { statusCode: 404 });
   }
 
   const label = `com.localgravity.${id}`;
@@ -285,6 +279,7 @@ async function applyAutomationSchedule(
     const plist = buildLaunchAgentPlist({
       id,
       label,
+      nodePath: await stableNodePath(),
       logDir,
       ...(schedulePayload.frequency === 'hourly'
         ? { intervalSeconds: 3600 }
@@ -324,6 +319,45 @@ async function applyAutomationSchedule(
     }
     throw err;
   }
+}
+
+// The arguments buildLaunchAgentPlist writes: Node, the runner script, --automation, the id.
+const PROGRAM_RE =
+  /(<key>ProgramArguments<\/key>\s*<array>\s*<string>)([^<]*)(<\/string>\s*<string>[^<]*\/cli-run\.mjs<\/string>\s*<string>--automation<\/string>\s*<string>)([^<]*)(<\/string>)/;
+
+/**
+ * Point scheduled automations at the current Node when the one they were created with is gone,
+ * for example after a Homebrew upgrade; launchd cannot start them and reports nothing. Changes
+ * only that path, and only in files this app wrote. Returns the repaired ids.
+ */
+export async function repairLaunchAgents(
+  paths = getRuntimePaths(),
+  { unload = launchctlUnload, load = launchctlLoad } = {}
+) {
+  return withAutomationsLock(paths, async () => {
+    const repaired = [];
+    for (const { id, schedule } of await loadAutomations(paths)) {
+      if (!schedule?.enabled || !isSafeAutomationId(id)) continue;
+      const plistPath = path.join(paths.launchAgentsDir, `com.localgravity.${id}.plist`);
+      const plist = await fs.readFile(plistPath, 'utf8').catch(() => '');
+      const program = PROGRAM_RE.exec(plist);
+      if (!program || program[4] !== id) continue;
+      const nodeIsGone = await fs.access(unescapeXml(program[2])).then(() => false, (err) => err.code === 'ENOENT');
+      if (!nodeIsGone) continue;
+
+      const nodePath = escapeXml(await stableNodePath());
+      await unload(plistPath);
+      try {
+        await fs.writeFile(plistPath, plist.replace(program[0], () => program[1] + nodePath + program.slice(3).join('')), 'utf8');
+        await load(plistPath);
+        repaired.push(id);
+      } catch {
+        // Keep the old file, so that the next start tries again.
+        await fs.writeFile(plistPath, plist, 'utf8').catch(() => {});
+      }
+    }
+    return repaired;
+  });
 }
 
 /**

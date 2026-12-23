@@ -1,5 +1,6 @@
 /**
  * Estimate token usage across conversation messages (~3.5 chars per token + image allowance).
+ * Saved reasoning is left out: no provider is ever sent it back.
  */
 export function estimateMessagesTokens(messages = []) {
   let total = 0;
@@ -7,9 +8,6 @@ export function estimateMessagesTokens(messages = []) {
     total += 8;
     if (typeof msg.content === 'string') {
       total += Math.ceil(msg.content.length / 3.5);
-    }
-    if (typeof msg.thinking === 'string') {
-      total += Math.ceil(msg.thinking.length / 3.5);
     }
     if (Array.isArray(msg.toolCalls)) {
       total += Math.ceil(JSON.stringify(msg.toolCalls).length / 3.5);
@@ -65,8 +63,7 @@ export function fitMessagesToBudget(messages, budgetTokens) {
   const result = { messages, trimmedTools: 0, trimmedUser: false };
   if (estimateMessagesTokens(messages) <= budgetTokens) return result;
 
-  // Earlier reasoning is never sent back to a local model, so it must not count.
-  const out = messages.map(({ thinking, ...rest }) => rest);
+  const out = [...messages];
   result.messages = out;
   const excessChars = () => Math.ceil((estimateMessagesTokens(out) - budgetTokens) * CHARS_PER_TOKEN);
   const lengthOf = (i) => String(out[i].content || '').length;
@@ -84,10 +81,15 @@ export function fitMessagesToBudget(messages, budgetTokens) {
   // An identical repeat call is blocked as a loop, so point at a smaller read instead.
   const advice = ' If you need the rest, read a smaller part, such as a line range.';
 
+  // Free a quarter of the window at a time. Freeing the exact excess changes an early message
+  // on every step, and Ollama then has to read everything after it again.
+  const stride = Math.max(1, Math.floor((budgetTokens * CHARS_PER_TOKEN) / 4));
+  let toFree = Math.ceil(excessChars() / stride) * stride;
   for (const i of tools.filter((idx) => idx < lastCall)) {
-    const excess = excessChars();
-    if (excess <= 0) return result;
-    if (shorten(i, Math.max(OLD_TOOL_FLOOR, lengthOf(i) - excess), advice)) result.trimmedTools += 1;
+    if (toFree <= 0) break;
+    const before = lengthOf(i);
+    if (shorten(i, Math.max(OLD_TOOL_FLOOR, before - toFree), advice)) result.trimmedTools += 1;
+    toFree -= before - lengthOf(i);
   }
 
   const newest = tools.filter((idx) => idx > lastCall);
@@ -115,7 +117,7 @@ export function fitMessagesToBudget(messages, budgetTokens) {
  * exists at a time. A pass whose summary would not strictly shrink the conversation is
  * discarded (null) — compaction must never inflate the context it is fixing.
  */
-async function compactPass(messages, keep, summarizeFn) {
+async function compactPass(messages, keep, summarizeFn, signal) {
   const systemMessages = messages.filter((m) => m.role === 'system');
   const nonSystem = messages.filter((m) => m.role !== 'system');
   if (nonSystem.length <= keep) return null;
@@ -128,6 +130,8 @@ async function compactPass(messages, keep, summarizeFn) {
 
   const older = nonSystem.slice(0, splitIdx);
   const recent = nonSystem.slice(splitIdx);
+  // Nothing new to fold: summarising a summary costs a model call and loses what it kept.
+  if (older.every((m) => m.isCompactionSummary)) return null;
 
   const transcript = older
     .map((m) => `[${m.role}${m.toolName ? `:${m.toolName}` : ''}] ${String(m.content || '').slice(0, 600)}`)
@@ -147,7 +151,8 @@ async function compactPass(messages, keep, summarizeFn) {
   if (typeof summarizeFn === 'function') {
     try {
       summary = await summarizeFn(transcript);
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       summary = '';
     }
   }
@@ -182,7 +187,7 @@ async function compactPass(messages, keep, summarizeFn) {
  */
 export async function compactConversation(
   messages,
-  { numCtx = 16384, force = false, summarizeFn, overheadTokens = 0 } = {}
+  { numCtx = 16384, force = false, summarizeFn, overheadTokens = 0, signal } = {}
 ) {
   const threshold = Math.floor((Number(numCtx) || 16384) * 0.7);
   const overhead = Math.max(0, Number(overheadTokens) || 0);
@@ -198,7 +203,7 @@ export async function compactConversation(
   let passes = 0;
   for (const keep of [4, 2]) {
     if (passes > 0 && currentTokens <= threshold) break;
-    const pass = await compactPass(current, keep, summarizeFn);
+    const pass = await compactPass(current, keep, summarizeFn, signal);
     if (!pass) break;
     current = pass.messages;
     currentTokens = estimateMessagesTokens(current) + overhead;

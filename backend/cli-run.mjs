@@ -7,14 +7,20 @@ import { recordAutomationFailure, runOutcome, updateAutomationRecord } from './a
 import { ensureOllamaRunning } from './providers/ollama.mjs';
 import { getRuntimePaths } from './state/paths.mjs';
 import { loadAutomations, loadConfig, saveSession } from './state/storage.mjs';
+import { escapeAppleScriptString } from './tools/macos-tool.mjs';
 
 const execFileAsync = promisify(execFile);
 
+/** Model text goes into a string literal: shorten it first, so an escape is never cut in half. */
+export function buildNotificationScript(title, message) {
+  const safeTitle = escapeAppleScriptString(String(title).slice(0, 80));
+  const safeMsg = escapeAppleScriptString(String(message).replace(/\s+/g, ' ').slice(0, 180));
+  return `display notification "${safeMsg}" with title "${safeTitle}"`;
+}
+
 async function notifyMac(title, message) {
-  const safeTitle = String(title).replaceAll('"', '\\"').slice(0, 80);
-  const safeMsg = String(message).replaceAll('"', '\\"').replace(/\s+/g, ' ').slice(0, 180);
   try {
-    await execFileAsync('osascript', ['-e', `display notification "${safeMsg}" with title "${safeTitle}"`]);
+    await execFileAsync('osascript', ['-e', buildNotificationScript(title, message)]);
   } catch {
     // Notifications are best-effort
   }

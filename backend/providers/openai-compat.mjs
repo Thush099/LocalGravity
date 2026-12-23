@@ -18,6 +18,9 @@ const CLOUD_STALL_DETAIL =
   'The provider sent nothing further and never closed the stream — the turn was stopped ' +
   'instead of hanging. Try again.';
 
+/** Context window of every hosted model below; the Settings value only describes local models. */
+export const CLOUD_CONTEXT_WINDOW = 128000;
+
 export const CLOUD_PRESETS = {
   openrouter: {
     id: 'openrouter',
@@ -66,8 +69,8 @@ export const CLOUD_PRESETS = {
     id: 'anthropic',
     label: 'Anthropic Claude (API Key)',
     baseUrl: 'https://api.anthropic.com',
-    defaultModel: 'claude-sonnet-4-20250514',
-    suggestedModels: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest'],
+    defaultModel: 'claude-sonnet-5-6',
+    suggestedModels: ['claude-sonnet-5-6', 'claude-haiku-5-5'],
   },
   custom: {
     id: 'custom',
@@ -182,6 +185,8 @@ export async function streamOpenAIChat({
     } catch {
       return;
     }
+
+    if (chunk.error) throw new Error(`Provider error: ${chunk.error.message || data}`);
 
     if (chunk.usage) {
       usage = {

@@ -1,21 +1,23 @@
 import os from 'node:os';
 import path from 'node:path';
 import { runInstantAction } from '../actions.mjs';
-import { ensureKnowledgeSeeded, listKnowledge, readKnowledge } from '../knowledge-engine.mjs';
+import { ensureKnowledgeSeeded, listKnowledge, readKnowledge, recallKnowledge } from '../knowledge-engine.mjs';
 import { streamAnthropicChat } from '../providers/anthropic.mjs';
 import { DEFAULT_OLLAMA_URL, streamOllamaChat } from '../providers/ollama.mjs';
-import { CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
-import { listSkills, syncStarterSkills } from '../skills-engine.mjs';
+import { CLOUD_CONTEXT_WINDOW, CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
+import { extractInlineThinking } from '../providers/tool-parser.mjs';
+import { listSkills, readSkill, syncStarterSkills } from '../skills-engine.mjs';
 import { getRepoPath, getRuntimePaths } from '../state/paths.mjs';
 import { saveConfig, saveSession } from '../state/storage.mjs';
 import { executeToolCall, evaluateToolSafety, generateToolPreview, TOOL_DEFINITIONS } from '../tools/registry.mjs';
 import { compactConversation, estimateMessagesTokens, estimateToolsTokens, fitMessagesToBudget } from './compactor.mjs';
-import { buildSystemPrompt } from './prompt.mjs';
+import { buildSystemPrompt, buildTurnContext, SKILL_STEPS_CHARS } from './prompt.mjs';
 import { selectRelevantSkills } from './skill-match.mjs';
 import { compactToolDefinitions, selectToolsForTurn } from './tool-selector.mjs';
 import { answerDirectSystemStatus, answerDirectWeather, answerDirectLargeFiles } from './direct-status.mjs';
-import { matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
+import { isHereListRequest, matchNamedHomeList, tryFastAnswer } from '../tools/fast-answer.mjs';
 import {
+  AUTO_LEARNED_SKILL,
   loadLearnedFixesExcerpt,
   normalizeToolCall,
   persistTurnLearnings,
@@ -24,8 +26,6 @@ import {
 } from './self-improver.mjs';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.heic', '.gif', '.tiff', '.bmp']);
-const DIRECT_DIRECTORY_LIST_RE =
-  /\bwhat(?:'s| is) in (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$)|\s+(?:just|only|please|show|list|tell)\b)|\bwhat files (?:are )?here\b|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) (?:in|of|inside) (?:this|the current|my) (?:folder|directory)(?=\s*(?:[?.!]|$))|\b(?:list|show)(?: me)? (?:the )?(?:top[- ]level )?(?:entries|files|folders|contents) here\b/i;
 const seededRoots = new Set();
 /** Tools whose arguments depend on the current time, so the prompt must state it. */
 const CLOCK_TOOLS = new Set(['set_reminder', 'list_schedule_items', 'add_schedule_item', 'daily_briefing']);
@@ -156,10 +156,25 @@ export function capToolOutput(rawContent, isRecent) {
   return `${content.slice(0, OLDER_TOOL_KEEP_HEAD)}\n... [earlier tool output truncated for speed]`;
 }
 
+/** The readable part of a reply that was cut short: no reasoning, no half-written tool call. */
+function readablePart(text) {
+  return extractInlineThinking(text).cleanedText.replace(/<(?:tool_call>|function=)[\s\S]*$/i, '').trim();
+}
+
 export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ollama') {
   const out = [{ role: 'system', content: systemPrompt }];
   const isAnthropic = provider === 'anthropic';
   let pendingToolImages = [];
+  let unanswered = new Map();
+
+  // Stop can leave calls without a result, and cloud providers then refuse the whole
+  // conversation, so every later message in that chat would fail.
+  const answerCancelledCalls = () => {
+    for (const [id, name] of unanswered) {
+      out.push({ role: 'tool', toolCallId: id, toolName: name, ok: false, content: 'Cancelled by the user.' });
+    }
+    unanswered = new Map();
+  };
 
   const flushImages = () => {
     if (!isAnthropic && pendingToolImages.length > 0) {
@@ -176,10 +191,15 @@ export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ol
   for (let idx = 0; idx < totalCount; idx++) {
     const msg = sessionMessages[idx];
     if (msg.role === 'system') continue;
+    // An empty reply says nothing, and Anthropic refuses a conversation that holds one.
+    if (msg.role === 'assistant' && !msg.toolCalls?.length && !String(msg.content || '').trim()) continue;
     if (msg.role !== 'tool') {
+      answerCancelledCalls();
       flushImages();
       out.push(msg);
+      unanswered = new Map((msg.toolCalls || []).map((tc) => [tc.id, tc.name]));
     } else {
+      unanswered.delete(msg.toolCallId);
       // Cap tool outputs before they reach the model: older ones aggressively (they only
       // need to stay recognisable), the most recent few generously but still bounded.
       const isRecentTool = idx >= totalCount - 4;
@@ -197,6 +217,7 @@ export function buildModelMessages(systemPrompt, sessionMessages, provider = 'ol
       out.push(toolMsg);
     }
   }
+  answerCancelledCalls();
   flushImages();
   return out;
 }
@@ -250,6 +271,8 @@ export async function runAgentTurn({
   }
 
   const provider = providerConfig.provider || 'ollama';
+  // The installed app's server runs from "/", so relative paths need a real starting point.
+  cwd ||= os.homedir();
 
   // Instant actions run deterministically on-device with no model round-trip, so the
   // common Mac lookups answer immediately instead of waiting on local inference.
@@ -289,7 +312,7 @@ export async function runAgentTurn({
     if (provider !== 'ollama' || attachments.length > 0) return null;
     const named = matchNamedHomeList(fullUserText);
     if (named) return path.join(os.homedir(), named.label);
-    if (DIRECT_DIRECTORY_LIST_RE.test(fullUserText)) return cwd || os.homedir();
+    if (isHereListRequest(fullUserText)) return cwd;
     return null;
   })();
 
@@ -333,13 +356,32 @@ export async function runAgentTurn({
 
   const activeChatFn = chatFn || resolveProviderChatFn(providerConfig);
   const safetyMode = providerConfig.safetyMode || 'ask';
-  const numCtx = Number(providerConfig.numCtx) || 8192;
+  // "custom" is usually a server on this Mac, so it keeps the window set in Settings.
+  const numCtx =
+    provider === 'ollama' || provider === 'custom' ? Number(providerConfig.numCtx) || 8192 : CLOUD_CONTEXT_WINDOW;
+  // No requestApproval here: a sub-agent's request would never reach the screen.
+  const toolContext = { paths, cwd, session, abortSignal, onEvent, providerConfig, isHeadless, allowAutoRun };
   const tracker = new TurnStruggleTracker();
   const executedToolResults = [];
   const pendingConfigSaves = [];
   let emptyOutputRetried = false;
 
+  /** Text of the reply being written right now, until the finished reply is saved. */
+  let writtenText = '';
+  const relay = (evt) => {
+    if (evt?.type === 'text_delta') writtenText += evt.text || '';
+    else if (evt?.type === 'response_reset') writtenText = '';
+    onEvent?.(evt);
+  };
+  /** Keep what the user already saw of a reply that will never be finished. */
+  const savePartialReply = () => {
+    const content = readablePart(writtenText);
+    writtenText = '';
+    if (content) session.messages.push({ role: 'assistant', content, stoppedEarly: true, createdAt: new Date().toISOString() });
+  };
+
   const finishCancelledTurn = async () => {
+    savePartialReply();
     session.updatedAt = new Date().toISOString();
     if (persistSession) {
       await saveSession(session, paths).catch((saveError) => {
@@ -358,25 +400,55 @@ export async function runAgentTurn({
     listSkills(paths),
     listKnowledge(paths),
     readKnowledge('MEMORY', paths),
-    loadLearnedFixesExcerpt(paths),
+    loadLearnedFixesExcerpt(paths, provider === 'ollama' ? 500 : 1000),
   ]);
 
-  const suggestedSkills = selectRelevantSkills(skills, fullUserText);
+  // The self-learned fixes already have their own place in the prompt.
+  const usableSkills = skills.filter((skill) => skill.slug !== AUTO_LEARNED_SKILL);
+  const suggestedSkills = selectRelevantSkills(usableSkills, fullUserText);
 
   const isLocalOllama = provider === 'ollama';
-  const selectedTools = selectToolsForTurn(TOOL_DEFINITIONS, {
+  // A small model rarely opens a skill it is only told about, so the steps of one the user
+  // taught go straight into the request. Cloud models can read any skill or note themselves.
+  const bestSkill =
+    selectRelevantSkills(usableSkills.filter((skill) => !skill.isStarter), fullUserText)[0] || suggestedSkills[0];
+  const taughtSkill =
+    isLocalOllama && bestSkill && !bestSkill.isStarter ? await readSkill(bestSkill.slug, paths) : null;
+  const fact = isLocalOllama ? await recallKnowledge(fullUserText, paths) : null;
+
+  let selectedTools = selectToolsForTurn(TOOL_DEFINITIONS, {
     provider,
-    userMessage: fullUserText,
+    // The skill's own description says what kind of work it is ("from my notes folder").
+    userMessage: taughtSkill ? `${fullUserText}\n${bestSkill.description}` : fullUserText,
     sessionMessages: session.messages,
     attachments,
     mode,
   });
+  if (isLocalOllama && bestSkill) {
+    const offered = new Set(selectedTools.map((tool) => tool.function.name));
+    const steps = taughtSkill?.content || '';
+    for (const word of steps.match(/\b[a-z]+(?:_[a-z]+)+\b/g) || []) offered.add(word);
+    if (steps.length > SKILL_STEPS_CHARS || (!taughtSkill && offered.size > 0)) offered.add('read_skill');
+    selectedTools = TOOL_DEFINITIONS.filter((tool) => offered.has(tool.function.name));
+  }
+  const turnContext = buildTurnContext({
+    skill: taughtSkill && { slug: bestSkill.slug, content: taughtSkill.content },
+    helper: isLocalOllama && !taughtSkill && selectedTools.length > 0 ? bestSkill : null,
+    fact,
+  });
+  const turnUserMessage = session.messages.findLast((message) => message.role === 'user');
+  if (taughtSkill) {
+    if (turnUserMessage) turnUserMessage.skillUsed = bestSkill.slug;
+    onEvent?.({ type: 'skill_used', slug: bestSkill.slug });
+  }
   const activeTools = isLocalOllama ? compactToolDefinitions(selectedTools) : selectedTools;
 
+  // Catalogues are only worth their tokens when the tool that opens them is on offer.
+  const canUse = (name) => !isLocalOllama || activeTools.some((tool) => tool.function.name === name);
   const systemPrompt = buildSystemPrompt({
-    skills,
-    suggestedSkills,
-    knowledgeDocs,
+    skills: canUse('read_skill') ? skills : [],
+    suggestedSkills: isLocalOllama ? [] : suggestedSkills,
+    knowledgeDocs: canUse('read_knowledge') ? knowledgeDocs : [],
     memoryContent: memoryDoc?.content || '',
     learnedFixesContent: learnedFixesExcerpt,
     repoPath: getRepoPath(),
@@ -401,6 +473,10 @@ export async function runAgentTurn({
     const modelMessages = buildModelMessages(systemPrompt, sessionMessages, provider);
     // Cloud models have far larger windows than the local setting describes.
     if (!isLocalOllama) return modelMessages;
+    if (turnContext) {
+      const at = modelMessages.indexOf(turnUserMessage);
+      if (at !== -1) modelMessages[at] = { ...turnUserMessage, content: `${turnUserMessage.content}\n\n${turnContext}` };
+    }
     const fitted = fitMessagesToBudget(modelMessages, numCtx - toolTokens - replyRoom);
     if (fitted.trimmedUser && !warnedAboutLongMessage) {
       warnedAboutLongMessage = true;
@@ -425,9 +501,10 @@ export async function runAgentTurn({
         tools: [],
         signal: abortSignal,
         onEvent: (evt) => {
-          if (evt?.type === 'text_delta') onEvent?.(evt);
+          if (evt?.type === 'text_delta' || evt?.type === 'response_reset') relay(evt);
         },
       });
+      writtenText = '';
       return String(response?.content || '').trim();
     } catch (err) {
       if (abortSignal?.aborted) throw err;
@@ -442,6 +519,7 @@ export async function runAgentTurn({
       const compacted = await compactConversation(session.messages, {
         numCtx,
         overheadTokens: systemTokens + toolsTokens,
+        signal: abortSignal,
         summarizeFn: async (transcript) => {
           const sumRes = await activeChatFn({
             messages: [
@@ -489,9 +567,10 @@ export async function runAgentTurn({
               })
             );
           }
-          onEvent?.(evt);
+          relay(evt);
         },
       });
+      writtenText = '';
 
       const rawToolCalls = Array.isArray(response.toolCalls) ? response.toolCalls : [];
       const normalizedCalls = rawToolCalls.map((tc) => {
@@ -599,6 +678,7 @@ export async function runAgentTurn({
             allowAutoRun,
             skillsDir: paths.skillsDir,
             knowledgeDir: paths.knowledgeDir,
+            cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
           }
         );
@@ -612,6 +692,11 @@ export async function runAgentTurn({
           ok: result.ok,
           output: result.output,
         });
+
+        // A call that Ask mode would stop to confirm is one that changes something.
+        if (result.ok && evaluateToolSafety({ name: tc.name, args: effectiveArgs }, { safetyMode: 'ask' }).decision === 'ask') {
+          tracker.recordStateChange(tc.name, effectiveArgs);
+        }
 
         const enrichedOutput =
           outcome.failed && outcome.hint
@@ -674,11 +759,7 @@ export async function runAgentTurn({
               const result = await executeToolCall(
                 { name: entry.tc.name, args: entry.effectiveArgs },
                 {
-                  paths,
-                  cwd,
-                  session,
-                  abortSignal,
-                  onEvent,
+                  ...toolContext,
                   onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: entry.tc.id, stream: 'stdout', text: chunk }),
                   onStderr: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: entry.tc.id, stream: 'stderr', text: chunk }),
                 }
@@ -754,6 +835,7 @@ export async function runAgentTurn({
             allowAutoRun,
             skillsDir: paths.skillsDir,
             knowledgeDir: paths.knowledgeDir,
+            cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
           }
         );
@@ -766,7 +848,7 @@ export async function runAgentTurn({
         }
 
         if (gate.decision === 'ask') {
-          const preview = gate.preview || (await generateToolPreview({ name: tc.name, args: effectiveArgs }));
+          const preview = gate.preview || (await generateToolPreview({ name: tc.name, args: effectiveArgs }, { cwd }));
           onEvent?.({
             type: 'approval_required',
             toolCallId: tc.id,
@@ -791,7 +873,7 @@ export async function runAgentTurn({
             effectiveArgs.command = decision.editedCommand.trim();
             const recheck = evaluateToolSafety(
               { name: tc.name, args: effectiveArgs },
-              { safetyMode: 'auto', isHeadless, allowAutoRun, skillsDir: paths.skillsDir, knowledgeDir: paths.knowledgeDir }
+              { safetyMode: 'auto', isHeadless, allowAutoRun, skillsDir: paths.skillsDir, knowledgeDir: paths.knowledgeDir, cwd }
             );
             if (recheck.decision === 'block') {
               const blockedMsg = `Blocked edited command: ${recheck.reason}`;
@@ -805,11 +887,7 @@ export async function runAgentTurn({
         const result = await executeToolCall(
           { name: tc.name, args: effectiveArgs },
           {
-            paths,
-            cwd,
-            session,
-            abortSignal,
-            onEvent,
+            ...toolContext,
             onStdout: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: tc.id, stream: 'stdout', text: chunk }),
             onStderr: (chunk) => onEvent?.({ type: 'tool_output', toolCallId: tc.id, stream: 'stderr', text: chunk }),
           }
@@ -850,6 +928,7 @@ export async function runAgentTurn({
       lesson: `Runtime error "${err.message}": verify model availability and tool arguments before execution.`,
     });
     await persistTurnLearnings({ tracker, userMessage, paths }).catch(() => {});
+    savePartialReply();
     session.messages.push({
       role: 'assistant',
       content: `> Error: ${err.message}`,

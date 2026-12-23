@@ -1,6 +1,8 @@
+import path from 'node:path';
 import { readKnowledge, saveKnowledge } from '../knowledge-engine.mjs';
 import { readSkill, saveSkill } from '../skills-engine.mjs';
 import { getRuntimePaths } from '../state/paths.mjs';
+import { withFileLock } from '../state/storage.mjs';
 
 export const LEARNED_FIXES_DOC = 'LEARNED_FIXES';
 export const AUTO_LEARNED_SKILL = 'self-learned-fixes';
@@ -386,6 +388,7 @@ function stableStringify(value) {
 export class TurnStruggleTracker {
   constructor() {
     this.callCounts = new Map();
+    this.changesMade = new Set();
     this.failedByTool = new Map();
     this.consecutiveFailures = new Map();
     this.struggles = [];
@@ -430,6 +433,19 @@ export class TurnStruggleTracker {
     return { isDuplicate: false, count };
   }
 
+  /**
+   * A change that worked makes earlier results stale, so the checks before it may run again
+   * (test, fix, test). Only a new change counts, which keeps a real loop blocked.
+   */
+  recordStateChange(name, args) {
+    const signature = `${name}:${stableStringify(args || {})}`;
+    if (this.changesMade.has(signature)) return;
+    this.changesMade.add(signature);
+    const own = this.callCounts.get(signature);
+    this.callCounts.clear();
+    if (own) this.callCounts.set(signature, own);
+  }
+
   recordToolOutcome({ name, args, ok, output }) {
     const outStr = String(output || '');
     const nonZeroExit = name === 'run_command' && /^Exit code:\s*(?!0\b)\d+/m.test(outStr);
@@ -443,14 +459,14 @@ export class TurnStruggleTracker {
         hint = `STOP: "${name}" has now failed ${failures} times in this turn. Do not retry variants of it—report the blocker to the user or take a completely different approach. ${hint}`;
       }
       const summary = outStr.split('\n').slice(0, 3).join(' ').slice(0, 180);
-      this.failedByTool.set(name, { args, summary, hint });
+      this.failedByTool.set(name, { args, summary, hint, kind: errorKind(outStr) });
       this.struggles.push({
         type: 'tool_failure',
         toolName: name,
         args,
         summary,
         hint,
-        lesson: `When using "${name}" (${JSON.stringify(args || {}).slice(0, 100)}), avoid error "${summary.slice(0, 100)}": ${hint}`,
+        lesson: `When using "${name}" (${JSON.stringify(args || {}).slice(0, 100)}), avoid ${errorKind(outStr)}: ${hint}`,
       });
       return { failed: true, hint };
     }
@@ -462,8 +478,8 @@ export class TurnStruggleTracker {
       this.failedByTool.delete(name);
       const fixLesson =
         name === 'run_command'
-          ? `Command recovery: "${prev.args?.command || ''}" failed (${prev.summary.slice(0, 80)}); working command was "${args?.command || ''}".`
-          : `Tool "${name}" recovery: after failure (${prev.summary.slice(0, 80)}), succeeded with args ${JSON.stringify(args || {}).slice(0, 120)}.`;
+          ? `Command recovery: "${prev.args?.command || ''}" failed (${prev.kind}); working command was "${args?.command || ''}".`
+          : `Tool "${name}" recovery: after ${prev.kind}, succeeded with args ${JSON.stringify(args || {}).slice(0, 120)}.`;
       this.recoveredFixes.push({
         toolName: name,
         failedArgs: prev.args,
@@ -521,17 +537,77 @@ export function synthesizeFallbackOutput({ thinking = '', toolResults = [] }) {
   return 'Task processed. Let me know if you would like me to adjust or run any follow-up steps.';
 }
 
+/** Rules the app wrote for itself, as opposed to ones the user (or the model, when told) added. */
+const AUTOMATIC_RULE_RE = /^- (?:When using "|Command recovery:|Tool "|Tool call "|Avoid calling "|Output recovery:)/;
+const MAX_AUTOMATIC_RULES = 25;
+const MAX_TAUGHT_RULES = 50;
+const MAX_RULE_CHARS = 380;
+
+/** Commands carry credentials, and learned rules are saved and sent to models: keep them out. */
+export function redactSecrets(text) {
+  return String(text || '')
+    .replace(/(authorization["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"']+/gi, '$1[hidden]')
+    .replace(/\b(bearer\s+)[\w.~+/=-]{6,}/gi, '$1[hidden]')
+    .replace(/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[hidden]@')
+    .replace(/((?:api[_-]?key|access[_-]?key|token|secret|passw(?:or)?d|pwd)["']?\s*[=:]\s*["']?)[^\s"'&]+/gi, '$1[hidden]')
+    .replace(/(--(?:api-key|token|secret|password|pass)\s+["']?)[^\s"']+/gi, '$1[hidden]')
+    .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abps]|AKIA|AIza)[-_\w]{10,}/g, '[hidden]');
+}
+
+/** Name the kind of error without quoting tool output: a page or file could plant text there. */
+function errorKind(output) {
+  const known = String(output || '').match(
+    /\bE[A-Z]{4,}\b|\bHTTP \d{3}\b|\bexit code: \d+|\bcommand not found\b|\bpermission denied\b|\btimed out\b|\bno such file or directory\b|\bnot found\b/i
+  );
+  return known ? known[0] : 'an error';
+}
+
+/** Add rules to LEARNED_FIXES, keeping everything else in the document as it is. */
+export async function addLearnedRules(rules, paths = getRuntimePaths()) {
+  return withFileLock(path.join(paths.knowledgeDir, `${LEARNED_FIXES_DOC}.md`), 'learned fixes', async () => {
+    const doc = await readKnowledge(LEARNED_FIXES_DOC, paths);
+    let lines = (doc?.content || '# Lessons learned\n\nFrom past mistakes and what fixed them:\n').split('\n');
+    const known = new Set(lines.map((line) => line.trim().toLowerCase()));
+    const added = rules.map((rule) => `- ${rule}`).filter((line) => !known.has(line.toLowerCase()));
+    if (added.length === 0) return [];
+    const lastRule = lines.findLastIndex((line) => line.startsWith('- '));
+    lines.splice(lastRule === -1 ? lines.length : lastRule + 1, 0, ...added);
+    for (const [isKind, max] of [
+      [(line) => AUTOMATIC_RULE_RE.test(line), MAX_AUTOMATIC_RULES],
+      [(line) => line.startsWith('- **Avoid**'), MAX_TAUGHT_RULES],
+    ]) {
+      let excess = lines.filter(isKind).length - max;
+      lines = lines.filter((line) => !(excess > 0 && isKind(line) && excess-- > 0));
+    }
+    await saveKnowledge(
+      {
+        name: LEARNED_FIXES_DOC,
+        title: doc?.title || 'Self-Learned Mistake Prevention & Recovery Rules',
+        tags: doc?.tags?.length ? doc.tags : ['self-improvement', 'mistakes', 'auto-learned'],
+        content: lines.join('\n'),
+      },
+      paths
+    );
+    return added.map((line) => line.slice(2));
+  });
+}
+
 /**
- * Load a compact excerpt of LEARNED_FIXES.md to inject into the system prompt.
+ * Load the learned rules worth sending to a model: taught ones first, then the newest automatic ones.
  */
-export async function loadLearnedFixesExcerpt(paths = getRuntimePaths()) {
+export async function loadLearnedFixesExcerpt(paths = getRuntimePaths(), maxChars = 1000) {
   const doc = await readKnowledge(LEARNED_FIXES_DOC, paths);
-  if (!doc?.content) return '';
-  const lines = doc.content
-    .split('\n')
-    .filter((l) => l.trim().startsWith('- '))
-    .slice(-12);
-  return lines.join('\n').slice(0, 1000);
+  const newestFirst = String(doc?.content || '').split('\n').filter((line) => line.startsWith('- ')).reverse();
+  const kept = [];
+  let used = 0;
+  for (const automatic of [false, true]) {
+    for (const line of newestFirst.filter((l) => AUTOMATIC_RULE_RE.test(l) === automatic)) {
+      if (used + line.length + 1 > maxChars) continue;
+      kept.push(line);
+      used += line.length + 1;
+    }
+  }
+  return kept.join('\n');
 }
 
 /**
@@ -547,54 +623,19 @@ export async function persistTurnLearnings({ tracker, userMessage = '', paths = 
     if (fix.lesson) candidateLessons.push(fix.lesson);
   }
   for (const s of tracker.struggles) {
+    // The app repairs these by itself, so there is nothing for the model to learn.
+    if (s.type === 'alias_repair') continue;
     if (s.lesson && candidateLessons.length < 4) {
       candidateLessons.push(s.lesson);
     }
   }
 
-  const uniqueNew = [...new Set(candidateLessons.map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean))];
+  const clean = (lesson) => redactSecrets(lesson).replace(/\s+/g, ' ').trim().slice(0, MAX_RULE_CHARS);
+  const uniqueNew = [...new Set(candidateLessons.map(clean).filter(Boolean))];
   if (uniqueNew.length === 0) {
     return { learnedCount: 0, lessons: [] };
   }
-
-  const existingDoc = await readKnowledge(LEARNED_FIXES_DOC, paths);
-  const existingLines = existingDoc?.content
-    ? existingDoc.content
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l.startsWith('- '))
-    : [];
-
-  const existingSet = new Set(existingLines.map((l) => l.toLowerCase()));
-  const addedLessons = [];
-
-  for (const lesson of uniqueNew) {
-    const bullet = `- ${lesson}`;
-    if (!existingSet.has(bullet.toLowerCase())) {
-      existingLines.push(bullet);
-      existingSet.add(bullet.toLowerCase());
-      addedLessons.push(lesson);
-    }
-  }
-
-  const cappedLines = existingLines.slice(-25);
-  const updatedBody = [
-    '# Autonomous Self-Learned Mistake Prevention Rules',
-    '',
-    'Automatically programmed from past tool errors, command recoveries, and output struggles so LocalGravity improves on every run:',
-    '',
-    ...cappedLines,
-  ].join('\n');
-
-  await saveKnowledge(
-    {
-      name: LEARNED_FIXES_DOC,
-      title: 'Self-Learned Mistake Prevention & Recovery Rules',
-      tags: ['self-improvement', 'mistakes', 'auto-learned'],
-      content: updatedBody,
-    },
-    paths
-  );
+  const addedLessons = await addLearnedRules(uniqueNew, paths);
 
   // If we have verified Broken -> Working command/tool recoveries, also program them into the self-learned-fixes skill
   if (tracker.recoveredFixes.length > 0) {
@@ -607,7 +648,7 @@ export async function persistTurnLearnings({ tracker, userMessage = '', paths = 
       : [];
     const skillSet = new Set(prevLines.map((l) => l.toLowerCase()));
     for (const fix of tracker.recoveredFixes) {
-      const bullet = `- ${fix.lesson}`;
+      const bullet = `- ${clean(fix.lesson)}`;
       if (!skillSet.has(bullet.toLowerCase())) {
         prevLines.push(bullet);
         skillSet.add(bullet.toLowerCase());

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { TOOL_DEFINITIONS } from '../backend/tools/registry.mjs';
 import { INSTANT_ACTION_IDS } from '../backend/actions.mjs';
+import { HUMAN_TOOL_META, permissionHintHtml } from '../ui/lib/tool-cards.js';
 
 /**
  * Guards against UI ↔ backend drift: the welcome-screen chips must match the
@@ -29,11 +30,9 @@ test('UI instant-action chips match the backend whitelist exactly', async () => 
   assert.deepEqual(uiIds.sort(), [...INSTANT_ACTION_IDS].sort());
 });
 
-test('every registry tool has a human-readable UI label', async () => {
-  const app = await readAppSource();
-  const block = extractBlock(app, 'const HUMAN_TOOL_META = {', '\n};');
-  const labeled = new Set([...block.matchAll(/^ {2}([a-z0-9_]+): \{/gm)].map((m) => m[1]));
-  assert.ok(labeled.size >= TOOL_DEFINITIONS.length, 'fewer labels parsed than registered tools');
+test('every registry tool has a human-readable UI label', () => {
+  const labeled = new Set(Object.keys(HUMAN_TOOL_META).filter((name) => HUMAN_TOOL_META[name].label));
+  assert.ok(labeled.size >= TOOL_DEFINITIONS.length, 'fewer labels than registered tools');
   const missing = TOOL_DEFINITIONS.map((t) => t.function.name).filter((name) => !labeled.has(name));
   assert.deepEqual(missing, [], `tools missing HUMAN_TOOL_META labels: ${missing.join(', ')}`);
 });
@@ -169,6 +168,85 @@ test('dashboard bottom half uses the responsive card grid', async () => {
   assert.ok(css.includes('.dash-runtime-card'), 'the runtime summary bar keeps its full-width treatment');
 });
 
+/** Buttons in a markup source whose visible content is only a symbol or an icon. */
+function symbolButtons(source) {
+  return [...source.matchAll(/<button\b((?:[^>$]|\$\{[^}]*\}|\$)*)>([\s\S]*?)<\/button>/g)].filter(([, , body]) => {
+    const text = body.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]*>/g, '');
+    const literals = [...text.matchAll(/\$\{([^}]*)\}/g)].flatMap(([, code]) => {
+      const strings = [...code.matchAll(/'([^']*)'/g)].map((m) => m[1]);
+      return strings.length ? strings : ['a computed label'];
+    });
+    return !/[a-z]/i.test(text.replace(/\$\{[^}]*\}/g, '').replace(/&\w+;/g, '') + literals.join(''));
+  });
+}
+
+test('every icon-only button has a spoken name', async () => {
+  // A symbol such as "×" or "☆" is read out in place of the title, so the title is not enough.
+  const sources = [await readIndexSource(), await readAppSource()];
+  const buttons = sources.flatMap(symbolButtons);
+  assert.ok(buttons.length > 10, 'the markup scan should find the icon buttons');
+  const unnamed = buttons.filter(([, attributes]) => !/aria-label(ledby)?=/.test(attributes)).map(([html]) => html);
+  assert.deepEqual(unnamed, []);
+});
+
+test('every form label belongs to a field, so clicking it works and it is read out', async () => {
+  const source = (await readIndexSource()) + (await readAppSource());
+  const loose = [...source.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label>/g)].filter(([, attributes, body]) => {
+    if (/<(input|select|textarea)\b/.test(body)) return false;
+    const id = attributes.match(/\bfor="([^"]+)"/)?.[1];
+    return !id || !source.includes(`id="${id}"`);
+  });
+  assert.deepEqual(loose.map(([html]) => html), []);
+});
+
+test('a dialog starts in its first field, not on the close button', async () => {
+  const app = await readAppSource();
+  const start = app.indexOf('function openModal(');
+  const body = app.slice(start, app.indexOf('\n}', start));
+  assert.match(body, /\(\$\('#modal-body'\)\.querySelector\(FIRST_FIELD\) \|\| \$\('#modal-close-btn'\)\)\?\.focus\(\)/);
+});
+
+test('a task in the sidebar opens from a real button, separate from its pin, rename and delete', async () => {
+  const app = await readAppSource();
+  const start = app.indexOf('function renderSessionItemHtml(');
+  const row = app.slice(start, app.indexOf('function renderSessionsList(', start));
+  assert.match(row, /<button type="button" class="session-title-wrap"/);
+  assert.ok(row.indexOf('</button>') < row.indexOf('session-pin-btn'), 'buttons must not be nested');
+});
+
+test('the briefing card carries the agenda, and late suggestions load below it', async () => {
+  const index = await readIndexSource();
+  const at = (marker) => {
+    assert.equal(index.split(marker).length, 2, `${marker} should appear exactly once`);
+    return index.indexOf(marker);
+  };
+  const briefing = at('dash-briefing-card');
+  const network = at('dash-network-card');
+  for (const id of ['id="dash-agenda"', 'id="dash-open-timetable"']) {
+    assert.ok(at(id) > briefing && at(id) < network, `${id} belongs in the briefing card`);
+  }
+  // Suggestions arrive about two seconds after the page. Above the hero they pushed it down.
+  assert.ok(at('id="dash-smart-assist"') > network, 'suggestions must not load above the hero cards');
+});
+
+test('the network card does not call two different amounts "this month"', async () => {
+  const app = await readAppSource();
+  const start = app.indexOf('function renderNetwork(');
+  const card = app.slice(start, app.indexOf('\n}', start));
+  // The ring only counts what macOS can trace to an app; the figures count all traffic.
+  assert.match(card, /centerLabel: usingMonth \? 'traced to apps' : 'open now'/);
+  assert.match(card, /macOS only shows apps with an open connection, so this is part of the total\./);
+  assert.match(card, /All Wi-Fi and Ethernet traffic/);
+  assert.match(card, /Last speed test/);
+});
+
+test('values that change every few seconds are not read out each time', async () => {
+  const index = await readIndexSource();
+  for (const id of ['dash-stats', 'monitor-updated']) {
+    assert.doesNotMatch(index.match(new RegExp(`<[^>]*id="${id}"[^>]*>`))[0], /aria-live/, id);
+  }
+});
+
 test('dashboard resource tiles render live waves and an actionable storage alert', async () => {
   const index = await readIndexSource();
   const app = await readAppSource();
@@ -225,8 +303,10 @@ test('a silent assistant turn renders an explanation instead of an empty bubble'
 
 test('permission denials offer a one-click route to Privacy settings', async () => {
   const app = await readAppSource();
-  assert.match(app, /permission-note/, 'the permission hint markup is missing');
-  assert.match(app, /data-privacy-pane/, 'the permission button target is missing');
+  const hint = permissionHintHtml({ status: 'fail', output: 'Operation not permitted' });
+  assert.match(hint, /permission-note/, 'the permission hint markup is missing');
+  assert.match(hint, /data-privacy-pane/, 'the permission button target is missing');
+  assert.match(app, /closest\('\[data-privacy-pane\]'\)/, 'the permission button is not wired');
   assert.match(app, /api\/system\/privacy-pane/, 'the privacy pane endpoint is not wired');
   const css = await fs.readFile(new URL('../ui/styles.css', import.meta.url), 'utf8');
   assert.match(css, /\.permission-note \{/, 'the permission hint style is missing');

@@ -87,7 +87,7 @@ function toAnthropicPayload(messages, tools) {
 export async function streamAnthropicChat({
   baseUrl = 'https://api.anthropic.com',
   apiKey,
-  model = 'claude-sonnet-4-20250514',
+  model = 'claude-sonnet-5-6',
   messages,
   tools,
   signal,
@@ -100,7 +100,8 @@ export async function streamAnthropicChat({
 
   const body = {
     model,
-    max_tokens: 4096,
+    // Thinking counts towards this too. Every Claude model still offered allows at least 64K.
+    max_tokens: 64000,
     stream: true,
     messages: payload.messages,
   };
@@ -125,6 +126,10 @@ export async function streamAnthropicChat({
 
   if (!res.ok) {
     const errText = await res.text();
+    if (res.status === 404 && errText.includes('not_found_error')) {
+      const current = /haiku/i.test(model) ? 'claude-haiku-5-5' : 'claude-sonnet-5-6';
+      throw new Error(`The Claude model "${model}" is no longer available. Choose ${current} from the model menu instead.`);
+    }
     throw new Error(`Anthropic error (${res.status}): ${errText}`);
   }
 
@@ -172,8 +177,13 @@ export async function streamAnthropicChat({
         const blk = blocks.get(evt.index);
         if (blk) blk.rawJson += evt.delta.partial_json;
       }
+    } else if (evtType === 'error') {
+      throw new Error(`Anthropic error: ${evt.error?.message || raw}`);
     } else if (evtType === 'message_delta') {
       if (evt.delta?.stop_reason === 'max_tokens') truncated = true;
+      if (evt.delta?.stop_reason === 'refusal') {
+        throw new Error('Claude declined this request. Try wording it differently, or choose another model.');
+      }
       if (evt.usage) usage = { completionTokens: evt.usage.output_tokens || 0 };
     }
   }, { idleTimeoutMs, stallDetail: CLOUD_STALL_DETAIL });

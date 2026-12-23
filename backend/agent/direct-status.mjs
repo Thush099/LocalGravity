@@ -13,6 +13,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { collectSystemMetrics } from '../system-monitor.mjs';
 import { weatherSummary } from '../daily-briefing.mjs';
+import { isPlainQuestion } from '../tools/fast-answer.mjs';
 
 const run = promisify(execFile);
 
@@ -22,6 +23,16 @@ const DIAGNOSTIC_RE =
 // "how do I find my IP" asks for instructions, not the value — leave those to the model.
 const HOW_TO_RE = /\bhow\s+(?:do|can|to|would|should|could)\b/i;
 
+// The words each kind of plain question may use, on top of the shared question words.
+const MAC_WORDS = 'mac computer machine laptop';
+const METRIC_WORDS =
+  `${MAC_WORDS} ram memory disk storage space battery uptime cpu processor much many free left remaining available usage used level percentage percent status charge long been up running open apps app programs program processes process top biggest largest hog hogs using eating hogging taking there`;
+const LOOKUP_WORDS =
+  `${MAC_WORDS} ip address local macos os version name device host hostname cpu processor chip core cores processors thread threads info spec specs count many number wifi wi-fi wireless network connected to am`;
+const WEATHER_WORDS =
+  'weather forecast temperature outside hot cold warm rain raining sunny today tonight like going to will area here';
+const LARGE_FILES_WORDS = `${MAC_WORDS} largest biggest top file files disk storage space usage use hog using taking eating hogging up`;
+
 /**
  * @param {string} message
  * @returns {'memory'|'disk'|'battery'|'uptime'|'processes'|'top_cpu'|'top_memory'|null} which metric a direct question asks for
@@ -30,6 +41,7 @@ export function detectSystemStatusMetric(message) {
   const t = String(message || '').toLowerCase().trim().replace(/[.!?]+$/, '');
   if (!t || t.length > 80) return null;
   if (DIAGNOSTIC_RE.test(t) || HOW_TO_RE.test(t)) return null;
+  if (!isPlainQuestion(t, METRIC_WORDS)) return null;
 
   const howMuch = /\bhow much\b/.test(t);
   const stateWord = /\b(free|left|remaining|available|usage|used|level|percentage|percent|status|charge|do i have)\b/.test(t);
@@ -63,19 +75,23 @@ export function detectSystemStatusMetric(message) {
   return null;
 }
 
-// Deterministic disk-usage lookup: "largest files" / "what's using my disk" runs the
-// bounded large-files scan directly instead of a slow model round-trip. Wrapped so a
-// scan/import failure never breaks the fast-path chain — it just falls to the model.
+/** True for a plain "largest files" / "what's using my disk" question. */
+export function detectLargeFilesQuery(message) {
+  const t = String(message || '').toLowerCase().trim().replace(/[.!?]+$/, '');
+  if (!t || t.length > 80) return false;
+  if (HOW_TO_RE.test(t) || !isPlainQuestion(t, LARGE_FILES_WORDS)) return false;
+  return (
+    /\b(?:largest|biggest|top)\s+files?\b/.test(t) ||
+    /\bwhat(?:'s| is|s)?\s+(?:using|taking|eating|hogging)\s+(?:up\s+)?(?:my\s+)?(?:disk|storage|space)\b/.test(t) ||
+    /\b(?:disk|storage|space)\s+(?:usage|use|hog)\b/.test(t)
+  );
+}
+
+// Runs the bounded large-files scan directly instead of a slow model round-trip. Wrapped so
+// a scan/import failure never breaks the fast-path chain — it just falls to the model.
 export async function answerDirectLargeFiles(message) {
   try {
-    const t = String(message || '').toLowerCase().trim().replace(/[.!?]+$/, '');
-    if (!t || t.length > 80) return null;
-    if (HOW_TO_RE.test(t)) return null;
-    const hit =
-      /\b(?:largest|biggest|top)\s+files?\b/.test(t) ||
-      /\bwhat(?:'s| is|s)?\s+(?:using|taking|eating|hogging)\s+(?:up\s+)?(?:my\s+)?(?:disk|storage|space)\b/.test(t) ||
-      /\b(?:disk|storage|space)\s+(?:usage|use|hog)\b/.test(t);
-    if (!hit) return null;
+    if (!detectLargeFilesQuery(message)) return null;
     const [os, path, fs, actions] = await Promise.all([
       import('node:os'), import('node:path'), import('node:fs/promises'), import('../actions.mjs'),
     ]);
@@ -94,7 +110,9 @@ export async function answerDirectLargeFiles(message) {
 }
 
 // Single-value system lookups answered on demand (each one command, no model).
-export function detectOnDemandLookup(t) {
+export function detectOnDemandLookup(message) {
+  const t = String(message || '').toLowerCase().trim();
+  if (!isPlainQuestion(t, LOOKUP_WORDS)) return null;
   if (/\b(?:my|local|this)\s+(?:ip|ip\s+address)\b/.test(t)) return 'ip';
   if (/\b(?:macos|mac\s+os|os)\s+version\b/.test(t)) return 'os_version';
   if (/\b(?:computer|machine|device|host)\s*name\b/.test(t) || /\bhostname\b/.test(t)) return 'computer_name';
@@ -230,7 +248,8 @@ export function detectWeatherQuery(message) {
   if (!t || t.length > 80) return null;
   if (DIAGNOSTIC_RE.test(t)) return null;
   if (SYSTEM_WORD_RE.test(t)) return null;
-  if (!WEATHER_RE.test(t)) return null;
+  if (/^do i need (?:a|an|my) (?:umbrella|jacket)(?: today| outside)?$/.test(t)) return 'weather';
+  if (!WEATHER_RE.test(t) || !isPlainQuestion(t, WEATHER_WORDS)) return null;
   if (PLACE_RE.test(t)) return null;
   return 'weather';
 }

@@ -12,7 +12,7 @@ import { setAppForeground } from './tools/macos-tool.mjs';
 import { compactConversation } from './agent/compactor.mjs';
 import { tryFastAnswer } from './tools/fast-answer.mjs';
 import { runAgentTurn } from './agent/loop.mjs';
-import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
+import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, repairLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
 import { networkUsageSummary, perAppUsage, recordNetworkSample, totalInterfaceBytes } from './network-monitor.mjs';
 import {
@@ -29,6 +29,7 @@ import {
   listKnowledge,
   readKnowledge,
   resetLearnedFixes,
+  sanitizeKnowledgeName,
   saveKnowledge,
   searchKnowledge,
 } from './knowledge-engine.mjs';
@@ -56,6 +57,7 @@ import {
   refreshSkillFromUrl,
   listSkills,
   readSkill,
+  sanitizeSkillSlug,
   saveSkill,
   syncStarterSkills,
 } from './skills-engine.mjs';
@@ -303,10 +305,23 @@ async function readJsonBody(req, limitBytes = 4 * 1024 * 1024) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
+  let body = null;
   try {
-    return JSON.parse(raw);
-  } catch {
-    const err = new Error('Request body is not valid JSON');
+    body = JSON.parse(raw);
+  } catch {}
+  if (body === null || typeof body !== 'object') {
+    const err = new Error('Request body is not a valid JSON object');
+    err.statusCode = 400;
+    throw err;
+  }
+  return body;
+}
+
+/** Check a name from a request, so that a bad one is the caller's mistake, not a server failure. */
+function requestName(sanitize, name) {
+  try {
+    return sanitize(name);
+  } catch (err) {
     err.statusCode = 400;
     throw err;
   }
@@ -399,9 +414,24 @@ export function createAgentServer({
   pullOllamaModelFn = pullOllamaModel,
   runAgentTurnFn = runAgentTurn,
   gatherBriefingFn = null,
+  collectMetricsFn = collectSystemMetrics,
+  runSettleMs = 3000,
 } = {}) {
   const token = authToken || process.env.AUTH_TOKEN || crypto.randomBytes(32).toString('hex');
   const activeRuns = new Map();
+  /** Stop a run and wait, within reason, until it has saved the chat for the last time. */
+  const stopRun = async (runState, reason) => {
+    runState.abortController.abort();
+    resolveRunApprovals(runState, reason);
+    let timer;
+    await Promise.race([
+      runState.donePromise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, runSettleMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  };
   const modelWarmups = new Map();
   const modelWarmupControllers = new Map();
   const modelWarmupStatuses = new Map();
@@ -409,12 +439,14 @@ export function createAgentServer({
   let cachedMetricsAt = 0;
   let inFlightMetrics = null;
   const briefingCacheFile = path.join(paths.root, 'briefing-cache.json');
+  const networkStateFile = path.join(paths.root, 'network-usage.json');
   let inFlightBriefing = null;
   let cachedBriefing = null;
   let cachedBriefingAt = 0;
   let lastSpeedMbps = null;
   const metricsHistory = [];
   let lastMemoryReclaimAt = 0;
+  let lastWarmupAt = 0;
   const previewArtifacts = new Map();
   let activeSpeakProc = null;
   const stopSpeaking = () => {
@@ -446,6 +478,26 @@ export function createAgentServer({
     }
   };
 
+  // monthBytes is all Wi-Fi and Ethernet traffic counted since countedSince; tracedBytes is
+  // the part that could be matched to an app, of which monthApps lists the largest.
+  const currentNetworkUsage = async () => {
+    const usage = await networkUsageSummary({ stateFile: networkStateFile });
+    return {
+      month: usage.month,
+      monthBytes: usage.monthTotal,
+      tracedBytes: usage.tracedTotal,
+      untracedBytes: usage.untracedTotal,
+      countedSince: usage.countedSince,
+      todayBytes: usage.dayTotal,
+      monthApps: usage.apps.slice(0, 12),
+      history: usage.history,
+    };
+  };
+
+  // The totals are one small file read, so a cached briefing need not show yesterday's "today".
+  const withCurrentUsage = async (briefing) =>
+    briefing?.network ? { ...briefing, network: { ...briefing.network, ...(await currentNetworkUsage()) } } : briefing;
+
   const defaultGatherBriefing = async () => {
     const appsPromise = perAppUsage({ limit: 12 });
     const fastAppsPromise = Promise.race([
@@ -458,12 +510,12 @@ export function createAgentServer({
       weatherSummary().catch(() => ({ ok: false, error: 'Weather unavailable.' })),
       fastAppsPromise,
       totalInterfaceBytes().catch(() => 0),
-      networkUsageSummary().catch(() => ({})),
+      currentNetworkUsage(),
     ]);
     const initialApps =
       appsResult.ok && appsResult.apps?.length
         ? appsResult.apps
-        : (usage.apps || []).slice(0, 12);
+        : usage.monthApps;
     const result = {
       news: (news.items || []).map((i) => ({ title: i.title, source: i.source, link: i.link })),
       email: {
@@ -478,15 +530,8 @@ export function createAgentServer({
         : { ok: false, error: weather.error || 'Weather unavailable.' },
       network: {
         topApps: initialApps.map((a) => ({ name: a.name, total: a.total })),
-        // Month-to-date per-app totals, accumulated from counter deltas while the app
-        // runs. Unlike topApps (cumulative since each process started) these are safe
-        // to label "this month".
-        monthApps: (usage.apps || []).slice(0, 12).map((a) => ({ name: a.name, total: a.total })),
         sinceBootBytes: sinceBoot,
-        monthBytes: usage.monthTotal || 0,
-        todayBytes: usage.dayTotal || 0,
-        month: usage.month,
-        history: usage.history || {},
+        ...usage,
         lastSpeedMbps,
       },
       updatedAt: new Date().toISOString(),
@@ -525,7 +570,7 @@ export function createAgentServer({
     // /api/system/metrics. Collect once if that cache is still empty so a fresh launch
     // surfaces RAM pressure instead of silently skipping the suggestion.
     if (!cachedMetrics) {
-      await collectSystemMetrics()
+      await collectMetricsFn()
         .then((m) => {
           if (m) {
             cachedMetrics = m;
@@ -538,12 +583,13 @@ export function createAgentServer({
     // raises the folder-permission dialog at launch, before the user asked for
     // anything. The agent reads the folder only when a turn actually needs it.
     const storageFreePercent = storageFreePercentFromMetrics(cachedMetrics);
-    const [diskStat, scheduleEntries, dismissed] = await Promise.all([
+    const [diskStat, scheduleEntries, dismissed, network] = await Promise.all([
       storageFreePercent !== null
         ? Promise.resolve(null)
         : fs.statfs(os.homedir()).catch(() => null),
       loadSchedule(paths).catch(() => []),
       loadDismissed(paths).catch(() => ({})),
+      currentNetworkUsage(),
     ]);
 
     const resolvedStorageFreePercent =
@@ -557,11 +603,8 @@ export function createAgentServer({
       downloadsCount: null,
       emailCount: cachedBriefing?.email?.ok ? Number(cachedBriefing.email.count ?? 0) : null,
       scheduledToday: entriesForDate(scheduleEntries).length,
-      monthNetworkGB:
-        cachedBriefing?.network?.monthBytes != null
-          ? Number(cachedBriefing.network.monthBytes) / 1024 ** 3
-          : null,
-      topApp: (cachedBriefing?.network?.monthApps || []).find((a) => Number(a?.total) > 0) || null,
+      monthNetworkGB: network.monthBytes / 1024 ** 3,
+      topApp: network.monthApps.find((a) => a.total > 0) || null,
       memoryUsedPercent: cachedMetrics?.memory?.usedPercent ?? null,
       swapUsedGB:
         cachedMetrics?.memory?.swap?.usedBytes != null
@@ -733,16 +776,17 @@ export function createAgentServer({
         const now = Date.now();
         if (!cachedMetrics || now - cachedMetricsAt > 2000) {
           if (!inFlightMetrics) {
-            inFlightMetrics = collectSystemMetrics()
+            inFlightMetrics = collectMetricsFn({ slowMaxAgeMs: 30000 })
               .then((m) => {
                 cachedMetrics = m;
                 cachedMetricsAt = Date.now();
+                const storageFree = storageFreePercentFromMetrics(m);
                 metricsHistory.push({
                   t: m.timestamp,
                   cpu: m.cpu?.percent ?? null,
                   mem: m.memory?.usedPercent ?? null,
                   gpu: m.gpu?.utilizationPercent ?? null,
-                  disk: m.disks?.[0]?.usedPercent ?? null,
+                  disk: storageFree === null ? null : 100 - storageFree,
                   swapPct: m.memory?.swap?.usedPercent ?? 0,
                 });
                 if (metricsHistory.length > 60) metricsHistory.shift();
@@ -756,11 +800,13 @@ export function createAgentServer({
         }
         // Conservative idle memory-reclaim (rate-limited): under real pressure,
         // unload models that are only sitting in RAM so the system stops swapping.
-        // They reload lazily on the next local task; never fires mid-run.
+        // They reload lazily on the next local task; never fires mid-run. A warm-up means a
+        // prompt is being written, so leave that model alone for five minutes too.
         if (
           cachedMetrics &&
+          Date.now() - lastWarmupAt > 300000 &&
           shouldReclaimModelMemory({
-            hasActiveRun: activeRuns.size > 0,
+            hasActiveRun: activeRuns.size > 0 || modelWarmups.size > 0,
             swapUsedBytes: cachedMetrics.memory?.swap?.usedBytes ?? 0,
             ramUsedPercent: cachedMetrics.memory?.usedPercent ?? 0,
           }) &&
@@ -782,7 +828,7 @@ export function createAgentServer({
           if (!isFresh) {
             refreshBriefingNow().catch(() => {});
           }
-          sendJson(res, 200, { ok: true, briefing: cachedBriefing, stale: !isFresh });
+          sendJson(res, 200, { ok: true, briefing: await withCurrentUsage(cachedBriefing), stale: !isFresh });
           return;
         }
         const briefing = await refreshBriefingNow();
@@ -1048,7 +1094,8 @@ export function createAgentServer({
 
         if (!action && req.method === 'PATCH') {
           const body = await readJsonBody(req);
-          const session = await loadSession(sessionId, paths);
+          // A running turn saves its own copy of the chat when it ends, so change that copy.
+          const session = activeRuns.get(sessionId)?.session || (await loadSession(sessionId, paths));
           if (!session) return sendJson(res, 404, { ok: false, error: 'Session not found' });
 
           if (typeof body.title === 'string' && body.title.trim()) {
@@ -1084,8 +1131,16 @@ export function createAgentServer({
         }
 
         if (!action && req.method === 'DELETE') {
+          const runState = activeRuns.get(sessionId);
+          if (runState) await stopRun(runState, 'The chat was deleted.');
           const deleted = await deleteSession(sessionId, paths);
+          // A turn too slow to stop in time saves the chat again; remove that copy as well.
+          runState?.donePromise.then(() => deleteSession(sessionId, paths));
           return sendJson(res, 200, { ok: true, deleted });
+        }
+
+        if ((action === 'truncate' || action === 'compact') && activeRuns.has(sessionId)) {
+          return sendJson(res, 409, { ok: false, error: 'This chat is still replying. Stop the reply first.' });
         }
 
         if (action === 'truncate' && req.method === 'POST') {
@@ -1143,10 +1198,8 @@ export function createAgentServer({
 
         if (action === 'cancel' && req.method === 'POST') {
           const runState = activeRuns.get(sessionId);
-          if (runState) {
-            runState.abortController.abort();
-            resolveRunApprovals(runState, 'Run cancelled by user.');
-          }
+          // The page reloads the chat on this answer, so the stopped reply must be saved by then.
+          if (runState) await stopRun(runState, 'Run cancelled by user.');
           return sendJson(res, 200, { ok: true });
         }
 
@@ -1257,7 +1310,7 @@ export function createAgentServer({
           const donePromise = new Promise((resolve) => {
             resolveDone = resolve;
           });
-          const runEntry = { abortController, approvals, donePromise };
+          const runEntry = { session, abortController, approvals, donePromise };
           activeRuns.set(sessionId, runEntry);
 
           // A request's 'close' fires when its body has been read, not when the client
@@ -1379,6 +1432,7 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/skills') {
         const body = await readJsonBody(req);
+        requestName(sanitizeSkillSlug, body.name);
         const saved = await saveSkill(body, paths);
         return sendJson(res, 200, { ok: true, saved });
       }
@@ -1396,7 +1450,7 @@ export function createAgentServer({
 
       const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
       if (skillMatch) {
-        const name = decodeURIComponent(skillMatch[1]);
+        const name = requestName(sanitizeSkillSlug, decodeURIComponent(skillMatch[1]));
         if (req.method === 'GET') {
           const skill = await readSkill(name, paths);
           if (!skill) return sendJson(res, 404, { ok: false, error: 'Skill not found' });
@@ -1422,6 +1476,7 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/knowledge') {
         const body = await readJsonBody(req);
+        requestName(sanitizeKnowledgeName, body.name);
         const saved = await saveKnowledge(body, paths);
         return sendJson(res, 200, { ok: true, saved });
       }
@@ -1488,7 +1543,7 @@ export function createAgentServer({
 
       const knowMatch = pathname.match(/^\/api\/knowledge\/([^/]+)$/);
       if (knowMatch) {
-        const name = decodeURIComponent(knowMatch[1]);
+        const name = requestName(sanitizeKnowledgeName, decodeURIComponent(knowMatch[1]));
         if (req.method === 'GET') {
           const doc = await readKnowledge(name, paths);
           if (!doc) return sendJson(res, 404, { ok: false, error: 'Knowledge doc not found' });
@@ -1564,6 +1619,12 @@ export function createAgentServer({
 
       if (req.method === 'POST' && pathname === '/api/models/config') {
         const body = await readJsonBody(req);
+        if (body.provider !== undefined && typeof body.provider !== 'string') {
+          return sendJson(res, 400, { ok: false, error: 'provider must be text.' });
+        }
+        if (body.numCtx !== undefined && !(Number(body.numCtx) > 0)) {
+          return sendJson(res, 400, { ok: false, error: 'numCtx must be a number above 0.' });
+        }
         const apiKeyPatch = Object.create(null);
         if (body.apiKeys && typeof body.apiKeys === 'object') {
           for (const [k, v] of Object.entries(body.apiKeys)) {
@@ -1650,6 +1711,7 @@ export function createAgentServer({
             )
             .catch(() => modelWarmupStatuses.set(cfg.model, 'failed'))
             .finally(() => {
+              lastWarmupAt = Date.now();
               if (modelWarmups.get(cfg.model) === warmup) {
                 modelWarmups.delete(cfg.model);
                 modelWarmupControllers.delete(cfg.model);
@@ -1792,11 +1854,11 @@ export function createAgentServer({
       // Delay initial nettop sampling slightly so app boot & UI stay instantaneous,
       // then accumulate interface deltas every 5 minutes in the background.
       networkWarmTimer = setTimeout(() => {
-        recordNetworkSample().catch(() => {});
+        recordNetworkSample({ stateFile: networkStateFile }).catch(() => {});
       }, 8000);
       networkWarmTimer.unref?.();
       networkSampleTimer = setInterval(() => {
-        recordNetworkSample().catch(() => {});
+        recordNetworkSample({ stateFile: networkStateFile }).catch(() => {});
       }, 5 * 60 * 1000);
       networkSampleTimer.unref?.();
       return { port: addr.port, authToken: token };
@@ -1874,10 +1936,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     process.exit(0);
   };
 
-  instance.start(Number(process.env.PORT) || 0).then(({ port }) => {
-    process.stdout.write(`READY:${port}\n`);
-    daemonSupervisor.start();
-  });
+  instance
+    .start(Number(process.env.PORT) || 0)
+    .catch((err) => {
+      // The host asks for the port it used last time. If it is taken, any free one will do.
+      if (err?.code !== 'EADDRINUSE') throw err;
+      return instance.start(0);
+    })
+    .then(
+      ({ port }) => {
+        process.stdout.write(`READY:${port}\n`);
+        daemonSupervisor.start();
+        repairLaunchAgents(runtimePaths).catch(() => {});
+      },
+      (err) => {
+        // The host waits for READY and shows this text when the process ends, so do not stay alive.
+        process.stderr.write(`LocalGravity could not start: ${err?.stack || err}\n`, () => process.exit(1));
+      }
+    );
 
   // Self-terminate cleanly if the parent macOS host crashes or exits unexpectedly
   const parentPid = Number(process.env.LOCALGRAVITY_PARENT_PID || 0);
