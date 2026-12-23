@@ -63,12 +63,26 @@ test('tools that change something ask, run in auto mode, and are refused in an u
     ['docker_op', { action: 'something-new' }],
     ['delegate_task', { task: 'x' }],
     ['download_media', { url: 'https://example.com/a' }],
-    // Sends the text to a service the user did not pick for this chat.
-    ['verify_task', { task: 'x', answer: 'y', provider: 'other' }],
   ]) {
     assert.equal(decisions(name, args), 'ask allow block allow', `${name} ${JSON.stringify(args)}`);
   }
   assert.equal(decisions('verify_task', { task: 'x', answer: 'y' }), 'allow allow block allow');
+});
+
+test('sending the task to a service this chat does not use always asks', async (t) => {
+  const { decisions } = await workspace(t);
+  const inChatOn = (provider, name, args) =>
+    Object.values(MODES)
+      .map((mode) => evaluateToolSafety({ name, args }, { ...mode, provider }).decision)
+      .join(' ');
+  for (const [name, args] of [['delegate_task', { task: 'x' }], ['verify_task', { task: 'x', answer: 'y' }]]) {
+    const own = name === 'delegate_task' ? 'ask allow block allow' : 'allow allow block allow';
+    assert.equal(inChatOn('ollama', name, { ...args, provider: 'anthropic' }), 'ask ask block block', name);
+    assert.equal(inChatOn('ollama', name, { ...args, provider: 'ollama' }), own, name);
+    assert.equal(inChatOn('ollama', name, args), own, name);
+    // Without knowing the chat's own service, a named one counts as different.
+    assert.equal(decisions(name, { ...args, provider: 'ollama' }), 'ask ask block block', name);
+  }
 });
 
 test('SQL that could change a database always asks', async (t) => {

@@ -680,6 +680,7 @@ export async function runAgentTurn({
             knowledgeDir: paths.knowledgeDir,
             cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
+            provider: providerConfig.provider || 'ollama',
           }
         );
         return gate.decision === 'allow';
@@ -827,7 +828,7 @@ export async function runAgentTurn({
           continue;
         }
 
-        const gate = evaluateToolSafety(
+        let gate = evaluateToolSafety(
           { name: tc.name, args: effectiveArgs },
           {
             safetyMode,
@@ -837,17 +838,12 @@ export async function runAgentTurn({
             knowledgeDir: paths.knowledgeDir,
             cwd,
             allowedReadCommands: providerConfig.allowedReadCommands || [],
+            provider: providerConfig.provider || 'ollama',
           }
         );
 
-        if (gate.decision === 'block') {
-          const blockedMsg = `Blocked by safety policy: ${gate.reason}`;
-          session.messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, ok: false, content: blockedMsg });
-          onEvent?.({ type: 'tool_result', toolCallId: tc.id, name: tc.name, ok: false, output: blockedMsg });
-          continue;
-        }
-
-        if (gate.decision === 'ask') {
+        let refusal = '';
+        while (gate.decision === 'ask' && !refusal) {
           const preview = gate.preview || (await generateToolPreview({ name: tc.name, args: effectiveArgs }, { cwd }));
           onEvent?.({
             type: 'approval_required',
@@ -862,26 +858,25 @@ export async function runAgentTurn({
             ? await requestApproval({ toolCallId: tc.id, name: tc.name, arguments: effectiveArgs, reason: gate.reason, preview })
             : { approved: false, reason: 'No interactive approval handler available.' };
 
+          const edited = tc.name === 'run_command' && typeof decision?.editedCommand === 'string' ? decision.editedCommand.trim() : '';
           if (!decision?.approved) {
-            const deniedMsg = `User denied ${tc.name}: ${decision?.reason || 'Cancelled by user.'}`;
-            session.messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, ok: false, content: deniedMsg });
-            onEvent?.({ type: 'tool_result', toolCallId: tc.id, name: tc.name, ok: false, output: deniedMsg });
-            continue;
-          }
-
-          if (tc.name === 'run_command' && typeof decision.editedCommand === 'string' && decision.editedCommand.trim()) {
-            effectiveArgs.command = decision.editedCommand.trim();
-            const recheck = evaluateToolSafety(
+            refusal = `User denied ${tc.name}: ${decision?.reason || 'Cancelled by user.'}`;
+          } else if (edited && edited !== String(effectiveArgs.command).trim()) {
+            effectiveArgs = { ...effectiveArgs, command: edited };
+            // The user wrote this one, so only what asks even in Auto mode asks again.
+            gate = evaluateToolSafety(
               { name: tc.name, args: effectiveArgs },
               { safetyMode: 'auto', isHeadless, allowAutoRun, skillsDir: paths.skillsDir, knowledgeDir: paths.knowledgeDir, cwd }
             );
-            if (recheck.decision === 'block') {
-              const blockedMsg = `Blocked edited command: ${recheck.reason}`;
-              session.messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, ok: false, content: blockedMsg });
-              onEvent?.({ type: 'tool_result', toolCallId: tc.id, name: tc.name, ok: false, output: blockedMsg });
-              continue;
-            }
+          } else {
+            break;
           }
+        }
+        if (gate.decision === 'block') refusal = `Blocked by safety policy: ${gate.reason}`;
+        if (refusal) {
+          session.messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, ok: false, content: refusal });
+          onEvent?.({ type: 'tool_result', toolCallId: tc.id, name: tc.name, ok: false, output: refusal });
+          continue;
         }
 
         const result = await executeToolCall(

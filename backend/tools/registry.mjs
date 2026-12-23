@@ -989,8 +989,13 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     return gateSensitive('This query can change the database or other files.', String(args.query || ''), isHeadless);
   }
 
-  // Checking an answer only reads, unless it is sent to a service this chat does not use.
-  if (name === 'verify_task' && !isHeadless && !args.provider) {
+  // A sub-agent on another service sends it the user's work, whatever the mode.
+  if ((name === 'delegate_task' || name === 'verify_task') && args.provider && args.provider !== context.provider) {
+    return gateSensitive(`This sends the task to another service: ${args.provider}.`, '', isHeadless);
+  }
+
+  // Checking an answer only reads.
+  if (name === 'verify_task' && !isHeadless) {
     return { decision: 'allow' };
   }
 
@@ -1002,7 +1007,7 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     if (classification.level === 'catastrophic' || classification.level === 'blocked') {
       return { decision: 'block', reason: classification.reason };
     }
-    if (classification.level === 'private') {
+    if (classification.level === 'private' || classification.level === 'unclear') {
       return gateSensitive(classification.reason, String(args.command || ''), isHeadless);
     }
     if (classification.level === 'readonly') {

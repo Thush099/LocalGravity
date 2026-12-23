@@ -208,61 +208,254 @@ const CATASTROPHIC_PATTERNS = [
 // broad delete cannot decay to a relative path that merely asks for approval.
 const HOME_VAR_RE = /^\$(?:HOME\b|\{HOME(?=[}:%#/^,:?=+~@-])[^}]*\})/;
 
-const DANGEROUS_ROOT_TARGET_RE = /^(?:\/+\*?|\.\.?|~\/*\*?|~\/\.\*|\$HOME\/*\*?|\$\{HOME\}\/*\*?|\/Users(?:\/\*|\/[A-Za-z0-9_.-]+)?\/*\*?|\/System\S*|\/Applications\S*|\/Library\S*)$/;
+// Folders inside home that are never deleted whole, or emptied.
+const MAIN_HOME_FOLDERS = [
+  'Desktop',
+  'Documents',
+  'Downloads',
+  'Library',
+  'Movies',
+  'Music',
+  'Pictures',
+  'Public',
+  'Applications',
+  // iCloud Drive and other synced folders.
+  'Library/Mobile Documents',
+  'Library/Mobile Documents/com~apple~CloudDocs',
+  'Library/CloudStorage',
+  'Library/Keychains',
+];
+// Refused with everything inside them, then refused only as a whole.
+const SYSTEM_TREE = /^\/(?:system|library|applications|bin|sbin|etc|private\/etc|usr(?!\/local(?:\/|$)))(?:\/|$)/;
+const SYSTEM_FOLDER = /^\/(?:users|volumes|private|private\/var|var|opt|opt\/homebrew|usr\/local|dev|cores|(?:users|volumes)\/[^/]+)$/;
+
+const WIPE_REASON =
+  'This would delete your home folder, one of its main folders, a whole disk or part of macOS, so it never runs. Name the items inside that should go.';
+const UNCLEAR_DELETE_REASON = 'What this would delete is not clear beforehand, so it asks every time.';
+const HOME_FOLDER_DELETE_REASON = 'This deletes a whole folder from your home folder, so it asks every time.';
+
+// Words that can come before the command that really runs.
+const COMMAND_PREFIX =
+  /^(?:env|command|exec|nohup|time|sudo|doas|builtin|noglob|nocorrect|nice|caffeinate|g?timeout|xargs|parallel|watch|then|do|else|elif|if|while|until|!|\{|\w+=.*)$/;
+const DELETER = /^(?:g?rm|srm)$/;
+const FINDER = /^g?find$/;
+const SHELL = /^(?:(?:ba|z|da|k)?sh|eval)$/;
+const RUNS_CODE = /^(?:trap|python[\d.]*|node|perl|ruby|php|osascript)$/;
+const MENTIONS_DELETE = /\brm\b|rmtree|rm_rf|rmSync|rmdir|unlink|removedirs/;
 
 /**
- * Resolve a delete target the way the shell would before the danger check. Without
- * this, `rm -rf /Users/me/../..` (which deletes /Users) or `rm -rf /usr/../..`
- * only decayed to "risky" and could be approved, while the same root spelled
- * directly is permanently blocked.
+ * Split a command line into everything that would run as a command of its own: joined parts,
+ * groups, substitutions and lines. `odd` marks a part whose words this cannot fully know.
+ * `before` is what came before it, where only `&&` and `|` depend on what ran before.
  */
-function canonicalDeleteTarget(token) {
-  let value = token;
-  if (value === '~' || value.startsWith('~/')) {
-    value = expandUserPath(value);
-  } else if (HOME_VAR_RE.test(value)) {
-    value = expandUserPath('~' + value.replace(HOME_VAR_RE, ''));
-  }
-  const absolute = path.isAbsolute(value) ? value : path.resolve(process.cwd(), value);
-  return path.resolve(absolute);
-}
-
-function isDangerousDeleteTarget(token) {
-  return DANGEROUS_ROOT_TARGET_RE.test(token) || DANGEROUS_ROOT_TARGET_RE.test(canonicalDeleteTarget(token));
-}
-
-function isCatastrophicTokenized(segmentTokens) {
-  if (segmentTokens.length === 0) return null;
-  const verb = path.basename(segmentTokens[0]);
-
-  if (verb === 'rm') {
-    const flags = segmentTokens.filter((t) => t.startsWith('-') && t !== '-');
-    const hasRecursiveOrForce = flags.some(
-      (f) => /^-[a-zA-Z]*[rRfF]/.test(f) || f === '--recursive' || f === '--force'
-    );
-    const targets = segmentTokens.slice(1).filter((t) => !t.startsWith('-'));
-    if (hasRecursiveOrForce && targets.some(isDangerousDeleteTarget)) {
-      return 'Catastrophic recursive deletion target is permanently blocked.';
+function splitEveryCommand(line) {
+  const parts = [];
+  const open = [];
+  let part;
+  let quote = '';
+  let last = '';
+  const start = (before) => parts.push((part = { text: '', before, odd: false }));
+  start('');
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    const previous = part.text ? last : '';
+    const atWordStart = !quote && (!previous || previous === ' ' || previous === '\t');
+    last = ch;
+    if (ch === '\\' && quote !== "'") {
+      const escaped = line[++i] ?? '';
+      if (escaped !== '\n') part.text += ch + escaped;
+    } else if (quote === "'" || quote === "$'") {
+      if (ch === "'") quote = '';
+      part.text += ch;
+    } else if (ch === '`' && open.at(-1)?.ch === '`') {
+      ({ part, quote } = open.pop());
+      last = '_';
+    } else if (ch === '`' || (line[i + 1] === '(' && (ch === '$' || (!quote && '<>='.includes(ch))))) {
+      // Whatever this turns into becomes part of the word around it.
+      Object.assign(part, { text: `${part.text}_`, odd: true });
+      open.push({ ch: ch === '`' ? ch : '(', part, quote });
+      quote = '';
+      if (ch !== '`') i++;
+      start(';');
+    } else if (quote) {
+      if (ch === '"') quote = '';
+      part.text += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch === "'" && previous === '$' ? "$'" : ch;
+      part.text += ch;
+    } else if (ch === '(') {
+      // Right after a word this is a wildcard option, as in `*(D)`, or `name()`.
+      part.odd ||= !atWordStart;
+      open.push({ ch, part: atWordStart ? null : part, quote });
+      start(';');
+    } else if (ch === ')') {
+      const group = open.pop();
+      quote = group?.quote ?? '';
+      if (group?.part && part.text.trim()) part = group.part;
+      else start(';');
+      last = '_';
+    } else if (ch === '#' && atWordStart) {
+      while (i + 1 < line.length && line[i + 1] !== '\n') i++;
+    } else if (ch === '<' || ch === '>') {
+      const redirect = /^[<>]+[&|!]?[ \t]*(?:"[^"]*"|'[^']*'|\\.|[^\s;|&()<>"'`\\])*/.exec(line.slice(i))[0];
+      i += redirect.length - 1;
+      part.text = `${/\d/.test(previous) ? part.text.replace(/(^|[ \t])\d$/, '$1') : part.text} `;
+      last = ' ';
+    } else if (';&|\n'.includes(ch)) {
+      const doubled = line[i + 1] === ch;
+      if (doubled) i++;
+      start(ch === '&' && doubled ? '&&' : ch === '|' && !doubled ? '|' : ';');
+    } else {
+      part.text += ch;
     }
   }
-
-  if (verb === 'find') {
-    const hasDelete = segmentTokens.includes('-delete') || /-(?:exec|execdir)\b/.test(segmentTokens.join(' ')) && segmentTokens.includes('rm');
-    const targets = segmentTokens.slice(1).filter((t) => !t.startsWith('-') && t !== '!' && t !== '(' && t !== ')');
-    if (hasDelete && targets.some(isDangerousDeleteTarget)) {
-      return 'Catastrophic find deletion on root/home is permanently blocked.';
-    }
-  }
-
-  return null;
+  if (quote || open.length > 0) for (const each of parts) each.odd = true;
+  return parts;
 }
 
-function splitCommandSegments(command) {
-  // Split roughly on shell separators so quoted/prefixed catastrophic rm/find patterns are inspected per command
-  return command
-    .split(/(?:&&|\|\||[;\n|]|`\s*|\$\(|\=\()/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+/** `a{b,c}` as `ab` and `ac`, or unchanged when that makes too many words. */
+function expandBraces(text) {
+  let words = [text];
+  while (words.length < 200) {
+    const next = words.flatMap((word) => {
+      const braces = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/.exec(word);
+      return braces ? braces[2].split(',').map((choice) => braces[1] + choice + braces[3]) : [word];
+    });
+    if (next.length === words.length) return words;
+    words = next;
+  }
+  return [text];
+}
+
+/** The words of one command as well as they can be known. `clear` says whether that is fully. */
+function readWords({ text, odd }, cwd) {
+  // Long words are left alone: each step of expandBraces reads the whole word again.
+  const expand = (word) => (word.length > 500 ? [word] : expandBraces(word));
+  // `{}` is only a name that find and xargs fill in.
+  const named = text.replaceAll('{}', '_');
+  const plain = /["'\\$]/.test(named) ? named : named.split(/[ \t]+/).flatMap(expand).join(' ');
+  const words = parsePlainWords(plain, cwd);
+  if (words) return { words, clear: !odd };
+  const guesses = tokenizeCommand(text).flatMap(expand);
+  return {
+    clear: false,
+    words: guesses.map((token) => {
+      const known = token.replace(/^~(?=\/|$)/, os.homedir()).replace(HOME_VAR_RE, os.homedir());
+      return { text: known, glob: known.search(/[*?[]/) };
+    }),
+  };
+}
+
+/** The folders and files one word of a delete stands for, or null when they are too many. */
+function deleteTargets(word, cwd) {
+  const absolute = path.isAbsolute(word.text) ? word.text : `${cwd}/${word.text}`;
+  const steps = absolute.replace(/\/+$/, '').split('/');
+  // `folder/*` empties the folder, which is as good as deleting it.
+  let isInside = absolute.endsWith('/');
+  while (word.glob !== -1 && /[*?[]/.test(steps.at(-1)) && !steps.at(-1).replace(/\[[^\]]*\]|[*?.]/g, '')) {
+    steps.pop();
+    isInside = true;
+  }
+  const base = steps.join('/') || '/';
+  const targets = word.glob !== -1 && /[*?[]/.test(base) ? expandWildcards(base) : [base];
+  return targets && targets.map((target) => ({ target, isInside }));
+}
+
+/** Judge one thing a delete would remove: 'wipe', 'main', 'homeFolder' or null. */
+function judgeTarget({ target, isInside }, { homes, mainFolders, session }) {
+  // Deleting a link leaves what it leads to alone, unless the path goes through it.
+  const goesThrough = isInside || /(?:^|\/)\.\.?$/.test(target);
+  const real = goesThrough ? realPath(target) : path.join(realPath(path.dirname(target)), path.basename(target));
+  const forms = [path.resolve(target), real].map((form) => form.toLowerCase());
+  if (forms.some((form) => SYSTEM_TREE.test(form) || SYSTEM_FOLDER.test(form))) return 'wipe';
+  if (forms.some((form) => form === '/' || homes.some((home) => home === form || home.startsWith(form + path.sep)))) return 'wipe';
+  if (forms.some((form) => mainFolders.includes(form))) return 'main';
+  const isInHome = forms.some((form) => homes.includes(path.dirname(form)));
+  const isSessionFolder = isInside && forms.some((form) => session.includes(form));
+  return isInHome && isFolder(target) && !isSessionFolder ? 'homeFolder' : null;
+}
+
+/**
+ * Judge every delete in a command line, wherever it hides: after a prefix such as `env`, in
+ * a group, or inside `sh -c`. Follows `cd`, and keeps every folder the line could be in when
+ * a `cd` might not take effect. Returns the reasons found.
+ */
+function judgeDeletes(line, startFolders, places, depth = 0) {
+  const found = new Set();
+  let possible = startFolders;
+  let now = startFolders;
+  let isLost = false;
+  for (const part of splitEveryCommand(line)) {
+    if (part.before !== '&&' && part.before !== '|') now = possible;
+    let { words, clear } = readWords(part, now[0] ?? startFolders[0]);
+    if (/\$\{?PWD/.test(part.text) && (now.length > 1 || isLost)) clear = false;
+    let name = path.basename(words[0]?.text || '');
+    if (COMMAND_PREFIX.test(name) || COMMAND_PREFIX.test(words[0]?.text || '')) {
+      // The words given to xargs come from somewhere else.
+      if (/^(?:xargs|parallel)$/.test(name)) clear = false;
+      const at = words.findIndex(({ text }) => [DELETER, FINDER, SHELL, RUNS_CODE].some((kind) => kind.test(path.basename(text))));
+      const moves = words.findIndex(({ text }) => /^(?:cd|pushd|popd)$/.test(text));
+      words = words.slice(Math.max(at === -1 ? moves : at, 0));
+      name = path.basename(words[0]?.text || '');
+    }
+    const args = words.slice(1);
+
+    if (name === 'cd' || name === 'pushd' || name === 'popd') {
+      const target = args[0] ?? { text: os.homedir(), glob: -1 };
+      const next = now.map((folder) => wordPaths(target, folder));
+      if (!clear || name === 'popd' || args.length > 1 || /^[-+]/.test(target.text) || next.includes(null)) isLost = true;
+      else now = [...new Set(next.flat().map((folder) => path.resolve(folder)))];
+      possible = [...new Set([...possible, ...now])];
+      if (possible.length > 50) return found.add('unclear');
+    } else if (SHELL.test(name) && depth < 5) {
+      const scripts = name === 'eval' ? [args.map(({ text }) => text).join(' ')] : args.map(({ text }) => text);
+      for (const script of scripts) {
+        for (const reason of judgeDeletes(script, now, places, depth + 1)) found.add(reason);
+      }
+      if ((part.before === '|' || !clear || isLost) && MENTIONS_DELETE.test(line)) found.add('unclear');
+    } else if (RUNS_CODE.test(name)) {
+      if (MENTIONS_DELETE.test(part.text)) found.add('unclear');
+    } else if (DELETER.test(name) || FINDER.test(name)) {
+      const flagsEnd = args.findIndex(({ text }) => text === '--');
+      let targets = args.filter(({ text }, i) => !text.startsWith('-') || (flagsEnd !== -1 && i > flagsEnd));
+      let isFiltered = false;
+      if (FINDER.test(name)) {
+        const texts = args.map(({ text }) => text);
+        const deletes = texts.includes('-delete') || (texts.some((text) => /^-(?:exec|ok)/.test(text)) && MENTIONS_DELETE.test(part.text));
+        if (!deletes) continue;
+        const from = texts.findIndex((text) => !/^-[HLPEXdsx]+$/.test(text));
+        const to = texts.findIndex((text, i) => i >= from && (/^[-(!]/.test(text) || text === '\\('));
+        targets = args.slice(Math.max(from, 0), to === -1 ? undefined : to);
+        if (targets.length === 0) targets = [{ text: '.', glob: -1 }];
+        // Looking for a name first makes this a clean-up rather than a wipe.
+        const nameAt = texts.findIndex((text) => /^-i?name$/.test(text));
+        const actsAt = texts.findIndex((text) => /^-(?:delete|exec|ok)/.test(text));
+        isFiltered =
+          nameAt !== -1 &&
+          nameAt < actsAt &&
+          (texts[nameAt + 1] || '').replace(/\[.*\]|[*?]/g, '').length > 1 &&
+          !texts.some((text) => /^(?:-o|-or|!|-not|,)$/.test(text));
+      }
+      if (!clear || targets.length === 0) found.add('unclear');
+      if (isLost && targets.some(({ text }) => !path.isAbsolute(text))) found.add('unclear');
+      for (const folder of now) {
+        for (const word of targets) {
+          // Each target is looked up on disk, so a very long list asks instead.
+          const each = places.left > 0 ? deleteTargets(word, folder) : null;
+          if (!each) found.add('unclear');
+          for (const target of each || []) {
+            if (places.left-- <= 0) {
+              found.add('unclear');
+              break;
+            }
+            const verdict = judgeTarget(target, places);
+            if (verdict) found.add(verdict === 'main' ? (isFiltered ? 'homeFolder' : 'wipe') : verdict);
+          }
+        }
+      }
+    }
+  }
+  return found;
 }
 
 /**
@@ -307,7 +500,14 @@ function splitPlainCommands(line) {
   return parts;
 }
 
-export const isFolder = (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
+/** Whether a path is a folder this app can see. */
+export function isFolder(target) {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Read a command line as a list of simple commands, each with its words and the folder it
@@ -767,8 +967,8 @@ const RESTRICTED_VERBS = {
 };
 
 /**
- * Classify a shell command: 'catastrophic' and 'blocked' never run, 'private' always asks,
- * 'risky' asks unless the user chose to auto-run, 'readonly' just runs. `cwd` is the folder
+ * Classify a shell command: 'catastrophic' and 'blocked' never run, 'private' and
+ * 'unclear' always ask, 'risky' asks unless the user chose to auto-run, 'readonly' just runs. `cwd` is the folder
  * the command would run in, `dataDir` the app's own data folder.
  */
 export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.homedir(), dataDir } = {}) {
@@ -784,13 +984,13 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
     }
   }
 
-  for (const segment of splitCommandSegments(raw)) {
-    const segTokens = tokenizeCommand(segment);
-    const catReason = isCatastrophicTokenized(segTokens);
-    if (catReason) {
-      return { level: 'catastrophic', reason: catReason };
-    }
-  }
+  const deletes = judgeDeletes(raw, [cwd], {
+    homes: bothForms(os.homedir()),
+    mainFolders: homeForms(MAIN_HOME_FOLDERS),
+    session: bothForms(cwd),
+    left: MAX_WILDCARD_PATHS,
+  });
+  if (deletes.has('wipe')) return { level: 'catastrophic', reason: WIPE_REASON };
 
   const { commands, sure } = parseCommands(raw, cwd) || {};
   const opening = commands?.filter(({ words }) => !NAMES_ONLY_VERBS.has(words[0].text));
@@ -802,6 +1002,8 @@ export function classifyCommand(command, extraAllowedVerbs = [], { cwd = os.home
   if (opened.includes('settings') || (opening?.length !== 0 && raw.toLowerCase().includes('.localgravity/config.json'))) {
     return { level: 'blocked', reason: SETTINGS_BLOCK_REASON };
   }
+  if (deletes.has('unclear')) return { level: 'unclear', reason: UNCLEAR_DELETE_REASON };
+  if (deletes.has('homeFolder')) return { level: 'unclear', reason: HOME_FOLDER_DELETE_REASON };
   if (!commands) {
     return { level: 'risky', reason: 'Shell chaining, redirection, expansion or substitution requires approval.' };
   }
