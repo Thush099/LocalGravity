@@ -21,6 +21,14 @@ export function sanitizeSkillSlug(name) {
 
 function stripQuotes(val) {
   const trimmed = val.trim();
+  if (/^".*"$/.test(trimmed)) {
+    // formatFrontmatter writes these with JSON.stringify, so undo its escapes too.
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      // Hand-written quotes that are not valid JSON: just take them off below.
+    }
+  }
   if (
     (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'"))
@@ -63,11 +71,22 @@ export function parseFrontmatter(markdown) {
   const [, rawHeader, body] = match;
   const meta = { name: '', title: '', description: '', triggers: [], tags: [], source: '' };
 
-  for (const line of rawHeader.split(/\r?\n/)) {
+  const headerLines = rawHeader.split(/\r?\n/);
+  for (let i = 0; i < headerLines.length; i += 1) {
+    const line = headerLines[i];
     const colon = line.indexOf(':');
-    if (colon === -1) continue;
+    if (colon === -1 || /^\s/.test(line)) continue;
     const key = line.slice(0, colon).trim().toLowerCase();
-    const val = line.slice(colon + 1).trim();
+    let val = line.slice(colon + 1).trim();
+    // Skills from other tools use YAML blocks: "description: >" or a "- item" list below the key.
+    if (val === '' || /^[>|][+-]?$/.test(val)) {
+      const block = [];
+      while (i + 1 < headerLines.length && /^(?:\s+\S|\s*-\s|\s*$)/.test(headerLines[i + 1])) block.push(headerLines[++i].trim());
+      const items = block.filter(Boolean);
+      val = val === '' && items.length > 0 && items.every((item) => item.startsWith('- '))
+        ? JSON.stringify(items.map((item) => stripQuotes(item.slice(2))))
+        : items.join(' ');
+    }
     if (key === 'name') meta.name = stripQuotes(val);
     else if (key === 'title') meta.title = stripQuotes(val);
     else if (key === 'description') meta.description = stripQuotes(val);
@@ -324,7 +343,7 @@ export async function listSkills(paths = getRuntimePaths()) {
       return {
         name: parsed.name || entry.name,
         slug: entry.name,
-        description: parsed.description || 'No description provided.',
+        description: (parsed.description || 'No description provided.').slice(0, 300),
         triggers: parsed.triggers,
         source: parsed.source || '',
         sourcePath: skillMdPath,
@@ -531,6 +550,11 @@ export async function importSkillFromUrl(
   }
   if (!parsed.body.trim()) {
     throw new Error(`No skill instructions found at ${url}`);
+  }
+
+  const existing = await readSkill(slug, paths);
+  if (existing && existing.meta.source !== url) {
+    throw new Error(`You already have a skill called "${slug}". Delete or rename it first, then import this one.`);
   }
 
   const firstProseLine = parsed.body
