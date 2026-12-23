@@ -238,6 +238,7 @@ test('undo_file_moves is treated as a mutating action for approval purposes', ()
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: false }).decision, 'ask');
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: true, allowAutoRun: false }).decision, 'block');
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: true, allowAutoRun: true }).decision, 'allow');
+});
 
 test('undo_file_moves drops a stale entry so the next undo reaches earlier moves', async (t) => {
   const home = await makeTmp(t);
@@ -262,5 +263,4 @@ test('undo_file_moves drops a stale entry so the next undo reaches earlier moves
   assert.match(secondUndo.output, /Undid 1 move/);
   assert.equal(await exists(first), true);
   assert.equal(await exists(firstMoved), false);
-});
 });
