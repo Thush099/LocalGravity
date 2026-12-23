@@ -10,6 +10,7 @@ import {
   formatMinutesUntil,
   isStorageLow,
   metricsPollDelay,
+  visibleSuggestions,
 } from '../ui/lib/dashboard.js';
 
 test('formatClockTime renders zero-padded 24-hour time', () => {
@@ -86,6 +87,18 @@ test('isStorageLow fires on low free space or a near-full volume', () => {
   // Missing disk → no warning
   assert.equal(isStorageLow(null), false);
   assert.equal(isStorageLow(undefined), false);
+});
+
+test('a low disk is announced once: the storage alert replaces its suggestion', () => {
+  const GB = 1024 ** 3;
+  const suggestions = [{ id: 'free-space' }, { id: 'free-ram' }];
+  const full = { availableBytes: 11 * GB, usedPercent: 95 };
+  const roomy = { availableBytes: 400 * GB, usedPercent: 40 };
+  assert.deepEqual(visibleSuggestions(suggestions, full).map((s) => s.id), ['free-ram']);
+  // Without the alert on screen the suggestion is the only notice, so it stays.
+  assert.deepEqual(visibleSuggestions(suggestions, roomy).map((s) => s.id), ['free-space', 'free-ram']);
+  assert.deepEqual(visibleSuggestions(suggestions, null).map((s) => s.id), ['free-space', 'free-ram']);
+  assert.deepEqual(visibleSuggestions(undefined, full), []);
 });
 
 test('metricsPollDelay eases off when backgrounded or hidden', () => {

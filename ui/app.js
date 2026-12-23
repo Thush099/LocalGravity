@@ -47,6 +47,7 @@ import {
   metricsPollDelay,
   nextEntryFrom,
   usageTone,
+  visibleSuggestions,
 } from './lib/dashboard.js';
 
 const SIDEBAR_STORAGE_KEY = 'lg-sidebar-collapsed';
@@ -867,7 +868,7 @@ const SUGGESTION_ICONS = {
 function renderSmartAssist() {
   const host = $('#dash-smart-assist');
   if (!host) return;
-  const items = state.suggestions || [];
+  const items = visibleSuggestions(state.suggestions, topDisk(state.metrics));
   if (items.length === 0) {
     host.classList.add('hidden');
     host.innerHTML = '';

@@ -47,6 +47,12 @@ export function isStorageLow(disk = null, { minFreeBytes = 25 * 1024 ** 3, maxUs
   return freeBytes < minFreeBytes || usedPercent >= maxUsedPercent;
 }
 
+/** A low disk already has its own alert with the same actions, so do not suggest it as well. */
+export function visibleSuggestions(suggestions, disk = null) {
+  const items = Array.isArray(suggestions) ? suggestions : [];
+  return isStorageLow(disk) ? items.filter((s) => s.id !== 'free-space') : items;
+}
+
 /**
  * How often to refresh live metrics. Live and responsive when the window is
  * focused and visible; ease off when it is backgrounded or hidden so the app is

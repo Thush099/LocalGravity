@@ -366,8 +366,6 @@
             </button>
           </header>
 
-          <div id="dash-smart-assist" class="smart-assist-strip hidden" role="region" aria-label="Smart Assist suggestions"></div>
-
           <div class="dash-hero">
             <div class="dash-card dash-briefing-card">
               <div class="dash-card-head">
@@ -386,7 +384,16 @@
                   <button id="dash-briefing-refresh" class="secondary-btn" type="button">Refresh</button>
                 </div>
               </div>
-              <div id="dash-briefing" class="dash-briefing">Loading…</div>
+              <div class="brief-layout">
+                <div id="dash-briefing" class="dash-briefing">Loading…</div>
+                <section class="brief-agenda" aria-labelledby="brief-agenda-title">
+                  <div class="brief-agenda-head">
+                    <h4 id="brief-agenda-title" class="brief-label">Today's agenda</h4>
+                    <button id="dash-open-timetable" class="link-btn" type="button">Open timetable</button>
+                  </div>
+                  <ul id="dash-agenda" class="agenda-list"></ul>
+                </section>
+              </div>
             </div>
             <div class="dash-card dash-network-card">
               <div class="dash-card-head">
@@ -407,6 +414,8 @@
               <div id="dash-network" class="dash-network">Loading…</div>
             </div>
           </div>
+
+          <div id="dash-smart-assist" class="smart-assist-strip hidden" role="region" aria-label="Smart Assist suggestions"></div>
 
           <div id="dash-stats" class="stat-grid" aria-live="polite">
             <div class="stat-tile" data-metric="cpu">
@@ -533,13 +542,6 @@
           </div>
 
           <div class="dash-grid">
-            <div class="dash-card">
-              <div class="dash-card-head">
-                <h3>Today's agenda</h3>
-                <button id="dash-open-timetable" class="secondary-btn" type="button">Open timetable</button>
-              </div>
-              <ul id="dash-agenda" class="agenda-list"></ul>
-            </div>
             <div class="dash-card">
               <div class="dash-card-head"><h3>Quick actions</h3></div>
               <div class="quick-action-grid">

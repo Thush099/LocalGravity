@@ -162,6 +162,13 @@ test('the total and its caption fit inside the ring', () => {
   }
 });
 
+test('the network legend names four apps and folds the rest into Other', () => {
+  const apps = [40, 25, 15, 10, 6, 4].map((total, i) => ({ name: `App ${i + 1}`, total }));
+  const { segments } = renderNetworkDonut(apps, { size: 132 });
+  assert.deepEqual(segments.map((s) => s.label), ['App 1', 'App 2', 'App 3', 'App 4', 'Other']);
+  assert.equal(segments.at(-1).bytes, 10, 'the folded apps still count');
+});
+
 test('no chart is drawn for a month without recorded traffic', () => {
   assert.equal(renderNetworkHistoryChart({}, { month: '2026-12' }), '');
   assert.equal(renderNetworkHistoryChart({ '2026-11-30': 500 }, { month: '2026-12' }), '');

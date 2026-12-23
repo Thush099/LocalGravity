@@ -3631,6 +3631,15 @@ button, input, textarea, select {
   box-shadow: var(--card-sheen);
 }
 
+/* The least each card needs once filled, so the page below does not jump while they load. */
+.dash-briefing-card {
+  min-height: 340px;
+}
+
+.dash-network-card {
+  min-height: 292px;
+}
+
 .stat-top {
   display: flex;
   align-items: baseline;
@@ -3758,21 +3767,17 @@ button, input, textarea, select {
   background: var(--signal-red);
 }
 
+/* Three compact cards: one row when they fit, otherwise the last one fills its own row. */
 .dash-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 16px;
-  align-items: start;
 }
 
 .dash-grid > .dash-card {
+  flex: 1 1 320px;
+  min-width: 0;
   margin-bottom: 0;
-}
-
-/* Mac snapshot + Local AI runtime are both compact status cards. Share the last
-   row instead of leaving one card alone beside an empty half-row. */
-.dash-grid > .dash-runtime-card {
-  grid-column: auto;
 }
 
 /* The Today hero: briefing + network, front and center on open. The briefing is wider;
@@ -3782,6 +3787,10 @@ button, input, textarea, select {
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   gap: 16px;
   margin-bottom: 16px;
+}
+
+.dash-hero > .dash-card {
+  margin-bottom: 0;
 }
 
 /* The sidebar takes about 240px, so the cards run out of room well before the window does. */
@@ -3858,22 +3867,63 @@ button, input, textarea, select {
   font-size: 9px;
 }
 
-.dash-briefing {
-  margin-top: 4px;
+/* News on the left; email, weather and the agenda share the right column. The two
+   wrappers inside only group markup, so the columns themselves are the grid items. */
+.brief-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
+  column-gap: 20px;
 }
 
+.dash-briefing,
 .brief-cols {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 20px;
+  display: contents;
+}
+
+.brief-col:first-child {
+  grid-row: 1 / span 2;
+}
+
+.brief-agenda {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.brief-agenda-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.brief-agenda .agenda-list {
+  gap: 6px;
+}
+
+.brief-agenda .agenda-item {
+  padding: 7px 10px;
 }
 
 .brief-label {
+  margin: 0 0 8px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--text-muted);
-  margin-bottom: 8px;
+}
+
+.link-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
 }
 
 .brief-list {

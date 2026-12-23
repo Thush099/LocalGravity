@@ -169,6 +169,21 @@ test('dashboard bottom half uses the responsive card grid', async () => {
   assert.ok(css.includes('.dash-runtime-card'), 'the runtime summary bar keeps its full-width treatment');
 });
 
+test('the briefing card carries the agenda, and late suggestions load below it', async () => {
+  const index = await readIndexSource();
+  const at = (marker) => {
+    assert.equal(index.split(marker).length, 2, `${marker} should appear exactly once`);
+    return index.indexOf(marker);
+  };
+  const briefing = at('dash-briefing-card');
+  const network = at('dash-network-card');
+  for (const id of ['id="dash-agenda"', 'id="dash-open-timetable"']) {
+    assert.ok(at(id) > briefing && at(id) < network, `${id} belongs in the briefing card`);
+  }
+  // Suggestions arrive about two seconds after the page. Above the hero they pushed it down.
+  assert.ok(at('id="dash-smart-assist"') > network, 'suggestions must not load above the hero cards');
+});
+
 test('dashboard resource tiles render live waves and an actionable storage alert', async () => {
   const index = await readIndexSource();
   const app = await readAppSource();

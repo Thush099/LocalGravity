@@ -381,7 +381,7 @@ export function renderNetworkDonut(apps = [], { size = 176, centerLabel = 'this 
   // Fold the long tail so the legend reads as a few meaningful rows instead of a wall of
   // 0% slivers: keep apps that are at least ~1.5% of the month, up to a sane cap.
   const significant = list.filter((a) => a.bytes / Math.max(1, total) >= 0.015);
-  const shownMain = significant.slice(0, 6);
+  const shownMain = significant.slice(0, 4);
   const rest = list.filter((a) => !shownMain.includes(a));
   const shown = rest.length
     ? [...shownMain, { name: 'Other', bytes: rest.reduce((sum, a) => sum + a.bytes, 0), muted: true }]
