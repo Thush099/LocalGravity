@@ -174,3 +174,10 @@ test('a smaller model is suggested only while memory is tight', () => {
   assert.equal(find({ memoryUsedPercent: 55, swapUsedGB: 0.2 }), undefined);
   assert.equal(find({ memoryUsedPercent: 93, lighterModel: null }), undefined);
 });
+
+test('Low Power Mode is named as a reason for slow local answers', () => {
+  const find = (state) => suggestActions(state).find((s) => s.id === 'low-power');
+  assert.match(find({ lowPowerMode: true }).title, /Low Power Mode/);
+  assert.equal(find({ lowPowerMode: false }), undefined);
+  assert.equal(find({}), undefined);
+});

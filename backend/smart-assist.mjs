@@ -75,6 +75,7 @@ export function suggestActions(state = {}) {
     memoryUsedPercent = null,
     swapUsedGB = null,
     lighterModel = null,
+    lowPowerMode = false,
   } = state;
   const out = [];
 
@@ -97,6 +98,15 @@ export function suggestActions(state = {}) {
         actionLabel: 'Review storage',
       }));
     }
+  }
+
+  // macOS slows the chip down to save battery, and a local model feels it most.
+  if (lowPowerMode) {
+    out.push(suggestion({
+      id: 'low-power', kind: 'insight', tone: 'info', priority: 90,
+      title: 'Low Power Mode slows the local AI',
+      detail: 'Turn it off in System Settings > Battery for faster answers.',
+    }));
   }
 
   // Memory pressure slows everything down — especially the local AI model, which

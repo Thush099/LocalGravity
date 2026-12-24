@@ -830,6 +830,7 @@ const SUGGESTION_ICONS = {
   'wrap-up': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.6 8.6 0 1 0 20 14.4Z" /></svg>`,
   'network-insight': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
   'data-hog': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
+  'low-power': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="15" height="9" rx="2"/><path d="M21 11v3M6.5 11v3"/></svg>`,
   'free-ram': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" /></svg>`,
   'lighter-model': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" /></svg>`,
 };
@@ -2051,7 +2052,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
 
   const elapsedSec = Math.max(0, Math.floor((Date.now() - state.runStartedAt) / 1000));
   const liveStatusHtml = item.isStreaming
-    ? `<div class="live-status-line"><span class="pulse-dot" aria-hidden="true"></span><span id="live-status-phase" aria-live="polite">${phaseLabel}</span> (<span id="live-elapsed-seconds">${elapsedSec}</span>s)...</div>`
+    ? `<div class="live-status-line"><span class="pulse-dot" aria-hidden="true"></span><span id="live-status-phase" aria-live="polite">${phaseLabel}</span><span><span id="live-elapsed-seconds">${elapsedSec}</span> s</span></div>`
     : '';
 
   return `

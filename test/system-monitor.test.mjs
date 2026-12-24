@@ -247,12 +247,23 @@ test('a polled snapshot reuses recent disk and battery readings, a single one ne
   };
   const polled = { slowMaxAgeMs: 30000 };
 
-  assert.deepEqual((await snapshot(polled)).slow, ['df', 'pmset']);
+  assert.deepEqual((await snapshot(polled)).slow, ['df', 'pmset', 'pmset']);
   dfWorks = true;
   assert.deepEqual((await snapshot(polled)).slow, ['df'], 'a failed reading is tried again');
   const reused = await snapshot(polled);
   assert.deepEqual(reused.slow, []);
   assert.equal(reused.disks[0].usedPercent, 40);
   assert.ok(started.length <= 4, `a repeated poll starts few processes: ${started}`);
-  assert.deepEqual((await snapshot()).slow, ['df', 'pmset'], 'a direct question gets a fresh answer');
+  assert.deepEqual((await snapshot()).slow, ['df', 'pmset', 'pmset'], 'a direct question gets a fresh answer');
+});
+
+test('Low Power Mode is read from the power settings', async () => {
+  const withSettings = async (settings) => {
+    const run = async (bin, args) => ({ ok: true, stdout: bin.endsWith('/pmset') && args.length === 1 ? settings : '' });
+    return (await collectSystemMetrics({ run, sampleMs: 0 })).lowPowerMode;
+  };
+  assert.equal(await withSettings(' sleep                1\n lowpowermode         1\n'), true);
+  assert.equal(await withSettings(' powermode            1\n'), true);
+  assert.equal(await withSettings(' lowpowermode         0\n powermode            2\n'), false);
+  assert.equal(await withSettings(''), false);
 });

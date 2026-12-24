@@ -610,9 +610,10 @@ export function createAgentServer({
           ? Number(cachedMetrics.memory.swap.usedBytes) / 1024 ** 3
           : null,
     };
-    if (isMemoryTight(snap)) {
-      const cfg = await loadConfig(paths).catch(() => ({}));
-      if (cfg.provider === 'ollama') {
+    const cfg = await loadConfig(paths).catch(() => ({}));
+    if (cfg.provider === 'ollama') {
+      snap.lowPowerMode = Boolean(cachedMetrics?.lowPowerMode);
+      if (isMemoryTight(snap)) {
         snap.lighterModel = pickLighterModel((await checkOllamaHealth()).models, cfg.model);
       }
     }

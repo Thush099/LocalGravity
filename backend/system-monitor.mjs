@@ -275,13 +275,14 @@ const slowSamples = new Map();
 
 /** Run a command, or reuse its last result when that worked and is recent enough. */
 function runWithin(maxAgeMs, run, bin, args) {
-  const last = slowSamples.get(bin);
+  const key = [bin, ...args].join(' ');
+  const last = slowSamples.get(key);
   if (last && Date.now() - last.at < maxAgeMs) return last.result;
   const result = run(bin, args).then((res) => {
-    if (!res.ok) slowSamples.delete(bin);
+    if (!res.ok) slowSamples.delete(key);
     return res;
   });
-  slowSamples.set(bin, { at: Date.now(), result });
+  slowSamples.set(key, { at: Date.now(), result });
   return result;
 }
 
@@ -295,7 +296,7 @@ export async function collectSystemMetrics({ sampleMs = 250, slowMaxAgeMs = 0, r
   if (first && sampleMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, sampleMs));
   }
-  const [second, vmStat, swapDump, gpuDump, dfDump, psDump, memSizeDump, bootDump, battDump] =
+  const [second, vmStat, swapDump, gpuDump, dfDump, psDump, memSizeDump, bootDump, battDump, powerDump] =
     await Promise.all([
       first ? sampleCpuTimes(run) : Promise.resolve(null),
       run('/usr/bin/vm_stat', []),
@@ -306,6 +307,7 @@ export async function collectSystemMetrics({ sampleMs = 250, slowMaxAgeMs = 0, r
       cachedTotalRamBytes === null ? run('/usr/sbin/sysctl', ['-n', 'hw.memsize']) : Promise.resolve(null),
       cachedBootTimeSec === null ? run('/usr/sbin/sysctl', ['-n', 'kern.boottime']) : Promise.resolve(null),
       runWithin(slowMaxAgeMs, run, '/usr/bin/pmset', ['-g', 'batt']),
+      runWithin(slowMaxAgeMs, run, '/usr/bin/pmset', ['-g']),
     ]);
 
   if (cachedTotalRamBytes === null) {
@@ -353,6 +355,7 @@ export async function collectSystemMetrics({ sampleMs = 250, slowMaxAgeMs = 0, r
     loadAvg: os.loadavg().map((n) => round(n, 2)),
     uptimeSeconds: cachedBootTimeSec !== null ? Math.max(0, Math.floor(Date.now() / 1000) - cachedBootTimeSec) : null,
     battery: battDump.ok ? parsePmsetBatt(battDump.stdout) : null,
+    lowPowerMode: /^\s*(?:low)?powermode\s+1\b/m.test(powerDump.stdout || ''),
     arch: os.arch(),
   };
 }
