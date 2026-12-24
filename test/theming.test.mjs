@@ -71,6 +71,7 @@ test('the css palettes define the full accent and signal surface', () => {
     '--accent',
     '--accent-hover',
     '--btn-accent-bg',
+    '--btn-accent-fg',
     '--signal-green',
     '--signal-amber',
     '--signal-red',
@@ -135,9 +136,8 @@ test('text colors stay readable on every surface of every theme', () => {
       }
     }
     const white = [255, 255, 255];
-    const button = colorOf(tokens, '--btn-accent-bg');
-    const sheen = Number(styles.match(/color-mix\(in srgb, #ffffff (\d+)%, var\(--btn-accent-bg\)\)/)[1]) / 100;
-    check('white on the primary button', white, mix(white, button, sheen));
+    const label = colorOf(tokens, '--btn-accent-fg');
+    check('the label on the primary button', label, colorOf(tokens, '--btn-accent-bg'));
     const stop = Number(styles.match(/color-mix\(in srgb, var\(--signal-red\) (\d+)%, #000000\)/)?.[1] ?? 100) / 100;
     check('white on the stop button', white, mix(colorOf(tokens, '--signal-red'), [0, 0, 0], stop));
   }
