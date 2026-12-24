@@ -79,6 +79,7 @@ import {
 import { inspectMediaTool } from './tools/media-tool.mjs';
 import {
   pasteFromClipboardTool,
+  restoreReminders,
   setReminderTool,
   showNotificationTool,
   takeScreenshotTool,
@@ -1000,7 +1001,7 @@ export function createAgentServer({
         if (!message || message.length > 200) {
           return sendJson(res, 400, { ok: false, error: 'Reminder message must be 1-200 characters.' });
         }
-        const result = await setReminderTool({ seconds, message });
+        const result = await setReminderTool({ seconds, message }, { paths });
         return sendJson(res, result.ok ? 200 : 400, result);
       }
 
@@ -1948,6 +1949,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     .then(
       ({ port }) => {
         process.stdout.write(`READY:${port}\n`);
+        restoreReminders({ paths: runtimePaths }).catch(() => {});
         daemonSupervisor.start();
         repairLaunchAgents(runtimePaths).catch(() => {});
       },
