@@ -71,10 +71,11 @@ const TASK_FALLBACK_TOOLS = {
 };
 // For an order, or a question about the user's own things, that no group above recognised.
 // Without any tool the model can only say it has no access.
-const GENERAL_KIT = ['spotlight_search', 'list_dir', 'read_file', 'run_command'];
+const LOOKUP_KIT = ['spotlight_search', 'list_dir', 'read_file'];
+const GENERAL_KIT = [...LOOKUP_KIT, 'run_command'];
 // People have endless words for "delete", but few for what is on a computer, so look for those.
 const COMPUTER_THING_RE =
-  /\b(?:files?|folders?|director(?:y|ies)|screen\s?shots?|photos?|pictures?|images?|videos?|clips?|recordings?|documents?|docs?|spreadsheets?|slides?|pdfs?|downloads?|installers?|attachments?|backups?|desktop|trash|disk|drive|usb|apps?|programs?|process(?:es)?|browsers?|tabs|terminal|printers?|screen|wallpaper|keyboard|mouse|trackpad|speakers?|headphones|macs?|macbook|laptop|computer|python|node|homebrew|brew|git|docker|port\s+\d+|localhost|server|logins?|sign(?:ed)?\s+(?:me\s+)?(?:in|out))\b/i;
+  /\b(?:files?|folders?|director(?:y|ies)|screen\s?shots?|photos?|pictures?|images?|videos?|clips?|recordings?|documents?|docs?|spreadsheets?|slides?|pdfs?|downloads?|installers?|attachments?|backups?|desktop|trash|disk|(?<!\bi\s)drive|usb|apps?|programs?|process(?:es)?|browsers?|tabs|terminal|printers?|screen|wallpaper|keyboard|mouse|trackpad|speakers?|headphones|macs?|macbook|laptop|computer|python|node|homebrew|brew|git|docker|port\s+\d+|localhost|server|logins?|sign(?:ed)?\s+(?:me\s+)?(?:in|out))\b/i;
 // A request to change LocalGravity itself.
 export const OWN_SOURCE_RE =
   /\blocal\s?gravity\b|\b(?:upgrade|reprogram|improve|update|modify|fix|change|extend)\s+(?:yourself|your\s+(?:own\s+)?(?:code|source|ui|interface|tools?))\b/i;
@@ -357,10 +358,13 @@ const DOMAIN_TOOL_GROUPS = [
   },
 ];
 
-function needsGeneralKit(orders) {
-  return orders
-    .split('\n')
-    .some((line) => ORDER_RE.test(line) || OWN_THINGS_RE.test(line) || ((COMPUTER_THING_RE.test(line) || OWN_SOURCE_RE.test(line)) && !ABOUT_THINGS_RE.test(line)));
+function generalKit(orders) {
+  const lines = orders.split('\n');
+  const aboutComputer = (line) => (COMPUTER_THING_RE.test(line) || OWN_SOURCE_RE.test(line)) && !ABOUT_THINGS_RE.test(line);
+  if (lines.some((line) => ORDER_RE.test(line) || aboutComputer(line))) return GENERAL_KIT;
+  // "What is my sister called?" may be answered in a file. Offered a command, a small model runs
+  // one even when it already knows, and the user is asked to allow it.
+  return lines.some((line) => OWN_THINGS_RE.test(line)) ? LOOKUP_KIT : [];
 }
 
 /**
@@ -437,8 +441,8 @@ export function selectToolsForTurn(
     for (const name of TASK_FALLBACK_TOOLS.mutating) selected.add(name);
   } else if (isTaskLike && !hasDiscoveryTool) {
     for (const name of TASK_FALLBACK_TOOLS.read) selected.add(name);
-  } else if (selected.size === 0 && needsGeneralKit(orders)) {
-    for (const name of GENERAL_KIT) selected.add(name);
+  } else if (selected.size === 0) {
+    for (const name of generalKit(orders)) selected.add(name);
   }
 
   return allTools.filter((tool) => selected.has(tool?.function?.name));

@@ -3625,7 +3625,9 @@ button, input, textarea, select {
 }
 
 .dash-runtime-card .dash-card-head .toolbar-actions {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   margin-left: auto;
 }
 
