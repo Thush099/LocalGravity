@@ -63,7 +63,6 @@ const TASK_STARTERS = [
   {
     id: 'mac-storage',
     cat: 'mac',
-    catLabel: 'Mac & Files',
     title: 'Organize Mac storage & caches',
     desc: 'Inspect ~/Downloads, Desktop & heavy folders with a safe dry-run plan',
     prompt: 'Audit my Mac storage and show me what is taking up space in ~/Downloads, ~/Desktop, and safe developer caches (read-only dry run first).',
@@ -71,7 +70,6 @@ const TASK_STARTERS = [
   {
     id: 'spotlight-find',
     cat: 'mac',
-    catLabel: 'Mac & Files',
     title: 'Find files anywhere with Spotlight',
     desc: 'Instant mdfind lookup across PDFs, decks, invoices, and projects',
     prompt: 'Use spotlight_search to find the files I ask for next across my Mac: ',
@@ -79,7 +77,6 @@ const TASK_STARTERS = [
   {
     id: 'memory-audit',
     cat: 'mac',
-    catLabel: 'Mac & Files',
     title: 'Diagnose RAM, swap & heavy apps',
     desc: 'Snapshot CPU hogs, unified RAM pressure, and speed wins',
     prompt: 'Run system_stats (with top processes) and check swap pressure, GPU RAM, and CPU hogs. Recommend 3 specific ways to speed up this Mac right now.',
@@ -87,7 +84,6 @@ const TASK_STARTERS = [
   {
     id: 'review-code',
     cat: 'code',
-    catLabel: 'Code',
     title: 'Review git diff & catch bugs',
     desc: 'Inspect local repository changes, run tests, and highlight risks',
     prompt: 'Inspect the current repository git status and recent diff, check for bugs or edge cases, and run the project check command.',
@@ -95,7 +91,6 @@ const TASK_STARTERS = [
   {
     id: 'write-tests',
     cat: 'code',
-    catLabel: 'Code',
     title: 'Write unit & regression tests',
     desc: 'Follow Red-Green-Refactor cleanly with verifiable edge cases',
     prompt: 'Read the module I point you to next and write clean regression tests covering edge cases: ',
@@ -103,7 +98,6 @@ const TASK_STARTERS = [
   {
     id: 'screen-inspect',
     cat: 'media',
-    catLabel: 'Media & Screen',
     title: 'Inspect what is on my screen',
     desc: 'Take a screenshot right now and analyze UI, errors, or layout',
     prompt: 'Take a screenshot of my screen right now using take_screenshot and explain what you see or highlight any issues.',
@@ -111,7 +105,6 @@ const TASK_STARTERS = [
   {
     id: 'edit-media',
     cat: 'media',
-    catLabel: 'Media & Screen',
     title: 'Edit video or photo with verification',
     desc: 'Trim, reframe 9:16 for Reels/Shorts, compress, and inspect frames',
     prompt: 'Help me inspect and edit a video or photo using ffmpeg/ImageMagick with visual before-and-after verification.',
@@ -119,7 +112,6 @@ const TASK_STARTERS = [
   {
     id: 'humanize-clip',
     cat: 'write',
-    catLabel: 'Writing',
     title: 'Humanize & polish clipboard text',
     desc: 'Read macOS clipboard, remove robotic tone, and copy back cleanly',
     prompt: 'Read my macOS clipboard using paste_from_clipboard, rewrite it to sound natural and direct without AI clichés, and copy the improved text back with copy_to_clipboard.',
@@ -127,7 +119,6 @@ const TASK_STARTERS = [
   {
     id: 'apple-notes',
     cat: 'write',
-    catLabel: 'Writing',
     title: 'Search or draft Apple Notes',
     desc: 'Read existing notes or capture structured ideas into Apple Notes',
     prompt: 'List my recent Apple Notes using manage_notes and help me organize or draft a note about: ',
@@ -135,7 +126,6 @@ const TASK_STARTERS = [
   {
     id: 'web-research',
     cat: 'daily',
-    catLabel: 'Daily & Web',
     title: 'Research topic on the live web',
     desc: 'Run DuckDuckGo web search + summarize sources cleanly',
     prompt: 'Use search_web to research the following topic and present a concise summary with clickable URLs: ',
@@ -143,7 +133,6 @@ const TASK_STARTERS = [
   {
     id: 'plan-day',
     cat: 'daily',
-    catLabel: 'Daily & Web',
     title: 'Plan today & schedule blocks',
     desc: 'Read timetable, review free slots, and add deep-focus blocks',
     prompt: 'Check list_schedule_items (today_only: true) and help me organize deep-focus blocks for today.',
@@ -151,7 +140,6 @@ const TASK_STARTERS = [
   {
     id: 'teach-skill',
     cat: 'code',
-    catLabel: 'Skills',
     title: 'Teach a reusable SKILL.md',
     desc: 'Turn any repeatable prompt or script into a permanent skill',
     prompt: 'Let us create a new reusable SKILL.md workflow using save_skill for the task I describe next: ',
@@ -395,9 +383,6 @@ function renderWelcomeTaskGrid() {
     .map(
       (item) => `
       <button type="button" class="quick-card" data-starter-id="${escapeHtml(item.id)}" data-prompt="${escapeHtml(item.prompt)}">
-        <div class="quick-card-top">
-          <span class="quick-cat">${escapeHtml(item.catLabel)}</span>
-        </div>
         <strong>${escapeHtml(item.title)}</strong>
         <span class="quick-card-desc">${escapeHtml(item.desc)}</span>
       </button>`
@@ -851,17 +836,17 @@ function renderSmartAssist() {
       const icon = SUGGESTION_ICONS[s.id] || '✨';
       return `
       <div class="smart-assist-card" data-tone="${tone}" data-sug-id="${escapeHtml(s.id)}">
-        <div class="smart-assist-top">
-          <span class="smart-assist-icon" aria-hidden="true">${icon}</span>
+        <span class="smart-assist-icon" aria-hidden="true">${icon}</span>
+        <div class="smart-assist-text">
           <span class="smart-assist-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
-          <button type="button" class="smart-assist-dismiss" data-dismiss-sug="${escapeHtml(s.id)}" title="Dismiss suggestion" aria-label="Dismiss ${escapeHtml(s.title)}">×</button>
+          <span class="smart-assist-detail">${escapeHtml(s.detail || '')}</span>
         </div>
-        <div class="smart-assist-detail">${escapeHtml(s.detail || '')}</div>
         ${
           s.action || s.applyConfig
-            ? `<div class="smart-assist-foot"><button type="button" class="smart-assist-action" data-run-sug="${escapeHtml(s.id)}">${escapeHtml(s.actionLabel || 'Run')}</button></div>`
+            ? `<button type="button" class="smart-assist-action" data-run-sug="${escapeHtml(s.id)}">${escapeHtml(s.actionLabel || 'Run')}</button>`
             : ''
         }
+        <button type="button" class="smart-assist-dismiss" data-dismiss-sug="${escapeHtml(s.id)}" title="Dismiss suggestion" aria-label="Dismiss ${escapeHtml(s.title)}">×</button>
       </div>`;
     })
     .join('');
@@ -1378,12 +1363,10 @@ function renderScheduleWeek() {
         <ul class="week-list">${oneOffs
           .map(
             (e) => `<li class="week-item${e.enabled === false ? ' disabled' : ''}">
-              <div class="week-item-top">
-                <span class="agenda-time">${escapeHtml(e.time)}</span>
-                <span class="agenda-meta">${escapeHtml(String(e.date))}</span>
-                <button type="button" class="icon-btn week-delete" data-id="${escapeHtml(e.id)}" title="Delete entry" aria-label="Delete ${escapeHtml(e.title)}">×</button>
-              </div>
-              <div class="week-item-title" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</div>
+              <span class="agenda-time">${escapeHtml(e.time)}</span>
+              <span class="week-item-title" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</span>
+              <span class="agenda-meta">${escapeHtml(String(e.date))}</span>
+              <button type="button" class="icon-btn week-delete" data-id="${escapeHtml(e.id)}" title="Delete entry" aria-label="Delete ${escapeHtml(e.title)}">×</button>
             </li>`
           )
           .join('')}</ul>
@@ -1398,12 +1381,10 @@ function renderScheduleWeek() {
       const items = dayEntries
         .map(
           (e) => `<li class="week-item${e.enabled === false ? ' disabled' : ''}">
-            <div class="week-item-top">
-              <span class="agenda-time">${escapeHtml(e.time)}</span>
-              <span class="agenda-meta">${escapeHtml(String(e.durationMin || 30))}m</span>
-              <button type="button" class="icon-btn week-delete" data-id="${escapeHtml(e.id)}" title="Delete entry" aria-label="Delete ${escapeHtml(e.title)}">×</button>
-            </div>
-            <div class="week-item-title" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</div>
+            <span class="agenda-time">${escapeHtml(e.time)}</span>
+            <span class="week-item-title" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</span>
+            <span class="agenda-meta">${escapeHtml(String(e.durationMin || 30))}m</span>
+            <button type="button" class="icon-btn week-delete" data-id="${escapeHtml(e.id)}" title="Delete entry" aria-label="Delete ${escapeHtml(e.title)}">×</button>
           </li>`
         )
         .join('') || '<li class="agenda-empty">Nothing</li>';
@@ -2059,7 +2040,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
     <div class="msg-row" ${item.isStreaming ? 'id="live-assistant-row"' : ''}>
       <div class="msg-assistant${item.isError ? ' error' : ''}">
         ${liveStatusHtml}
-        <div class="assistant-identity"><span class="assistant-avatar" aria-hidden="true">L</span><span>${escapeHtml(modelLabel)}</span><span class="assistant-provider-tag">${escapeHtml(provLabel)}</span></div>
+        <div class="assistant-identity"><span>${escapeHtml(modelLabel)}</span><span class="assistant-provider-tag">${escapeHtml(provLabel)}</span></div>
         ${stepsToggleHtml}
         <div class="live-plan-slot">${isFolded ? '' : buildPlanHtml(item)}</div>
         <div class="live-thinking-slot">${isFolded ? '' : thinkingHtml}</div>
@@ -2887,7 +2868,6 @@ function renderSkillsGrid() {
   if (state.skillsLoadError) {
     $('#skills-grid').innerHTML = emptyState({
       icon: SPARK_ICON,
-      tone: 'var(--app-5)',
       title: "Skills couldn't be loaded",
       detail: `${state.skillsLoadError}. Installed skills still apply to new replies; only this list is unreadable.`,
       action: { label: 'Try again', attrs: 'data-empty-action="reload-skills"' },
@@ -2903,7 +2883,6 @@ function renderSkillsGrid() {
     const rawQuery = ($('#skills-search').value || '').trim();
     $('#skills-grid').innerHTML = emptyState({
       icon: SPARK_ICON,
-      tone: 'var(--app-5)',
       stacked: state.skills.length === 0,
       title: state.skills.length === 0 ? 'No skills yet' : 'No matching skills',
       detail:
@@ -2919,11 +2898,9 @@ function renderSkillsGrid() {
       .map(
         (s) => `
       <div class="card">
-        <div class="card-top">
-          <div class="card-title">${escapeHtml(s.slug)}</div>
-          <span class="card-tag">${s.source ? 'Imported' : s.isStarter ? 'Starter' : 'Learned'}</span>
-        </div>
+        <div class="card-title">${escapeHtml(s.slug)}</div>
         <div class="card-desc">${escapeHtml(s.description)}</div>
+        <span class="card-tag">${s.source ? 'Imported' : s.isStarter ? 'Starter' : 'Learned'}</span>
         <div class="card-actions">
           <button type="button" class="secondary-btn edit-skill-btn" data-slug="${escapeHtml(s.slug)}">Edit</button>
           ${s.source ? `<button type="button" class="secondary-btn refresh-skill-btn" data-slug="${escapeHtml(s.slug)}">Refresh</button>` : ''}
@@ -2995,7 +2972,6 @@ function renderKnowledgeGrid() {
   if (state.knowledgeLoadError) {
     $('#knowledge-grid').innerHTML = emptyState({
       icon: NOTE_ICON,
-      tone: 'var(--app-6)',
       title: "Knowledge docs couldn't be loaded",
       detail: `${state.knowledgeLoadError}. The docs on disk are untouched; they just can't be listed right now.`,
       action: { label: 'Try again', attrs: 'data-empty-action="reload-knowledge"' },
@@ -3015,7 +2991,6 @@ function renderKnowledgeGrid() {
     const rawQuery = ($('#knowledge-search').value || '').trim();
     $('#knowledge-grid').innerHTML = emptyState({
       icon: NOTE_ICON,
-      tone: 'var(--app-6)',
       stacked: state.knowledge.length === 0,
       title: state.knowledge.length === 0 ? 'No knowledge docs yet' : 'No matching docs',
       detail:
@@ -3034,11 +3009,9 @@ function renderKnowledgeGrid() {
       .map(
         (d) => `
       <div class="card">
-        <div class="card-top">
-          <div class="card-title">${escapeHtml(d.title)}</div>
-          <span class="card-tag">${d.name === 'MEMORY' ? 'Pinned Memory' : d.name === 'LEARNED_FIXES' ? 'Auto-Learned' : `${d.sizeBytes} B`}</span>
-        </div>
+        <div class="card-title">${escapeHtml(d.title)}</div>
         <div class="card-desc">ID: <code>${escapeHtml(d.name)}</code>${d.tags?.length ? ` · Tags: ${escapeHtml(d.tags.join(', '))}` : ''}</div>
+        <span class="card-tag">${d.name === 'MEMORY' ? 'Pinned Memory' : d.name === 'LEARNED_FIXES' ? 'Auto-Learned' : `${d.sizeBytes} B`}</span>
         <div class="card-actions">
           <button type="button" class="secondary-btn edit-know-btn" data-name="${escapeHtml(d.name)}">Open / Edit</button>
           ${d.name !== 'MEMORY' && d.name !== 'LEARNED_FIXES' ? `<button type="button" class="danger-btn del-know-btn" data-name="${escapeHtml(d.name)}">Delete</button>` : ''}
@@ -3083,8 +3056,8 @@ async function refreshAutomations({ what }) {
  * the call site; every text field is escaped here so user-derived copy (skill
  * slugs, folder paths) can never inject markup.
  */
-function emptyState({ icon = '', tone = 'var(--accent)', title, detail = '', action = null, compact = false, stacked = false }) {
-  return `<div class="empty-state${compact ? ' compact' : ''}${stacked ? ' stacked' : ''}" role="status" style="--empty-tone:${tone}">
+function emptyState({ icon = '', title, detail = '', action = null, compact = false, stacked = false }) {
+  return `<div class="empty-state${compact ? ' compact' : ''}${stacked ? ' stacked' : ''}" role="status">
     ${icon ? `<div class="empty-state-icon" aria-hidden="true">${icon}</div>` : ''}
     <div class="empty-state-copy">
       <div class="empty-state-title">${escapeHtml(title)}</div>
@@ -3103,7 +3076,6 @@ function renderAutomationsGrid() {
   if (state.automationsLoadError) {
     grid.innerHTML = emptyState({
       icon: ZAP_ICON,
-      tone: 'var(--app-4)',
       title: "Automations couldn't be loaded",
       detail: `${state.automationsLoadError}. Scheduled runs are unaffected; the list is just unreadable right now.`,
       action: { label: 'Try again', attrs: 'data-empty-action="reload-automations"' },
@@ -3114,7 +3086,6 @@ function renderAutomationsGrid() {
   if (state.automations.length === 0) {
     grid.innerHTML = emptyState({
       icon: ZAP_ICON,
-      tone: 'var(--app-4)',
       title: 'No automations yet',
       detail: 'Save any agent reply as a one-click workflow, then schedule it to run quietly in the background. Nothing runs until you turn it on.',
       action: { label: 'Create your first automation', attrs: 'data-empty-action="new-automation"' },
@@ -3804,7 +3775,6 @@ async function openSkillLibraryModal() {
     if (source.skills.length === 0) {
       listEl.innerHTML = emptyState({
         icon: SPARK_ICON,
-        tone: 'var(--app-5)',
         compact: true,
         title: 'No skills in this source',
         detail: `Nothing yet in ${source.dir}. Import a skill from GitHub or add a SKILL.md by hand.`,
@@ -3814,7 +3784,6 @@ async function openSkillLibraryModal() {
     if (shown.length === 0) {
       listEl.innerHTML = emptyState({
         icon: SPARK_ICON,
-        tone: 'var(--app-2)',
         compact: true,
         title: 'No matches',
         detail: `Nothing in ${source.dir} matches "${query}". Try a shorter word.`,

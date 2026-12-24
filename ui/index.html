@@ -217,14 +217,13 @@
               <div id="chat-scroll" class="chat-scroll">
                 <div id="welcome-state" class="welcome-state">
                   <div class="welcome-hero">
-                    <h1>Your Mac's private AI command center.</h1>
+                    <h1>What should we do?</h1>
                     <p class="welcome-lead">
-                      Real work on your Mac — files, screenshots, Notes, shell, web, and a live Artifact canvas — privately on-device, or with your own model keys.
+                      Runs on your Mac. Files, screen, shell and web, with a live canvas.
                     </p>
                   </div>
 
                   <div class="instant-strip" aria-label="Instant on-device actions">
-                    <span class="instant-strip-label">On device, instantly</span>
                     <div id="instant-actions-row" class="instant-actions-row"></div>
                   </div>
 
@@ -237,7 +236,6 @@
                       <button type="button" class="seg-btn welcome-cat-btn" data-cat="write">Writing</button>
                       <button type="button" class="seg-btn welcome-cat-btn" data-cat="daily">Daily &amp; Web</button>
                     </div>
-                    <span class="status-sub">Type <code>/</code> in the box below for quick commands &amp; skills</span>
                   </div>
 
                   <div id="welcome-task-grid" class="quick-grid"></div>
@@ -270,7 +268,9 @@
                   <div class="composer-toolbar">
                     <div class="composer-tools-left">
                       <button id="attach-btn" class="icon-btn icon-btn-subtle" type="button" title="Attach file, photo, video, or folder" aria-label="Attach files">
-                        +
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
                       </button>
                       <button id="composer-screenshot-btn" class="icon-btn icon-btn-subtle" type="button" title="Capture screen &amp; attach PNG" aria-label="Capture screenshot">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -291,7 +291,9 @@
                         </svg>
                       </button>
                       <button id="composer-slash-btn" class="icon-btn icon-btn-subtle" type="button" title="Browse / slash commands &amp; skills" aria-label="Open slash commands">
-                        /
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M15 5L9 19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                        </svg>
                       </button>
                       <select id="composer-mode-select" class="mode-select-pill" aria-label="Agent mode" title="Tailor tool selection and instructions for this chat">
                         <option value="auto">Mode: Auto</option>
@@ -307,9 +309,6 @@
                       <button id="stop-btn" class="stop-btn hidden" type="button">Stop</button>
                     </div>
                   </div>
-                </div>
-                <div class="composer-hint">
-                  <span><kbd>↵</kbd> send <span class="hint-divider">·</span> <kbd>⇧↵</kbd> newline <span class="hint-divider">·</span> <kbd>/</kbd> commands &amp; skills <span class="hint-divider">·</span> <kbd>⌘K</kbd> palette</span>
                 </div>
               </div>
             </div>
@@ -356,8 +355,7 @@
           <header class="dash-header">
             <div class="dash-greeting-block">
               <h2 id="dash-greeting">Welcome back</h2>
-              <p class="dash-when"><span id="dash-date"></span><span class="dash-when-sep">·</span><span id="dash-clock" class="dash-clock" aria-label="Current time">--:--</span></p>
-              <p id="dash-summary" class="dash-summary">Loading your day…</p>
+              <p class="dash-when"><span id="dash-date"></span><span class="dash-when-sep">·</span><span id="dash-clock" class="dash-clock" aria-label="Current time">--:--</span><span class="dash-when-sep">·</span><span id="dash-summary">Loading your day…</span></p>
             </div>
             <button id="dash-mode-pill" class="dash-mode-pill" type="button" title="Open Models &amp; Settings">
               <span class="status-dot online"></span>
@@ -365,18 +363,73 @@
             </button>
           </header>
 
+          <form id="dash-quick-ask-form" class="dash-quick-ask">
+            <svg class="dash-ask-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8" />
+              <path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <input
+              id="dash-quick-ask-input"
+              class="dash-quick-ask-input"
+              type="text"
+              placeholder="Ask anything, or describe a task for this Mac"
+              aria-label="Quick ask LocalGravity"
+            />
+            <button class="primary-btn" type="submit">Ask</button>
+          </form>
+
+          <div class="dash-superpowers" role="group" aria-label="One-click tasks">
+            <button
+              type="button"
+              class="superpower-card"
+              data-autorun="true"
+              data-prompt="Run system_stats (with top processes) and check swap pressure, GPU RAM, and disk usage. Give me 3 concrete ways to speed up this Mac right now."
+              title="CPU, swap, GPU RAM &amp; top hogs"
+            ><strong>Mac health audit</strong></button>
+            <button
+              type="button"
+              class="superpower-card"
+              data-autorun="true"
+              data-prompt="Check list_schedule_items (today_only: true) and system_stats, then give me a crisp morning briefing for the rest of today."
+              title="Agenda timeline + battery &amp; load"
+            ><strong>Morning briefing</strong></button>
+            <button
+              type="button"
+              class="superpower-card"
+              data-autorun="true"
+              data-prompt="Inspect ~/Downloads and propose a clean folder grouping by file type and age (read-only audit first, do not move or delete anything without asking)."
+              title="Read-only clutter audit by size"
+            ><strong>Clean downloads plan</strong></button>
+            <button
+              type="button"
+              class="superpower-card"
+              data-autorun="true"
+              data-prompt="Take a screenshot of my screen right now using take_screenshot and explain what you see, or highlight anything useful."
+              title="Capture display &amp; analyze visuals"
+            ><strong>Inspect my screen</strong></button>
+            <button
+              type="button"
+              class="superpower-card"
+              data-autorun="true"
+              data-prompt="Read my macOS clipboard using paste_from_clipboard, improve the writing so it sounds clear, direct, and human, and copy the improved text back with copy_to_clipboard."
+              title="Rewrite &amp; humanize copied text"
+            ><strong>Polish clipboard</strong></button>
+            <button
+              type="button"
+              class="superpower-card"
+              data-autorun="false"
+              data-prompt="Use search_web to research the following topic and summarize the key points with clickable links: "
+              title="Live DuckDuckGo search + cited notes"
+            ><strong>Web research brief</strong></button>
+            <button id="dash-explore-tools-btn" class="link-btn" type="button">All task ideas</button>
+          </div>
+
           <div class="dash-hero">
             <div class="dash-card dash-briefing-card">
               <div class="dash-card-head">
                 <div class="dash-card-title">
-                  <span class="dash-card-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <circle cx="12" cy="12" r="4.1" stroke="currentColor" stroke-width="1.7" />
-                      <path d="M12 2.8v2.1M12 19.1v2.1M2.8 12h2.1M19.1 12h2.1M5.5 5.5l1.5 1.5M17 17l1.5 1.5M18.5 5.5L17 7M7 17l-1.5 1.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                    </svg></span>
-                  <div>
-                    <h3>Today's briefing</h3>
-                    <div id="dash-briefing-sub" class="status-sub">Gathering news &amp; email…</div>
-                  </div>
+                  <h3>Today's briefing</h3>
+                  <div id="dash-briefing-sub" class="status-sub">Gathering news &amp; email…</div>
                 </div>
                 <div class="toolbar-actions">
                   <button id="dash-briefing-ask" class="secondary-btn" type="button">Ask for a summary</button>
@@ -397,14 +450,8 @@
             <div class="dash-card dash-network-card">
               <div class="dash-card-head">
                 <div class="dash-card-title">
-                  <span class="dash-card-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path d="M3.2 8.8a13 13 0 0 1 17.6 0M6.4 12.4a8.4 8.4 0 0 1 11.2 0M9.6 16a4 4 0 0 1 4.8 0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-                      <circle cx="12" cy="19.3" r="1.3" fill="currentColor" />
-                    </svg></span>
-                  <div>
-                    <h3>Network</h3>
-                    <div class="status-sub">Per-app data usage on this Mac</div>
-                  </div>
+                  <h3>Network</h3>
+                  <div class="status-sub">Per-app data usage on this Mac</div>
                 </div>
                 <div class="toolbar-actions">
                   <button id="dash-speed-test" class="secondary-btn" type="button">Test speed</button>
@@ -453,93 +500,6 @@
 
           <div id="dash-storage-alert" class="dash-storage-alert hidden" role="status"></div>
 
-          <form id="dash-quick-ask-form" class="dash-quick-ask">
-            <svg class="dash-ask-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8" />
-              <path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-            <input
-              id="dash-quick-ask-input"
-              class="dash-quick-ask-input"
-              type="text"
-              placeholder="Ask LocalGravity anything on your Mac… (files, web search, code, schedule, screen)"
-              aria-label="Quick ask LocalGravity"
-            />
-            <button class="primary-btn" type="submit">Ask Agent</button>
-          </form>
-
-          <div class="dash-card dash-superpowers">
-            <div class="dash-card-head">
-              <div>
-                <h3>One-click capabilities</h3>
-                <span class="status-sub">Launch common tasks immediately or prefill a workflow into the Agent workspace.</span>
-              </div>
-              <button id="dash-explore-tools-btn" class="secondary-btn" type="button">All task ideas</button>
-            </div>
-            <div class="superpowers-grid">
-              <button
-                type="button"
-                class="superpower-card"
-                data-autorun="true"
-                data-prompt="Run system_stats (with top processes) and check swap pressure, GPU RAM, and disk usage. Give me 3 concrete ways to speed up this Mac right now."
-              >
-                <span class="superpower-tag">Diagnostics</span>
-                <strong>Mac health audit</strong>
-                <span>CPU, swap, GPU RAM &amp; top hogs</span>
-              </button>
-              <button
-                type="button"
-                class="superpower-card"
-                data-autorun="true"
-                data-prompt="Check list_schedule_items (today_only: true) and system_stats, then give me a crisp morning briefing for the rest of today."
-              >
-                <span class="superpower-tag">Daily</span>
-                <strong>Morning briefing</strong>
-                <span>Agenda timeline + battery &amp; load</span>
-              </button>
-              <button
-                type="button"
-                class="superpower-card"
-                data-autorun="true"
-                data-prompt="Inspect ~/Downloads and propose a clean folder grouping by file type and age (read-only audit first, do not move or delete anything without asking)."
-              >
-                <span class="superpower-tag">Files</span>
-                <strong>Clean downloads plan</strong>
-                <span>Read-only clutter audit by size</span>
-              </button>
-              <button
-                type="button"
-                class="superpower-card"
-                data-autorun="true"
-                data-prompt="Take a screenshot of my screen right now using take_screenshot and explain what you see, or highlight anything useful."
-              >
-                <span class="superpower-tag">Vision</span>
-                <strong>Inspect my screen</strong>
-                <span>Capture display &amp; analyze visuals</span>
-              </button>
-              <button
-                type="button"
-                class="superpower-card"
-                data-autorun="true"
-                data-prompt="Read my macOS clipboard using paste_from_clipboard, improve the writing so it sounds clear, direct, and human, and copy the improved text back with copy_to_clipboard."
-              >
-                <span class="superpower-tag">Writing</span>
-                <strong>Polish clipboard</strong>
-                <span>Rewrite &amp; humanize copied text</span>
-              </button>
-              <button
-                type="button"
-                class="superpower-card"
-                data-autorun="false"
-                data-prompt="Use search_web to research the following topic and summarize the key points with clickable links: "
-              >
-                <span class="superpower-tag">Web search</span>
-                <strong>Web research brief</strong>
-                <span>Live DuckDuckGo search + cited notes</span>
-              </button>
-            </div>
-          </div>
-
           <div class="dash-grid">
             <div class="dash-card">
               <div class="dash-card-head"><h3>Quick actions</h3></div>
@@ -585,7 +545,7 @@
           <header class="view-header">
             <div>
               <h2>System Monitor</h2>
-              <p class="view-sub">Live CPU, memory, GPU, swap, storage, and process telemetry for this Mac.</p>
+              <p class="view-sub">Live readings from this Mac.</p>
             </div>
             <div class="toolbar-actions">
               <label class="field-inline"><input id="monitor-autorefresh" type="checkbox" checked /> Auto-refresh</label>
@@ -806,10 +766,7 @@
 
           <div class="settings-scroll">
             <div class="settings-section">
-              <div class="sec-head">
-                <div class="sec-eyebrow">Performance</div>
-                <h2 class="sec-title">Mac resources &amp; runtime</h2>
-              </div>
+              <h2 class="sec-title">Mac resources &amp; runtime</h2>
               <div id="system-stats-grid" class="stats-grid"></div>
               <div class="runtime-controls">
                 <label class="field-inline">
@@ -827,10 +784,7 @@
             </div>
 
             <div class="settings-section">
-              <div class="sec-head">
-                <div class="sec-eyebrow">Notifications</div>
-                <h2 class="sec-title">Agenda nudges</h2>
-              </div>
+              <h2 class="sec-title">Agenda nudges</h2>
               <p class="view-sub">macOS notifications before timetable blocks start.</p>
               <div class="runtime-controls">
                 <label class="field-inline">
@@ -846,10 +800,7 @@
             </div>
 
             <div class="settings-section">
-              <div class="sec-head">
-                <div class="sec-eyebrow">Local models</div>
-                <h2 class="sec-title">Ollama on this Mac</h2>
-              </div>
+              <h2 class="sec-title">Ollama on this Mac</h2>
               <div class="pull-row">
                 <input id="pull-model-input" class="text-input" type="text" placeholder="Model tag (e.g. qwen3.5:4b, qwen3.5:9b, gemma4:12b)" />
                 <button id="pull-model-btn" class="primary-btn" type="button">Pull model</button>
@@ -864,10 +815,7 @@
             </div>
 
             <div class="settings-section">
-              <div class="sec-head">
-                <div class="sec-eyebrow">Optional</div>
-                <h2 class="sec-title">Cloud &amp; frontier providers</h2>
-              </div>
+              <h2 class="sec-title">Cloud &amp; frontier providers</h2>
               <p class="section-hint">
                 API keys are stored locally in <code>~/.localgravity/config.json</code> (mode <code>0600</code>). Leave blank to keep LocalGravity 100% local.
               </p>
@@ -875,10 +823,7 @@
             </div>
 
             <div class="settings-section danger-zone">
-              <div class="sec-head">
-                <div class="sec-eyebrow">Maintenance</div>
-                <h2 class="sec-title">Clean uninstall</h2>
-              </div>
+              <h2 class="sec-title">Clean uninstall</h2>
               <p class="section-hint">
                 Everything lives inside <code>/Applications/LocalGravity.app</code>, <code>~/.localgravity/</code>, and the repository folder. To remove everything cleanly:
               </p>
