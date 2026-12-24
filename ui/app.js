@@ -1,10 +1,37 @@
 import { apiRequest, hasSwiftBridge, postSwiftAction, setAuthToken, streamSse } from './lib/api.js';
 import { escapeHtml, highlightCode, renderMarkdown } from './lib/markdown.js';
+import { learningNotesHtml } from './lib/learning-notes.js';
+import { localLinkAction } from './lib/links.js';
+import { automationCard } from './lib/automation-card.js';
 import { shouldRenderStreamingMarkdown } from './lib/streaming.js';
 import { createOllamaWarmupRequester } from './lib/ollama-warmup.js';
 import { describeRuntimeState, getLivePhase } from './lib/live-status.js';
 import { buildPaletteItems } from './lib/palette.js';
+import {
+  SHORTCUT_ACTIONS,
+  assignBinding,
+  bindingFor,
+  comboFromEvent,
+  formatCombo,
+  isValidCombo,
+  resolveBindings,
+  sanitizeOverrides,
+} from './lib/shortcuts.js';
+import { enterPickOffset, escapeClosePlan, modelMatchesFilter, nextFocusIndex, POPOVERS } from './lib/popovers.js';
 import { debounce } from './lib/utils.js';
+import {
+  addWorkspaceTab,
+  normalizeTabPath,
+  parseWorkspaceTabs,
+  removeWorkspaceTab,
+  workspaceTabLabel,
+} from './lib/workspace-tabs.js';
+import { debugTreePanelHtml, debugTreeCanvasHtml } from './lib/debug-tree.js';
+import { groupMessagesForDisplay, keepPartialReply } from './lib/message-groups.js';
+import { buildPlanHtml, buildToolsHtml, formatTelemetryBadge, formatToolDisplayMeta } from './lib/tool-cards.js';
+import { applyRunEvent, newLiveItem } from './lib/run-events.js';
+import { canFoldTurn, followupsFor, stepsOf, turnStepsLabel, visibleWhenFolded } from './lib/turn-view.js';
+import { verdictHistoryChip, verifyHistoryPanelHtml } from './lib/verify-history.js';
 import { getPerformanceMetrics, perfSummary, recordLatency, recordTokenUsage, getModelSpeeds, recordModelSpeed } from './lib/performance.js';
 import {
   renderMemoryDonut,
@@ -13,21 +40,24 @@ import {
   renderMultiSeriesChart,
   renderSparkline,
   renderWeeklyScheduleChart,
+  TELEMETRY_SERIES,
 } from './lib/charts.js';
 import {
   formatClockDate,
   formatClockTime,
-  formatMinutesUntil,
   formatUptime,
   greetingFor,
   isStorageLow,
   metricsPollDelay,
-  nextEntryFrom,
+  summarizeDay,
   usageTone,
+  visibleSuggestions,
 } from './lib/dashboard.js';
 
 const SIDEBAR_STORAGE_KEY = 'lg-sidebar-collapsed';
 const THEME_STORAGE_KEY = 'lg-theme';
+const SHORTCUT_STORAGE_KEY = 'lg-shortcut-overrides';
+const WORKSPACE_TABS_KEY = 'lg-workspace-tabs';
 
 const TASK_STARTERS = [
   {
@@ -155,57 +185,6 @@ const SLASH_COMMANDS = [
   { cmd: '/clear', desc: 'Start a fresh blank task', tag: 'Action', action: () => createNewTask() },
 ];
 
-const HUMAN_TOOL_META = {
-  list_dir: { label: 'List Folder', summarize: (a) => a.path || '.' },
-  read_file: { label: 'Read File', summarize: (a) => a.path ? String(a.path).split('/').pop() : '' },
-  read_document: { label: 'Read Document', summarize: (a) => a.path ? String(a.path).split('/').pop() : '' },
-  write_file: { label: 'Write File', summarize: (a) => a.path ? String(a.path).split('/').pop() : '' },
-  edit_file: { label: 'Edit File', summarize: (a) => a.path ? String(a.path).split('/').pop() : '' },
-  move_file: { label: 'Move File', summarize: (a) => `${String(a.source || '').split('/').pop()} → ${String(a.destination || '').split('/').pop()}` },
-  undo_file_moves: { label: 'Undo File Moves', summarize: (a) => `${a.count || 1} move${(a.count || 1) === 1 ? '' : 's'}` },
-  search_files: { label: 'Search Files', summarize: (a) => a.query || a.root || '' },
-  spotlight_search: { label: 'Spotlight Search', summarize: (a) => a.query || '' },
-  run_command: { label: 'Shell Command', summarize: (a) => String(a.command || '').split('\n')[0].slice(0, 48) },
-  run_applescript: { label: 'AppleScript', summarize: () => 'osascript' },
-  run_shortcut: { label: 'Apple Shortcut', summarize: (a) => a.name || '' },
-  calculate: { label: 'Calculator', summarize: (a) => a.expression || '' },
-  update_plan: { label: 'Task Plan', summarize: (a) => `${a.steps?.length || 0} steps` },
-  inspect_media: { label: 'Inspect Media', summarize: (a) => a.path ? String(a.path).split('/').pop() : '' },
-  download_media: { label: 'Download Media', summarize: (a) => a.url ? String(a.url).split('/').filter(Boolean).pop() || a.url : '' },
-  take_screenshot: { label: 'Take Screenshot', summarize: (a) => a.mode || 'screen' },
-  search_web: { label: 'Web Search', summarize: (a) => a.query || '' },
-  fetch_url: { label: 'Fetch Page', summarize: (a) => a.url || '' },
-  git_op: { label: 'Git Operation', summarize: (a) => `${a.action || 'status'}${a.message ? ` · ${a.message}` : ''}` },
-  sqlite_query: { label: 'SQLite Query', summarize: (a) => a.db_path ? String(a.db_path).split('/').pop() : '' },
-  docker_op: { label: 'Docker Monitor', summarize: (a) => `${a.action || 'ps'}${a.container_id ? ` · ${a.container_id.slice(0, 8)}` : ''}` },
-  delegate_task: { label: 'Delegate Sub-task', summarize: (a) => a.task.slice(0, 50) },
-  open_url: { label: 'Open URL', summarize: (a) => a.url || '' },
-  copy_to_clipboard: { label: 'Copy to Clipboard', summarize: (a) => `${String(a.text || '').length} chars` },
-  paste_from_clipboard: { label: 'Read Clipboard', summarize: () => 'pbpaste' },
-  show_notification: { label: 'Notification', summarize: (a) => a.title || a.message || '' },
-  open_app: { label: 'Open App', summarize: (a) => a.name || '' },
-  manage_notes: { label: 'Apple Notes', summarize: (a) => `${a.action || 'list'}${a.title ? ` · ${a.title}` : ''}` },
-  set_reminder: { label: 'Set Reminder', summarize: (a) => `${a.seconds || 0}s` },
-  system_stats: { label: 'System Stats', summarize: () => 'CPU, RAM, GPU & Swap' },
-  network_usage: { label: 'Network Usage', summarize: () => 'Data used per app & this month' },
-  speed_test: { label: 'Speed Test', summarize: () => 'Live internet speed' },
-  world_news: { label: 'World News', summarize: () => 'Top global headlines' },
-  read_email: { label: 'Email', summarize: () => "Today's messages" },
-  daily_briefing: { label: 'Daily Briefing', summarize: () => 'News, email & day summary' },
-  large_files: { label: 'Largest Files', summarize: (a) => (Array.isArray(a.folders) && a.folders.length ? a.folders.join(', ') : 'Downloads, Desktop, Documents') },
-  add_schedule_item: { label: 'Add Timetable Block', summarize: (a) => `${a.time || ''} ${a.title || ''}`.trim() },
-  list_schedule_items: { label: 'Read Timetable', summarize: (a) => (a.today_only ? 'Today' : 'Full week') },
-  remove_schedule_item: { label: 'Remove Block', summarize: (a) => a.id || '' },
-  list_skills: { label: 'List Skills', summarize: () => '' },
-  read_skill: { label: 'Load Skill', summarize: (a) => a.name || '' },
-  save_skill: { label: 'Save Skill', summarize: (a) => a.name || '' },
-  self_improve: { label: 'Self-Improve Rule', summarize: (a) => a.skill_name || 'LEARNED_FIXES.md' },
-  list_knowledge: { label: 'List Knowledge', summarize: () => '' },
-  search_knowledge: { label: 'Search Knowledge', summarize: (a) => a.query || '' },
-  read_knowledge: { label: 'Read Knowledge', summarize: (a) => a.name || '' },
-  save_knowledge: { label: 'Save Knowledge', summarize: (a) => a.name || '' },
-};
-
 const requestOllamaWarmup = createOllamaWarmupRequester(
   () =>
     apiRequest('/api/models/ollama/warm', {
@@ -224,6 +203,8 @@ const state = {
   themeMode: 'auto',
   welcomeCategory: 'all',
   sidebarCollapsed: false,
+  shortcutOverrides: {},
+  recordingShortcut: null,
   subtab: 'skills',
   health: null,
   config: null,
@@ -232,23 +213,34 @@ const state = {
   sessions: [],
   sessionSearchQuery: '',
   activeSession: null,
+  workspaceTabs: [],
   skills: [],
   knowledge: [],
   automations: [],
+  // Non-null when the last automation read failed, so the grid can offer a retry.
+  automationsLoadError: null,
+  skillsLoadError: null,
+  knowledgeLoadError: null,
   suggestions: [],
   attachments: [],
   isRunning: false,
+  isStarting: false, // a send is waiting for its chat to be created
   runningSessionId: null,
   runAbort: null,
+  cancelRequest: null, // set while a stopped run is being wound down
   runStartedAt: 0,
   timerHandle: null,
   rafPending: false,
   queuedMessages: [],
   liveAssistantMsg: null,
   displayedItems: [],
-  collapsedToolGroups: new Set(),
+  expandedToolGroups: new Set(),
+  debugTreeOpen: new Set(),
   pendingApprovals: new Map(),
   contextTokens: 0,
+  compactionPasses: 0,
+  compactionTokensBefore: 0,
+  compactionTokensAfter: 0,
   paletteOpen: false,
   paletteItems: [],
   paletteIndex: 0,
@@ -267,7 +259,8 @@ const state = {
   artifactsList: [],
   artifactDrawerOpen: false,
   editingMessageIndex: null,
-  speakingMessageIndex: null,
+  speaking: null,
+  openRequest: 0,
   voiceRecognition: null,
   isListening: false,
 };
@@ -289,10 +282,14 @@ function showToast(msg) {
 }
 
 function formatBytes(bytes) {
-  if (!bytes) return '0 B';
-  const gb = bytes / 1024 ** 3;
-  if (gb >= 1) return `${gb.toFixed(1)} GB`;
-  return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
+  // Handle every unit (B/KB/MB/GB) so small values — e.g. a fresh restart's network
+  // counters — read as "500 B" / "2 KB" instead of a misleading "0 MB"; clamp negatives.
+  // Mirrors ui/lib/charts.js's formatBytes so both read identically.
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`;
+  if (b >= 1024 ** 2) return `${(b / 1024 ** 2).toFixed(0)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${b} B`;
 }
 
 function formatRelativeTime(value) {
@@ -300,7 +297,8 @@ function formatRelativeTime(value) {
   const timestamp = new Date(value).getTime();
   if (!Number.isFinite(timestamp)) return '';
   const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (seconds < 45) return 'now';
+  // Anything under a minute reads as "now" — never a bare "0m" in the 45–59s window.
+  if (seconds < 60) return 'now';
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
@@ -310,8 +308,18 @@ function formatRelativeTime(value) {
   return new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+const THEME_OPTIONS = [
+  { id: 'auto', label: 'Auto (System)', swatch: ['#27272a', '#e4e4e7'] },
+  { id: 'dark', label: 'Graphite Dark', swatch: ['#0b0c0f', '#0a84ff'] },
+  { id: 'light', label: 'Paper Light', swatch: ['#f4f5f8', '#0071e3'] },
+  { id: 'nord', label: 'Nordic Frost', swatch: ['#2e3440', '#88c0d0'] },
+  { id: 'solarized', label: 'Solarized Dark', swatch: ['#002b36', '#268bd2'] },
+  { id: 'cyberpunk', label: 'Synthwave Night', swatch: ['#0b0716', '#22d3ee'] },
+  { id: 'monokai', label: 'Monokai Classic', swatch: ['#272822', '#a6e22e'] },
+];
+
 function applyTheme(mode = 'auto', persist = true) {
-  const themes = ['dark', 'light', 'nord', 'solarized', 'cyberpunk', 'auto'];
+  const themes = ['dark', 'light', 'nord', 'solarized', 'cyberpunk', 'monokai', 'auto'];
   const valid = themes.includes(mode) ? mode : 'auto';
   state.themeMode = valid;
   if (valid === 'auto') delete document.documentElement.dataset.theme;
@@ -335,19 +343,43 @@ function applyTheme(mode = 'auto', persist = true) {
 }
 
 function cycleTheme() {
-  const themes = ['auto', 'dark', 'light', 'nord', 'solarized', 'cyberpunk'];
+  const themes = ['auto', 'dark', 'light', 'nord', 'solarized', 'cyberpunk', 'monokai'];
   const idx = themes.indexOf(state.themeMode);
   const next = themes[(idx + 1) % themes.length];
   applyTheme(next, true);
-  const labels = {
-    auto: 'Auto (System)',
-    dark: 'Graphite Dark',
-    light: 'Paper Light',
-    nord: 'Nordic Frost',
-    solarized: 'Solarized Dark',
-    cyberpunk: 'Synthwave Night',
-  };
+  const labels = Object.fromEntries(THEME_OPTIONS.map((t) => [t.id, t.label]));
   showToast(`Theme: ${labels[next] || next}`);
+}
+
+/**
+ * Open or close one popover surface and keep its trigger's aria-expanded honest, so
+ * screen readers hear the state the mouse sees. The shared open/close rules live in
+ * ui/lib/popovers.js; Escape decides focus via escapeClosePlan.
+ */
+function setPopoverOpen(popoverId, open) {
+  const entry = POPOVERS.find((item) => item.popover === popoverId);
+  const pop = document.getElementById(popoverId);
+  if (!entry || !pop) return;
+  pop.classList.toggle('hidden', !open);
+  document.getElementById(entry.trigger)?.setAttribute('aria-expanded', String(open));
+}
+
+function renderThemePopover() {
+  const pop = $('#theme-popover');
+  if (!pop) return;
+  pop.innerHTML = THEME_OPTIONS.map(
+    (t) => `
+      <button type="button" class="popover-item${t.id === state.themeMode ? ' selected' : ''}" data-theme-id="${t.id}">
+        <span>${escapeHtml(t.label)}</span>
+        <span class="theme-swatch">${t.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
+      </button>`
+  ).join('');
+  pop.querySelectorAll('[data-theme-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setPopoverOpen('theme-popover', false);
+      applyTheme(btn.dataset.themeId, true);
+    });
+  });
 }
 
 function renderWelcomeTaskGrid() {
@@ -442,7 +474,10 @@ function toggleSidebar() {
 
 function estimateTokens(messages = []) {
   let total = 0;
-  for (const msg of messages) {
+  // Tolerate a null/non-array message list (e.g. malformed session data) instead of throwing.
+  const list = Array.isArray(messages) ? messages : [];
+  for (const msg of list) {
+    if (!msg || typeof msg !== 'object') continue;
     total += 8;
     if (typeof msg.content === 'string') total += Math.ceil(msg.content.length / 3.5);
     if (typeof msg.thinking === 'string') total += Math.ceil(msg.thinking.length / 3.5);
@@ -452,8 +487,14 @@ function estimateTokens(messages = []) {
   return total;
 }
 
+/** Room for one conversation. Cloud models have far more than the local setting (see the agent loop). */
+function contextLimit() {
+  const isLocal = ['ollama', 'custom', undefined].includes(state.config?.provider);
+  return isLocal ? Number(state.config?.numCtx) || 8192 : 128000;
+}
+
 function updateContextMeter(tokens, numCtx) {
-  const limit = Number(numCtx) || Number(state.config?.numCtx) || 8192;
+  const limit = Number(numCtx) || contextLimit();
   const safeTokens = Math.max(0, Number(tokens) || 0);
   const pct = Math.min(100, Math.round((safeTokens / limit) * 100));
   const label = $('#context-label');
@@ -470,6 +511,63 @@ function updateContextMeter(tokens, numCtx) {
     meter.setAttribute('aria-valuenow', String(pct));
     meter.title = `${pct}% of ${limit.toLocaleString()} token context used (estimated)`;
   }
+}
+
+/**
+ * Human phrasing for what compaction freed — e.g. "compacted 2×, saved 3.1k tokens" —
+ * built only from the `compacted` event's passes/tokensBefore/tokensAfter. Returns '' when
+ * nothing was actually saved so the meter never brags about a no-op. Pure and unit-tested.
+ */
+function formatCompactionSavings(passes, tokensBefore, tokensAfter) {
+  const before = Number(tokensBefore);
+  const after = Number(tokensAfter);
+  const saved = before - after;
+  if (!(saved > 0)) return '';
+  const count = Math.max(1, Number(passes) || 1);
+  const savedText = saved >= 1000 ? `${(saved / 1000).toFixed(1)}k` : String(saved);
+  return `compacted ${count}×, saved ${savedText} tokens`;
+}
+
+/**
+ * Hover detail behind the compaction savings summary — the raw breakdown (how many
+ * passes and the token count before → after). Empty when nothing was freed, so the
+ * tooltip never contradicts the summary line.
+ */
+function compactionDetail(passes, tokensBefore, tokensAfter) {
+  const before = Number(tokensBefore);
+  const after = Number(tokensAfter);
+  const saved = before - after;
+  if (!(saved > 0)) return '';
+  const count = Math.max(1, Number(passes) || 1);
+  return `Compacted ${count}× · ${before} → ${after} tokens`;
+}
+
+/**
+ * Render the cumulative compaction savings (passes + tokens freed) under the context meter.
+ * Empty until a compaction actually saves tokens, so the surface stays honest.
+ */
+function updateContextSavings() {
+  const el = $('#context-savings');
+  if (!el) return;
+  el.textContent = formatCompactionSavings(
+    state.compactionPasses,
+    state.compactionTokensBefore,
+    state.compactionTokensAfter,
+  );
+  // Reveal the raw breakdown (passes, tokens before → after) behind the summary on hover.
+  el.title = compactionDetail(
+    state.compactionPasses,
+    state.compactionTokensBefore,
+    state.compactionTokensAfter,
+  );
+}
+
+/** Reset the cumulative compaction savings when the user switches or starts a session. */
+function resetContextSavings() {
+  state.compactionPasses = 0;
+  state.compactionTokensBefore = 0;
+  state.compactionTokensAfter = 0;
+  updateContextSavings();
 }
 
 function formatThinkingHtml(thinkingText, isOpen = false) {
@@ -495,6 +593,7 @@ window.__lgFileSaved = (savedPath) => {
 window.__lgFolderPicked = async (folderPath) => {
   if (folderPath) {
     await setSessionWorkspaceCwd(folderPath).catch((err) => showToast(err.message));
+    rememberWorkspaceTab(folderPath);
   }
 };
 window.__lgMenuAction = (action) => {
@@ -509,6 +608,8 @@ window.__lgMenuAction = (action) => {
 };
 window.__lgReceiveFiles = async (filePaths) => {
   if (!Array.isArray(filePaths)) return;
+  // The Mac app takes the drop itself, so the page never sees the event that hides this.
+  $('#drop-overlay')?.classList.add('hidden');
   for (const fp of filePaths) {
     if (!fp || state.attachments.some((a) => a.path === fp)) continue;
     const ext = fp.split('.').pop()?.toLowerCase() || '';
@@ -547,7 +648,7 @@ function switchView(viewName) {
     loadSkills();
     loadKnowledge();
   } else if (viewName === 'automations') {
-    loadAutomations();
+    loadAutomations(); // never rejects: a failure renders its own retryable empty state
   } else if (viewName === 'settings') {
     refreshHealth();
   }
@@ -597,6 +698,13 @@ function setStatSpark(sparkId, valueId, percent, valueLabel, values = [], color 
   }
 }
 
+/** The dashboard refreshes on a timer; leave a panel alone when it would look the same. */
+function setPanelHtml(el, html) {
+  if (el._lastHtml === html) return;
+  el._lastHtml = html;
+  el.innerHTML = html;
+}
+
 // When storage runs low, surface a prominent, actionable recovery path that
 // launches the Clean-downloads capability instead of a bare warning.
 let storageAuditText = '';
@@ -607,16 +715,16 @@ function renderStorageAlert(disk) {
   lastAlertDisk = disk;
   if (!isStorageLow(disk)) {
     el.classList.add('hidden');
-    el.innerHTML = '';
+    setPanelHtml(el, '');
     return;
   }
   const freeBytes = disk?.availableBytes ?? 0;
   const usedPercent = disk?.usedPercent ?? 0;
   el.classList.remove('hidden');
-  el.innerHTML = `<span>Storage is low — ${escapeHtml(formatBytes(freeBytes))} free (${Math.round(usedPercent)}% used). Clearing downloads is the fastest way to reclaim space.</span>
-    <button type="button" class="primary-btn" data-storage-audit="1">${storageAuditText ? 'Hide details' : "What's eating space?"}</button>
+  setPanelHtml(el, `<span>Storage is low — ${escapeHtml(formatBytes(freeBytes))} free (${Math.round(usedPercent)}% used). Clearing downloads is the fastest way to reclaim space.</span>
+    <button type="button" class="secondary-btn" data-storage-audit="1">${storageAuditText ? 'Hide details' : "What's eating space?"}</button>
     <button type="button" class="primary-btn" data-clean-downloads="1">Clean downloads plan</button>
-    ${storageAuditText ? `<pre class="storage-audit-out">${escapeHtml(storageAuditText)}</pre>` : ''}`;
+    ${storageAuditText ? `<pre class="storage-audit-out">${escapeHtml(storageAuditText)}</pre>` : ''}`);
 }
 
 // Fetch the instant storage audit (read-only culprits) on demand and show it
@@ -719,15 +827,18 @@ const SUGGESTION_ICONS = {
   'summarize-inbox': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.6" /><path d="M3.8 6.8L12 12.9l8.2-6.1" /></svg>`,
   'inbox-glance': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.6" /><path d="M3.8 6.8L12 12.9l8.2-6.1" /></svg>`,
   'review-schedule': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.4" y="5" width="17.2" height="15.4" rx="2.6" /><path d="M8 3v4M16 3v4M3.4 10h17.2" /></svg>`,
-  'daily-brief': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.2v3.2M7.8 6.3l2 2.2M16.2 6.3l-2 2.2" /><path d="M5 16.2a7 7 0 0 0 14 0" /><path d="M3 20h18" /></svg>`,
   'wrap-up': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.6 8.6 0 1 0 20 14.4Z" /></svg>`,
   'network-insight': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
+  'data-hog': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
+  'low-power': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="15" height="9" rx="2"/><path d="M21 11v3M6.5 11v3"/></svg>`,
+  'free-ram': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" /></svg>`,
+  'lighter-model': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" /></svg>`,
 };
 
 function renderSmartAssist() {
   const host = $('#dash-smart-assist');
   if (!host) return;
-  const items = state.suggestions || [];
+  const items = visibleSuggestions(state.suggestions, topDisk(state.metrics));
   if (items.length === 0) {
     host.classList.add('hidden');
     host.innerHTML = '';
@@ -747,7 +858,7 @@ function renderSmartAssist() {
         </div>
         <div class="smart-assist-detail">${escapeHtml(s.detail || '')}</div>
         ${
-          s.action
+          s.action || s.applyConfig
             ? `<div class="smart-assist-foot"><button type="button" class="smart-assist-action" data-run-sug="${escapeHtml(s.id)}">${escapeHtml(s.actionLabel || 'Run')}</button></div>`
             : ''
         }
@@ -769,6 +880,7 @@ async function refreshBriefing(force = false) {
     renderBriefing();
     renderNetwork();
     refreshSuggestions();
+    if (data.stale) refreshBriefing(true);
   } catch {
     // Keep the last briefing; the next refresh retries.
   } finally {
@@ -785,12 +897,12 @@ function renderBriefing() {
   const b = state.briefing;
   if (!el) return;
   if (!b) {
-    el.textContent = 'Loading today’s briefing…';
+    setPanelHtml(el, 'Loading today’s briefing…');
     return;
   }
-  if (sub) sub.textContent = `Updated ${new Date(b.updatedAt).toLocaleTimeString()} · weather, news & email`;
+  if (sub) sub.textContent = `Updated ${formatClockTime(new Date(b.updatedAt))}`;
 
-  const newsItems = (b.news || []).slice(0, 3);
+  const newsItems = (b.news || []).slice(0, 5);
   const newsHtml = newsItems.length
     ? `<ol class="brief-list">${newsItems
         .map((n) => {
@@ -818,11 +930,11 @@ function renderBriefing() {
     ? `<div class="brief-body"><span class="weather-icon" aria-hidden="true">${w.icon || ''}</span><strong>${w.temp != null ? `${w.temp}°C` : '—'}</strong> ${escapeHtml(String(w.description || ''))}${w.feelsLike != null ? ` · feels like ${w.feelsLike}°` : ''} · high ${w.high ?? '—'}° · low ${w.low ?? '—'}°${w.city ? ` · ${escapeHtml(String(w.city))}` : ''}</div>`
     : `<div class="brief-body quiet">${escapeHtml(String(w?.error || 'Weather unavailable.'))}</div>`;
 
-  el.innerHTML = `
+  setPanelHtml(el, `
     <div class="brief-cols">
       <div class="brief-col"><div class="brief-label">World news</div>${newsHtml}</div>
       <div class="brief-col"><div class="brief-label">Email today</div>${emailHtml}<div class="brief-label">Weather</div>${weatherHtml}</div>
-    </div>`;
+    </div>`);
 }
 
 function renderNetwork() {
@@ -830,50 +942,58 @@ function renderNetwork() {
   const net = state.briefing?.network;
   if (!el) return;
   if (!net) {
-    el.textContent = 'Loading network usage…';
+    setPanelHtml(el, 'Loading network usage…');
     return;
   }
-  // Month-to-date per-app totals are the honest source for a "this month" ring;
-  // the since-launch counters are only a fallback before the first sample lands.
+  // The ring only holds traffic macOS could trace to an app, so it never matches the
+  // totals below it. The connections open right now stand in until the first sample lands.
   const monthApps = (net.monthApps || []).filter((a) => Number(a?.total) > 0);
   const usingMonth = monthApps.length > 0;
   const donut = renderNetworkDonut(usingMonth ? monthApps : net.topApps || [], {
     size: 132,
-    centerLabel: usingMonth ? 'this month' : 'since launch',
+    centerLabel: usingMonth ? 'traced to apps' : 'open now',
+    totalBytes: usingMonth ? net.tracedBytes : 0,
   });
-  const bars = renderNetworkHistoryChart(net.history || {}, { month: net.month || '' });
+  const bars = renderNetworkHistoryChart(net.history || {}, {
+    month: net.month || '',
+    width: el.clientWidth || undefined,
+    height: 70,
+  });
   const hasTraffic = Object.values(net.history || {}).some((v) => Number(v) > 0);
   const legendNote = usingMonth
-    ? ''
-    : '<div class="net-legend-note">Per-app totals build up while LocalGravity runs.</div>';
-  const emptyHint = (() => {
-    if (!hasTraffic && !Number(net.monthBytes || 0)) {
-      return '<div class="net-empty-hint">No traffic sampled yet — this fills in after the first five-minute sample.</div>';
-    }
+    ? 'macOS only shows apps with an open connection, so this is part of the total.'
+    : 'Per-app totals build up while LocalGravity runs.';
+  const emptyHint =
+    !hasTraffic && !Number(net.monthBytes || 0)
+      ? '<div class="net-empty-hint">No traffic sampled yet — this fills in after the first five-minute sample.</div>'
+      : '';
+  const recordedSince = (() => {
     // A month that only has a few recorded days (the app started tracking
     // mid-month) reads as broken unless we say so. Name the start date so the
     // empty leading days look intentional rather than like missing data.
     const activeDays = Object.keys(net.history || {}).filter((k) => Number(net.history[k]) > 0).sort();
     const first = activeDays[0] || '';
     if (first && !first.endsWith('-01') && activeDays.length < 20) {
-      const since = new Date(first).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-      return `<div class="net-empty-hint">Daily totals recorded since ${escapeHtml(since)}.</div>`;
+      const since = new Date(`${first}T00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      return ` · recorded since ${escapeHtml(since)}`;
     }
     return '';
   })();
   const speedMbps = state.lastSpeedMbps ?? net.lastSpeedMbps ?? null;
-  el.innerHTML = `
+  setPanelHtml(el, `
     <div class="net-flex">
       ${donut.svg}
-      <div class="donut-legend">${donut.legendHtml}${legendNote}</div>
+      <div class="donut-legend">${donut.legendHtml}</div>
     </div>
-    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month</div>${bars}${emptyHint}</div>` : ''}
+    <div class="net-legend-note">${legendNote}</div>
+    ${bars ? `<div class="net-bars-wrap"><div class="brief-label">Daily usage this month${recordedSince}</div>${bars}</div>` : emptyHint}
     <div class="net-stats">
+      <div class="brief-label">All Wi-Fi and Ethernet traffic</div>
       <div class="net-stat"><span class="k">This month</span><span class="v">${escapeHtml(formatBytes(net.monthBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Today</span><span class="v">${escapeHtml(formatBytes(net.todayBytes || 0))}</span></div>
       <div class="net-stat"><span class="k">Since restart</span><span class="v">${escapeHtml(formatBytes(net.sinceBootBytes || 0))}</span></div>
-      <div class="net-stat"><span class="k">Live speed</span><span class="v" id="dash-live-speed">${speedMbps ? `${Math.round(speedMbps)} Mbps` : '—'}</span></div>
-    </div>`;
+      <div class="net-stat"><span class="k">Last speed test</span><span class="v" id="dash-live-speed">${speedMbps ? `${Math.round(speedMbps)} Mbps` : '—'}</span></div>
+    </div>`);
 }
 
 async function runSpeedTest() {
@@ -937,15 +1057,8 @@ function renderDashboard() {
     diskSub.textContent = disk ? `${formatBytes(disk.usedBytes)} of ${formatBytes(disk.totalBytes)} used` : 'SSD capacity';
   }
 
-  const now = new Date();
-  const next = nextEntryFrom(state.scheduleToday, now);
-  const remaining = state.scheduleToday.filter((e) => e.startMinutes + (e.durationMin || 0) > now.getHours() * 60 + now.getMinutes()).length;
   const summary = $('#dash-summary');
-  if (summary) {
-    summary.textContent = next
-      ? `${remaining} item${remaining === 1 ? '' : 's'} left today · ${next.inProgress ? `now: ${next.entry.title}` : `next: ${next.entry.title} ${formatMinutesUntil(next.minutesUntil)}`}`
-      : `${remaining} item${remaining === 1 ? '' : 's'} left today · nothing else scheduled`;
-  }
+  if (summary) summary.textContent = summarizeDay(state.scheduleToday);
   renderSidebarBadges();
   renderBriefing();
   renderNetwork();
@@ -976,11 +1089,11 @@ function renderDashboard() {
   const rt = describeModelRuntime();
   if (modePill) {
     modePill.textContent = rt.isLocal
-      ? `Local · ${rt.model} · ${rt.mode}`
+      ? `On this Mac · ${rt.model} · ${rt.mode}`
       : `Cloud · ${rt.provLabel} · ${rt.model}`;
   }
   if (runtimeEl) {
-    const activeLabel = `${rt.model} (${rt.isLocal ? 'Local' : rt.provLabel})`;
+    const activeLabel = `${rt.model} (${rt.isLocal ? 'on this Mac' : rt.provLabel})`;
     const running = rt.runningModels;
     if (running.length > 0) {
       const totalVram = running.reduce((acc, m) => acc + (m.sizeVram || m.size || 0), 0);
@@ -1041,6 +1154,7 @@ function renderMonitor() {
     disk?.usedPercent,
     disk ? `${formatBytes(disk.availableBytes)} free` : '—'
   );
+  $('#mon-disk')?.closest('.stat-tile')?.classList.toggle('is-critical', isStorageLow(disk));
 
   const runningModels = state.health?.ollama?.runningModels || [];
   const totalVram = runningModels.reduce((acc, m) => acc + (m.sizeVram || m.size || 0), 0);
@@ -1048,18 +1162,18 @@ function renderMonitor() {
   const telChart = $('#monitor-timeline-chart');
   const telStats = $('#monitor-telemetry-stats');
   if (telChart) {
-    const chart = renderMultiSeriesChart(state.metricsHistory, { activeSeries: state.monitorChartSeries });
+    const chart = renderMultiSeriesChart(state.metricsHistory, {
+      activeSeries: state.monitorChartSeries,
+      width: telChart.clientWidth,
+      height: 205,
+    });
     telChart.innerHTML = chart.svg;
     if (telStats) {
       const fmtMetric = (label, color, s) =>
         s.current === null
           ? `<span class="telemetry-stat-pill"><span class="telemetry-dot" style="background:${color}"></span>${label}: —</span>`
           : `<span class="telemetry-stat-pill"><span class="telemetry-dot" style="background:${color}"></span><strong>${label}</strong> ${s.current}% · peak ${s.peak}% · avg ${s.avg}%</span>`;
-      telStats.innerHTML = [
-        fmtMetric('CPU', 'var(--accent)', chart.stats.cpu),
-        fmtMetric('Memory', 'var(--signal-green)', chart.stats.mem),
-        fmtMetric('GPU', 'var(--signal-amber)', chart.stats.gpu),
-      ].join('');
+      telStats.innerHTML = TELEMETRY_SERIES.map((m) => fmtMetric(m.label, m.color, chart.stats[m.key])).join('');
     }
   }
 
@@ -1168,6 +1282,15 @@ function renderMonitor() {
   if (updated) updated.textContent = `Updated ${new Date(metrics.timestamp).toLocaleTimeString()} · samples refresh every 4 s`;
 }
 
+/**
+ * Live phase label for the running turn, including the "no response" marker once the SSE
+ * watchdog has gone quiet. Rendering and the 1s timer must agree, so both call this.
+ */
+function livePhaseLabel(item, model, isWarming) {
+  if (state.cancelRequest) return 'Stopping';
+  return getLivePhase(item, model, isWarming, Boolean(state.streamStalled));
+}
+
 async function refreshSystemMetrics() {
   try {
     const data = await apiRequest('/api/system/metrics');
@@ -1184,6 +1307,10 @@ async function refreshSystemMetrics() {
         disk: state.metrics.disks?.[0]?.usedPercent ?? null,
       });
       if (state.metricsHistory.length > 60) state.metricsHistory.shift();
+    }
+    if (data.ollama && state.health) {
+      state.health.ollama = data.ollama;
+      renderSidebarStatus();
     }
     if (state.view === 'dashboard') {
       renderDashboard();
@@ -1223,7 +1350,7 @@ function renderScheduleWeek() {
   const chartHost = $('#schedule-week-chart');
   const kpiHost = $('#schedule-chart-kpis');
   if (chartHost) {
-    const chart = renderWeeklyScheduleChart(entries, today);
+    const chart = renderWeeklyScheduleChart(entries, today, new Date(), { width: chartHost.clientWidth });
     chartHost.innerHTML =
       chart.svg +
       (chart.totalHours === 0
@@ -1309,6 +1436,14 @@ function updateHeaderControls() {
   const provLabel = prov === 'ollama' ? 'Local' : state.presets?.[prov]?.label?.split(' ')[0] || prov;
   $('#active-model-label').textContent = `${model} (${provLabel})`;
 
+  // The pill's status dot reflects where the model runs — green for local Ollama,
+  // accent for a cloud provider — so the current scope reads at a glance.
+  const dot = $('#model-picker-btn .pill-dot');
+  if (dot) {
+    dot.classList.toggle('is-local', prov === 'ollama');
+    dot.classList.toggle('is-cloud', prov !== 'ollama');
+  }
+
   const thinkBtn = $('#thinking-toggle');
   thinkBtn.classList.toggle('active', Boolean(state.config.thinking));
   thinkBtn.textContent = `Deep Think: ${state.config.thinking ? 'On' : 'Off'}`;
@@ -1391,6 +1526,74 @@ function syncSessionToolbar() {
   if (modeSelect) {
     modeSelect.value = state.activeSession?.mode || 'auto';
   }
+  renderWorkspaceTabs();
+  renderVerifyHistoryChip();
+}
+
+/**
+ * The verdict-history chip: one tappable pill for a session that has recorded verify_task
+ * verdicts (session.verifyTaskHistory, persisted with the session), opening the per-run
+ * list with each run's verdict, tally, and trend. Hidden when a session has no verdicts,
+ * so the header stays quiet until verification actually happened.
+ */
+function renderVerifyHistoryChip() {
+  const btn = $('#verify-history-btn');
+  const pop = $('#verify-history-popover');
+  if (!btn || !pop) return;
+  const chip = verdictHistoryChip(state.activeSession?.verifyTaskHistory);
+  if (!chip) {
+    btn.classList.add('hidden');
+    setPopoverOpen('verify-history-popover', false);
+    pop.innerHTML = '';
+    return;
+  }
+  btn.classList.remove('hidden');
+  btn.textContent = `Verifications · ${chip.total}`;
+  pop.innerHTML = verifyHistoryPanelHtml(chip);
+}
+
+/**
+ * The workspace tab strip: one pill per remembered project folder, so hopping
+ * between repositories is a click instead of a folder-picker round trip. Tabs
+ * appear as folders are picked; clicking one retargets the chat's workspace,
+ * and the little × forgets the folder.
+ */
+function renderWorkspaceTabs() {
+  const strip = $('#workspace-tabs');
+  if (!strip) return;
+  const tabs = state.workspaceTabs;
+  strip.classList.toggle('hidden', tabs.length === 0);
+  if (tabs.length === 0) {
+    strip.innerHTML = '';
+    return;
+  }
+  const activePath = normalizeTabPath(state.activeSession?.cwd || '');
+  strip.innerHTML = tabs
+    .map((tab) => {
+      const label = workspaceTabLabel(tab);
+      const isActive = tab === activePath;
+      return `<div class="workspace-tab${isActive ? ' active' : ''}" title="${escapeHtml(tab)}">
+        <button type="button" class="workspace-tab-btn" data-tab-path="${escapeHtml(tab)}" role="tab" aria-selected="${isActive}">${escapeHtml(label)}</button>
+        <button type="button" class="workspace-tab-close" data-tab-remove="${escapeHtml(tab)}" aria-label="Close ${escapeHtml(label)} workspace tab">×</button>
+      </div>`;
+    })
+    .join('');
+}
+
+/** Remember a picked folder as a workspace tab (most recent first). */
+function rememberWorkspaceTab(path) {
+  const next = addWorkspaceTab(state.workspaceTabs, path);
+  if (next.join('\n') === state.workspaceTabs.join('\n')) return;
+  state.workspaceTabs = next;
+  localStorage.setItem(WORKSPACE_TABS_KEY, JSON.stringify(next));
+  renderWorkspaceTabs();
+}
+
+/** Forget a workspace tab; closing a tab never touches the folder itself. */
+function forgetWorkspaceTab(path) {
+  state.workspaceTabs = removeWorkspaceTab(state.workspaceTabs, path);
+  localStorage.setItem(WORKSPACE_TABS_KEY, JSON.stringify(state.workspaceTabs));
+  renderWorkspaceTabs();
 }
 
 async function ensureActiveSession(defaultTitle = 'New Task') {
@@ -1429,7 +1632,7 @@ function pickWorkspaceFolder() {
     'Project Working Folder',
     `
     <div class="form-field">
-      <label>Absolute folder path</label>
+      <label for="m-cwd-input">Absolute folder path</label>
       <input id="m-cwd-input" class="text-input" value="${escapeHtml(state.activeSession?.cwd || '')}" placeholder="/Users/you/Projects/my-app" />
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -1450,6 +1653,7 @@ function pickWorkspaceFolder() {
     try {
       const nextCwd = ($('#m-cwd-input')?.value || '').trim();
       await setSessionWorkspaceCwd(nextCwd);
+      if (nextCwd) rememberWorkspaceTab(nextCwd);
       closeModal();
     } catch (err) {
       showToast(err.message);
@@ -1463,7 +1667,7 @@ function openRenameSessionModal(session) {
     'Rename Conversation',
     `
     <div class="form-field">
-      <label>Title</label>
+      <label for="m-session-title">Title</label>
       <input id="m-session-title" class="text-input" value="${escapeHtml(session.title || '')}" placeholder="Conversation title" />
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -1596,20 +1800,25 @@ function closeArtifactCanvas() {
   $('#agent-split')?.classList.remove('canvas-open');
 }
 
+/** The message being read aloud is known by its chat as well as its place in it. */
+function isBeingRead(idx) {
+  return state.speaking?.index === idx && state.speaking.sessionId === state.activeSession?.id;
+}
+
 async function stopSpeakAudio() {
-  state.speakingMessageIndex = null;
+  state.speaking = null;
   await apiRequest('/api/chat/speak/stop', { method: 'POST' }).catch(() => {});
   renderMessages(false);
 }
 
 async function toggleSpeakMessage(idx, rawText) {
-  if (state.speakingMessageIndex === idx) {
+  if (isBeingRead(idx)) {
     await stopSpeakAudio();
     return;
   }
   const clean = String(rawText || '').trim();
   if (!clean) return;
-  state.speakingMessageIndex = idx;
+  state.speaking = { sessionId: state.activeSession?.id, index: idx };
   renderMessages(false);
   try {
     await apiRequest('/api/chat/speak', {
@@ -1618,7 +1827,7 @@ async function toggleSpeakMessage(idx, rawText) {
     });
     showToast('Reading reply aloud via macOS voice');
   } catch (err) {
-    state.speakingMessageIndex = null;
+    state.speaking = null;
     renderMessages(false);
     showToast(err.message || 'Could not speak reply');
   }
@@ -1686,17 +1895,17 @@ function renderSessionItemHtml(s) {
   return `
     <div class="session-item ${state.activeSession?.id === s.id ? 'active' : ''}${s.pinned ? ' is-pinned' : ''}" data-id="${escapeHtml(s.id)}">
       ${state.isRunning && state.runningSessionId === s.id ? '<span class="session-running-dot" title="Running"></span>' : ''}
-      <span class="session-title-wrap">
+      <button type="button" class="session-title-wrap"${state.activeSession?.id === s.id ? ' aria-current="true"' : ''}>
         <span class="session-title" title="${escapeHtml(s.title)}">${s.pinned ? '<span class="session-pin-badge" title="Pinned"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg></span>' : ''}${escapeHtml(s.title)}</span>
         ${s.snippet ? `<span class="session-snippet" title="${escapeHtml(s.snippet)}">${escapeHtml(s.snippet)}</span>` : ''}
-      </span>
+      </button>
       ${s.source === 'scheduled' ? '<span class="session-badge">Auto</span>' : ''}
       <span class="session-meta">
         <span class="session-time">${escapeHtml(formatRelativeTime(s.updatedAt))}</span>
         <span class="session-actions">
-          <button type="button" class="session-action-icon session-pin-btn" data-pin="${escapeHtml(s.id)}" title="${s.pinned ? 'Unpin conversation' : 'Pin conversation'}">${s.pinned ? '★' : '☆'}</button>
-          <button type="button" class="session-action-icon session-rename-btn" data-rename="${escapeHtml(s.id)}" title="Rename conversation">✎</button>
-          <button type="button" class="session-del-btn" data-del="${escapeHtml(s.id)}" title="Delete session">×</button>
+          <button type="button" class="session-action-icon session-pin-btn" data-pin="${escapeHtml(s.id)}" title="${s.pinned ? 'Unpin conversation' : 'Pin conversation'}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${escapeHtml(s.title)}">${s.pinned ? '★' : '☆'}</button>
+          <button type="button" class="session-action-icon session-rename-btn" data-rename="${escapeHtml(s.id)}" title="Rename conversation" aria-label="Rename ${escapeHtml(s.title)}">✎</button>
+          <button type="button" class="session-del-btn" data-del="${escapeHtml(s.id)}" title="Delete session" aria-label="Delete ${escapeHtml(s.title)}">×</button>
         </span>
       </span>
     </div>`;
@@ -1751,271 +1960,12 @@ function renderAttachments() {
     .join('');
 }
 
-function groupMessagesForDisplay(messages = []) {
-  const items = [];
-  let currentAssistant = null;
-
-  for (let i = 0; i < messages.length; i += 1) {
-    const msg = messages[i];
-    if (msg.role === 'user') {
-      if (msg.isCompactionSummary) {
-        items.push({ type: 'compaction', content: msg.content, rawStartIndex: i, rawEndIndex: i });
-      } else {
-        currentAssistant = null;
-        items.push({ type: 'user', msg, rawStartIndex: i, rawEndIndex: i });
-      }
-    } else if (msg.role === 'assistant') {
-      if (!currentAssistant) {
-        currentAssistant = {
-          type: 'assistant',
-          rawStartIndex: i,
-          rawEndIndex: i,
-          thinking: [],
-          tools: [],
-          content: '',
-          plan: null,
-          selfImprovedLessons: [],
-          usage: null,
-          isError: false,
-        };
-        items.push(currentAssistant);
-      } else {
-        currentAssistant.rawEndIndex = i;
-      }
-      if (msg.thinking) currentAssistant.thinking.push(msg.thinking);
-      if (Array.isArray(msg.toolCalls)) {
-        for (const tc of msg.toolCalls) {
-          currentAssistant.tools.push({
-            id: tc.id,
-            name: tc.name,
-            arguments: tc.arguments,
-            status: 'done',
-            output: '',
-            diff: '',
-            images: [],
-          });
-        }
-      }
-      if (msg.content) {
-        currentAssistant.content += (currentAssistant.content ? '\n\n' : '') + msg.content;
-      }
-      if (msg.usage) currentAssistant.usage = msg.usage;
-      if (msg.isError) currentAssistant.isError = true;
-    } else if (msg.role === 'tool' && currentAssistant) {
-      currentAssistant.rawEndIndex = i;
-      const toolEntry = currentAssistant.tools.find((t) => t.id === msg.toolCallId);
-      if (toolEntry) {
-        toolEntry.output = msg.content || '';
-        toolEntry.diff = msg.diff || '';
-        toolEntry.images = msg.images || [];
-        if (toolEntry.name === 'update_plan') {
-          currentAssistant.plan = parsePlanFromOutput(msg.content || '');
-        }
-        const out = String(msg.content || '');
-        const exitNonZero = /^Exit code:\s*(?!0\b)\d+/m.test(out);
-        const heuristicFailed =
-          out.startsWith('Blocked') ||
-          out.startsWith('User denied') ||
-          out.startsWith('Tool ') ||
-          out.startsWith('[Self-Healing Loop Breaker]') ||
-          out.includes('failed') ||
-          exitNonZero;
-        // Prefer the tool's real ok flag; fall back to output heuristics for older sessions.
-        const failed = typeof msg.ok === 'boolean' ? !msg.ok : heuristicFailed;
-        toolEntry.status = failed ? 'fail' : 'ok';
-      }
-    }
-  }
-  return items;
-}
-
-function parsePlanFromOutput(output) {
-  const lines = String(output || '').split('\n');
-  const steps = [];
-  for (const line of lines) {
-    const m = /^\[([x>\s])\]\s*(.+)$/.exec(line.trim());
-    if (m) {
-      const mark = m[1].trim();
-      steps.push({ text: m[2].trim(), status: mark === 'x' ? 'done' : mark === '>' ? 'active' : 'pending' });
-    }
-  }
-  return steps.length > 0 ? steps : null;
-}
-
-function buildPlanHtml(item) {
-  const plan = item.plan;
-  if (!Array.isArray(plan) || plan.length === 0) return '';
-  const done = plan.filter((s) => s.status === 'done').length;
-  const rows = plan
-    .map((s) => {
-      const icon = s.status === 'done' ? '&#10003;' : s.status === 'active' ? '&#9679;' : '&#9675;';
-      const cls = s.status === 'done' ? 'done' : s.status === 'active' ? 'active' : 'pending';
-      return `<li class="plan-step ${cls}"><span class="plan-icon">${icon}</span><span class="plan-text">${escapeHtml(s.text)}</span></li>`;
-    })
-    .join('');
-  return `<div class="plan-panel"><div class="plan-head"><span>Plan</span><span class="plan-progress">${done}/${plan.length}</span></div><ul class="plan-list">${rows}</ul></div>`;
-}
-
-function buildToolBodyHtml(tool) {
-  const diff = String(tool.diff || '');
-  if (diff) {
-    const lines = diff.split('\n');
-    const shown = lines.slice(0, 140);
-    const body = shown
-      .map((line) => {
-        const cls =
-          line.startsWith('+++') || line.startsWith('---')
-            ? 'diff-meta'
-            : line.startsWith('+')
-              ? 'diff-add'
-              : line.startsWith('-')
-                ? 'diff-del'
-                : 'diff-ctx';
-        return `<span class="diff-line ${cls}">${escapeHtml(line) || ' '}</span>`;
-      })
-      .join('');
-    const truncated = lines.length > shown.length ? '<span class="diff-line diff-meta">... diff truncated</span>' : '';
-    return `<div class="tool-body tool-diff">${body}${truncated}</div>`;
-  }
-
-  const output = String(tool.output || '');
-  if (output) {
-    if (tool.status === 'running' || output.length <= 600) {
-      return `<pre class="tool-body">${escapeHtml(output)}</pre>`;
-    }
-    return `<details class="tool-details"><summary>Output · ${output.split('\n').length} lines</summary><pre class="tool-body">${escapeHtml(output)}</pre></details>`;
-  }
-
-  return `<pre class="tool-body">${escapeHtml(JSON.stringify(tool.arguments || {}, null, 2))}</pre>`;
-}
-
-/**
- * macOS blocks protected folders (Downloads, Desktop, Documents) with a system
- * dialog the app cannot click. When a tool reports that denial, point at the one
- * place a human can grant it permanently instead of silently failing again.
- */
-function permissionHintHtml(tool) {
-  const output = String(tool.output || '');
-  if (!output || tool.status === 'running') return '';
-  const denied =
-    /(?:not authorized|operation not permitted|permission denied|errno -1|tcc|full disk access)/i.test(output);
-  if (!denied) return '';
-  return `<div class="permission-note">
-    <span>macOS blocked a protected folder for this action. Grant it once; LocalGravity's signature is stable now, so it stays granted.</span>
-    <button type="button" class="permission-btn" data-privacy-pane="allfiles">Open Privacy settings</button>
-  </div>`;
-}
-
-function formatToolDisplayMeta(tool) {
-  const meta = HUMAN_TOOL_META[tool.name];
-  const label = meta ? meta.label : tool.name;
-  let subtitle = '';
-  try {
-    subtitle = meta?.summarize ? String(meta.summarize(tool.arguments || {}) || '').trim() : '';
-  } catch {
-    subtitle = '';
-  }
-  return { label, subtitle };
-}
-
-function buildToolsHtml(tools = []) {
-  return (tools || [])
-    .map((t) => {
-      const { label, subtitle } = formatToolDisplayMeta(t);
-      const badgeCls = t.status === 'ok' ? 'ok' : t.status === 'fail' ? 'fail' : t.status === 'wait' ? 'wait' : '';
-      const badgeLabel =
-        t.status === 'ok'
-          ? 'Done'
-          : t.status === 'fail'
-            ? 'Failed'
-            : t.status === 'wait'
-              ? 'Needs approval'
-              : 'Running';
-      const durationHtml =
-        Number.isFinite(t.durationMs) && t.durationMs > 0
-          ? `<span class="tool-duration">${(t.durationMs / 1000).toFixed(1)}s</span>`
-          : '';
-      const thumbs =
-        Array.isArray(t.images) && t.images.length > 0
-          ? `<div class="media-thumbs">${t.images
-              .map((b64) => `<img class="media-thumb" src="${b64.startsWith('data:') ? b64 : `data:image/png;base64,${b64}`}" alt="Media preview" />`)
-              .join('')}</div>`
-          : '';
-
-      let approvalHtml = '';
-      if (t.approval) {
-        approvalHtml = `
-          <div class="approval-panel" data-tool-id="${escapeHtml(t.id)}">
-            <div class="approval-reason">${escapeHtml(t.approval.reason || 'Approval required')}</div>
-            ${
-              t.name === 'run_command'
-                ? `<input type="text" class="approval-cmd-edit" data-tool-id="${escapeHtml(t.id)}" value="${escapeHtml(t.approval.editedValue ?? t.approval.preview ?? t.arguments?.command ?? '')}" />`
-                : `<pre class="tool-body" style="margin:0;">${escapeHtml(t.approval.preview || '')}</pre>`
-            }
-            <div class="approval-actions">
-              <button type="button" class="primary-btn approve-btn" data-tool-id="${escapeHtml(t.id)}">Approve & Run</button>
-              <button type="button" class="danger-btn deny-btn" data-tool-id="${escapeHtml(t.id)}">Deny</button>
-            </div>
-          </div>`;
-      }
-
-      return `
-        <div class="tool-card" data-card-tool-id="${escapeHtml(t.id)}">
-          <div class="tool-head">
-            <span class="tool-head-left">
-              <span class="tool-name">${escapeHtml(label)}</span>
-              ${subtitle ? `<span class="tool-subtitle" title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</span>` : ''}
-            </span>
-            <span class="tool-head-right">${durationHtml}<span class="tool-badge ${badgeCls}">${badgeLabel}</span></span>
-          </div>
-          ${buildToolBodyHtml(t)}
-          ${permissionHintHtml(t)}
-          ${thumbs}
-          ${approvalHtml}
-        </div>`;
-    })
-    .join('');
-}
-
-function formatTelemetryBadge(usage) {
-  if (!usage || typeof usage !== 'object') return '';
-  const parts = [];
-  if (Number.isFinite(usage.durationMs) && usage.durationMs > 0) {
-    parts.push(`${(usage.durationMs / 1000).toFixed(1)}s`);
-  }
-  if (Number.isFinite(usage.completionTokens) && usage.completionTokens > 0) {
-    parts.push(`${usage.completionTokens} tok`);
-    if (Number.isFinite(usage.durationMs) && usage.durationMs >= 300) {
-      const tps = (usage.completionTokens / (usage.durationMs / 1000)).toFixed(1);
-      parts.push(`${tps} tok/s`);
-    }
-  }
-  return parts.length > 0 ? `<span class="turn-telemetry">${escapeHtml(parts.join(' · '))}</span>` : '';
-}
-
-function buildFollowupChipsHtml(item, idx, isLastCompleted) {
+function buildFollowupChipsHtml(item, isLastCompleted) {
   if (!isLastCompleted || item.isStreaming || item.isError || !item.content) return '';
-  const chips = [
-    { label: 'Summarize in 3 bullets', prompt: 'Summarize the previous answer in 3 crisp bullet points.' },
-  ];
-  const toolNames = new Set((item.tools || []).map((t) => t.name));
-  if (toolNames.has('edit_file') || toolNames.has('write_file') || toolNames.has('run_command')) {
-    chips.push({ label: 'Verify & run tests', prompt: 'Verify the changes and run the relevant checks or tests cleanly.' });
-  } else {
-    chips.push({ label: 'Turn into a Skill', prompt: 'Distill this approach into a reusable SKILL.md using save_skill.' });
-  }
-  chips.push({
-    label: 'Copy reply to clipboard',
-    action: 'copy',
-    idx,
-  });
-
-  return `<div class="followup-chips">${chips
-    .map((c) =>
-      c.action === 'copy'
-        ? `<button type="button" class="followup-chip followup-copy-btn" data-idx="${idx}">${escapeHtml(c.label)}</button>`
-        : `<button type="button" class="followup-chip" data-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
-    )
+  const followups = followupsFor(item);
+  if (followups.length === 0) return '';
+  return `<div class="followup-chips">${followups
+    .map((f) => `<button type="button" class="followup-chip" data-prompt="${escapeHtml(f.prompt)}">${escapeHtml(f.label)}</button>`)
     .join('')}</div>`;
 }
 
@@ -2046,55 +1996,63 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
   const thinkingHtml = formatThinkingHtml(thinkingCombined, item.isStreaming && !item.content);
 
   const tools = item.tools || [];
-  const canFoldTools = !item.isStreaming && tools.length >= 2 && !tools.some((t) => t.status === 'wait' || t.status === 'running');
-  const isFolded = canFoldTools && state.collapsedToolGroups.has(idx);
-  const toolsSummaryHtml = canFoldTools
-    ? `<div class="tools-summary-bar">
-        <span>${tools.length} tools executed</span>
-        <button type="button" class="tools-collapse-btn" data-idx="${idx}">${isFolded ? 'Show tool details' : 'Hide tool details'}</button>
-      </div>`
+  const steps = stepsOf(item);
+  const canFold = canFoldTurn(item);
+  const isFolded = canFold && !state.expandedToolGroups.has(idx);
+  const stepsToggleHtml = canFold
+    ? `<button type="button" class="steps-toggle" data-idx="${idx}" aria-expanded="${!isFolded}">${escapeHtml(turnStepsLabel(item))}</button>`
     : '';
-  const toolsHtml = isFolded ? '' : buildToolsHtml(tools);
-
-  const selfImprovedHtml =
-    Array.isArray(item.selfImprovedLessons) && item.selfImprovedLessons.length > 0
-      ? `<div class="self-improved-card">
-          <div class="self-improved-head">Self-Programmed Lesson (Saved to LEARNED_FIXES.md)</div>
-          <ul class="self-improved-list">
-            ${item.selfImprovedLessons.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
-          </ul>
-        </div>`
+  const toolsHtml = isFolded ? buildToolsHtml(steps.filter(visibleWhenFolded), { compact: true }) : buildToolsHtml(steps);
+  const cutOffReason = item.truncated
+    ? 'This reply was cut off because the model ran out of room.'
+    : item.stoppedEarly
+      ? 'This reply was stopped before it was finished.'
       : '';
+  const cutOffHtml = cutOffReason && !item.isStreaming ? `<div class="empty-reply-note">${cutOffReason}</div>` : '';
+  // The debugging tree is an explorable view of the whole turn (plan → reasoning → tools →
+  // answer), toggled from the actions row and mirrored full-screen in the Artifact Canvas.
+  const hasTrace = tools.length > 0 || thinkingCombined.length > 0;
+  const isTreeOpen = hasTrace && state.debugTreeOpen.has(idx);
+  const debugTreePanel = isTreeOpen
+    ? `<div class="debug-tree-wrap">${debugTreePanelHtml(item, { toolLabel: formatToolDisplayMeta })}
+         <div class="debug-tree-actions">
+           <button type="button" class="msg-action-btn debug-canvas-btn" data-idx="${idx}">Explore in canvas</button>
+         </div>
+       </div>`
+    : '';
 
   const modelLabel = item.usage?.model || state.config?.model || 'LocalGravity';
   const provKey = item.usage?.provider || state.config?.provider || 'ollama';
   const provLabel = provKey === 'ollama' ? 'Local' : state.presets?.[provKey]?.label?.split(' ')[0] || provKey;
-  const isSpeaking = state.speakingMessageIndex === idx;
+  const isSpeaking = isBeingRead(idx);
 
   const showActions = !item.isStreaming || item.isError;
+  const hasReply = !item.isStreaming && Boolean(item.content);
+  const actionBtn = (cls, label) => `<button type="button" class="msg-action-btn ${cls}" data-idx="${idx}">${label}</button>`;
+  const moreItems = [
+    hasReply && !isSpeaking ? actionBtn('speak-reply-btn', 'Read aloud') : '',
+    hasReply ? actionBtn('fork-turn-btn', 'Branch') : '',
+    hasTrace ? actionBtn('debug-tree-btn', isTreeOpen ? 'Hide debug tree' : 'Debug tree') : '',
+    hasReply ? actionBtn('teach-skill-btn', 'Teach as skill') : '',
+    hasReply ? actionBtn('save-auto-btn', 'Save automation') : '',
+  ].join('');
   const actionsHtml = showActions
     ? `<div class="msg-actions">
-        <button type="button" class="msg-action-btn retry-turn-btn" data-idx="${idx}">Regenerate</button>
-        ${
-          !item.isStreaming && item.content
-            ? `<button type="button" class="msg-action-btn speak-reply-btn${isSpeaking ? ' speaking' : ''}" data-idx="${idx}">${isSpeaking ? 'Stop reading' : 'Read aloud'}</button>
-               <button type="button" class="msg-action-btn copy-reply-btn" data-idx="${idx}">Copy reply</button>
-               <button type="button" class="msg-action-btn fork-turn-btn" data-idx="${idx}">Branch</button>
-               <button type="button" class="msg-action-btn teach-skill-btn" data-idx="${idx}">Teach as skill</button>
-               <button type="button" class="msg-action-btn save-auto-btn" data-idx="${idx}">Save automation</button>`
-            : ''
-        }
+        ${hasReply ? actionBtn('copy-reply-btn', 'Copy') : ''}
+        ${actionBtn('retry-turn-btn', 'Regenerate')}
+        ${isSpeaking ? actionBtn('speak-reply-btn speaking', 'Stop reading') : ''}
+        ${moreItems ? `<details class="msg-more"><summary class="msg-action-btn">More</summary><div class="msg-more-menu">${moreItems}</div></details>` : ''}
         ${formatTelemetryBadge(item.usage)}
       </div>`
     : '';
 
   const model = state.config?.model || 'model';
   const isWarming = state.config?.provider === 'ollama' && requestOllamaWarmup.isPending(model);
-  const phaseLabel = escapeHtml(getLivePhase(item, model, isWarming));
+  const phaseLabel = escapeHtml(livePhaseLabel(item, model, isWarming));
 
   const elapsedSec = Math.max(0, Math.floor((Date.now() - state.runStartedAt) / 1000));
   const liveStatusHtml = item.isStreaming
-    ? `<div class="live-status-line"><span class="pulse-dot" aria-hidden="true"></span><span id="live-status-phase" aria-live="polite">${phaseLabel}</span> (<span id="live-elapsed-seconds">${elapsedSec}</span>s)...</div>`
+    ? `<div class="live-status-line"><span class="pulse-dot" aria-hidden="true"></span><span id="live-status-phase" aria-live="polite">${phaseLabel}</span><span><span id="live-elapsed-seconds">${elapsedSec}</span> s</span></div>`
     : '';
 
   return `
@@ -2102,13 +2060,14 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
       <div class="msg-assistant${item.isError ? ' error' : ''}">
         ${liveStatusHtml}
         <div class="assistant-identity"><span class="assistant-avatar" aria-hidden="true">L</span><span>${escapeHtml(modelLabel)}</span><span class="assistant-provider-tag">${escapeHtml(provLabel)}</span></div>
-        <div class="live-plan-slot">${buildPlanHtml(item)}</div>
-        <div class="live-thinking-slot">${thinkingHtml}</div>
-        <div class="live-tools-slot">${toolsSummaryHtml}${toolsHtml}</div>
-        <div class="live-self-improved-slot">${selfImprovedHtml}</div>
-        <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content)}</div>` : ''}${blankReplyHtml}</div>
+        ${stepsToggleHtml}
+        <div class="live-plan-slot">${isFolded ? '' : buildPlanHtml(item)}</div>
+        <div class="live-thinking-slot">${isFolded ? '' : thinkingHtml}</div>
+        <div class="live-tools-slot">${toolsHtml}${debugTreePanel}</div>
+        <div class="live-learning-slot">${learningNotesHtml(item)}</div>
+        <div class="live-md-slot">${item.content ? `<div class="md-body">${renderMarkdown(item.content, { cache: !item.isStreaming })}</div>` : ''}${blankReplyHtml}${cutOffHtml}</div>
         ${actionsHtml}
-        ${buildFollowupChipsHtml(item, idx, isLastCompleted)}
+        ${buildFollowupChipsHtml(item, isLastCompleted)}
       </div>
     </div>`;
 }
@@ -2153,6 +2112,8 @@ function renderMessages(forceScroll = false) {
   }
 
   const historyItems = groupMessagesForDisplay(messages);
+  // A chat reopened mid-reply already has this turn's finished steps saved; the live row shows them.
+  if (showLiveHere && historyItems.at(-1)?.type === 'assistant') historyItems.pop();
   state.displayedItems = showLiveHere ? [...historyItems, state.liveAssistantMsg] : historyItems;
 
   const historyHtml = historyItems
@@ -2194,23 +2155,35 @@ function scheduleLiveUpdate() {
     if (phaseEl) {
       const model = state.config?.model || 'model';
       const isWarming = state.config?.provider === 'ollama' && requestOllamaWarmup.isPending(model);
-      phaseEl.textContent = getLivePhase(item, model, isWarming);
+      phaseEl.textContent = livePhaseLabel(item, model, isWarming);
     }
+
+    const now = performance.now();
+    let isBehind = false;
 
     const thinkingCombined = (item.thinking || []).join('').trim();
     if (item._lastThinkingRendered !== thinkingCombined) {
-      item._lastThinkingRendered = thinkingCombined;
       const thinkSlot = liveRow.querySelector('.live-thinking-slot');
-      if (thinkSlot) {
-        thinkSlot.innerHTML = formatThinkingHtml(thinkingCombined, !item.content);
+      if (!shouldRenderStreamingMarkdown(item._lastThinkingRenderAt, now)) {
+        isBehind = true;
+      } else if (thinkSlot) {
+        item._lastThinkingRendered = thinkingCombined;
+        item._lastThinkingRenderAt = now;
+        const wasOpen = thinkSlot.querySelector('.thinking-box')?.open;
+        const scrollTop = thinkSlot.querySelector('.thinking-content')?.scrollTop;
+        thinkSlot.innerHTML = formatThinkingHtml(thinkingCombined, wasOpen ?? !item.content);
+        const content = thinkSlot.querySelector('.thinking-content');
+        if (content && scrollTop) content.scrollTop = scrollTop;
       }
     }
 
+    // Output from a running command goes straight into its own card further down.
+    const isStreamingOutput = (t) => t.status === 'running' && Boolean(t.output) && !t.diff;
     const toolsSig = JSON.stringify(
       (item.tools || []).map((t) => [
         t.id,
         t.status,
-        t.output?.length || 0,
+        isStreamingOutput(t) ? 0 : t.output?.length || 0,
         t.diff?.length || 0,
         t.images?.length || 0,
         Boolean(t.approval),
@@ -2233,7 +2206,7 @@ function scheduleLiveUpdate() {
           }
         }
 
-        toolsSlot.innerHTML = buildToolsHtml(item.tools);
+        toolsSlot.innerHTML = buildToolsHtml(stepsOf(item));
 
         if (focusedToolId) {
           const restoredInput = toolsSlot.querySelector(`.approval-cmd-edit[data-tool-id="${CSS.escape(focusedToolId)}"]`);
@@ -2245,6 +2218,10 @@ function scheduleLiveUpdate() {
         }
       }
     }
+    for (const t of (item.tools || []).filter(isStreamingOutput)) {
+      const output = liveRow.querySelector('.live-tools-slot')?.querySelector(`[data-card-tool-id="${CSS.escape(t.id)}"] .tool-body`);
+      if (output && output.textContent !== t.output) output.textContent = t.output;
+    }
 
     const planSig = JSON.stringify(item.plan || []);
     if (item._lastPlanSig !== planSig) {
@@ -2253,36 +2230,27 @@ function scheduleLiveUpdate() {
       if (planSlot) planSlot.innerHTML = buildPlanHtml(item);
     }
 
-    const lessonsSig = (item.selfImprovedLessons || []).join('|');
-    if (item._lastLessonsSig !== lessonsSig) {
-      item._lastLessonsSig = lessonsSig;
-      const selfSlot = liveRow.querySelector('.live-self-improved-slot');
-      if (selfSlot) {
-        selfSlot.innerHTML =
-          item.selfImprovedLessons?.length > 0
-            ? `<div class="self-improved-card">
-                <div class="self-improved-head">Self-Programmed Lesson (Saved to LEARNED_FIXES.md)</div>
-                <ul class="self-improved-list">
-                  ${item.selfImprovedLessons.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
-                </ul>
-              </div>`
-            : '';
-      }
+    const learningHtml = learningNotesHtml(item);
+    if ((item._lastLearningHtml ?? '') !== learningHtml) {
+      item._lastLearningHtml = learningHtml;
+      const learningSlot = liveRow.querySelector('.live-learning-slot');
+      if (learningSlot) learningSlot.innerHTML = learningHtml;
     }
 
-    const now = performance.now();
-    if (
-      item._lastContentRendered !== item.content &&
-      shouldRenderStreamingMarkdown(item._lastMarkdownRenderAt, now)
-    ) {
+    if (item._lastContentRendered !== item.content && !shouldRenderStreamingMarkdown(item._lastMarkdownRenderAt, now)) {
+      isBehind = true;
+    } else if (item._lastContentRendered !== item.content) {
       item._lastContentRendered = item.content;
       item._lastMarkdownRenderAt = now;
       const mdSlot = liveRow.querySelector('.live-md-slot');
       if (mdSlot) {
-        mdSlot.innerHTML = item.content ? `<div class="md-body">${renderMarkdown(item.content)}</div>` : '';
+        mdSlot.innerHTML = item.content ? `<div class="md-body">${renderMarkdown(item.content, { cache: false })}</div>` : '';
       }
     }
 
+    // Without this, words that arrive just after a redraw wait for the next event.
+    clearTimeout(state.catchUpTimer);
+    if (isBehind) state.catchUpTimer = setTimeout(scheduleLiveUpdate, 100);
     scrollToBottomIfPinned(false);
   });
 }
@@ -2319,9 +2287,13 @@ async function runSessionSearch(query) {
 }
 
 async function openSession(id) {
+  const request = ++state.openRequest;
   const res = await apiRequest(`/api/sessions/${encodeURIComponent(id)}`);
+  // Another chat was clicked while this one was loading.
+  if (request !== state.openRequest) return;
   state.sessionSearchQuery = '';
-  state.collapsedToolGroups.clear();
+  state.expandedToolGroups.clear();
+  state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
   if (state.activeSession?.id !== id) {
     closeArtifactCanvas();
@@ -2333,7 +2305,8 @@ async function openSession(id) {
   if (searchInput) searchInput.value = '';
   state.activeSession = res.session;
   state.contextTokens = estimateTokens(state.activeSession.messages || []);
-  updateContextMeter(state.contextTokens, state.config?.numCtx);
+  updateContextMeter(state.contextTokens);
+  resetContextSavings();
   syncSessionToolbar();
   switchView('agent');
   await loadSessions();
@@ -2341,15 +2314,19 @@ async function openSession(id) {
 }
 
 async function createNewTask() {
-  const res = await apiRequest('/api/sessions', {
-    method: 'POST',
-    body: JSON.stringify({
-      title: 'New Task',
-      mode: $('#composer-mode-select')?.value || 'auto',
-    }),
-  });
+  const mode = $('#composer-mode-select')?.value || 'auto';
+  await loadSessions();
+  // An untouched task is as good as a new one, and keeps empty rows out of the history.
+  const untouched = state.sessions.find(
+    (s) => s.title === 'New Task' && s.messageCount === 0 && s.mode === mode && s.id !== state.runningSessionId
+  );
+  const res = untouched
+    ? await apiRequest(`/api/sessions/${encodeURIComponent(untouched.id)}`)
+    : await apiRequest('/api/sessions', { method: 'POST', body: JSON.stringify({ title: 'New Task', mode }) });
+  state.openRequest += 1;
   state.activeSession = res.session;
-  state.collapsedToolGroups.clear();
+  state.expandedToolGroups.clear();
+  state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
   closeArtifactCanvas();
   state.artifactsList = [];
@@ -2357,7 +2334,8 @@ async function createNewTask() {
   renderArtifactSwitcher();
   if (!state.isRunning) state.liveAssistantMsg = null;
   state.contextTokens = 0;
-  updateContextMeter(0, state.config?.numCtx);
+  updateContextMeter(0);
+  resetContextSavings();
   syncSessionToolbar();
   await loadSessions();
   switchView('agent');
@@ -2469,7 +2447,8 @@ function renderQueuedBar() {
   bar.classList.remove('hidden');
   const count = state.queuedMessages.length;
   const next = state.queuedMessages[0];
-  const prefix = count > 1 ? `Queued (${count} · next)` : 'Queued next';
+  const label = next.held ? 'Not sent' : 'Queued';
+  const prefix = count > 1 ? `${label} (${count} · next)` : `${label}${next.held ? '' : ' next'}`;
   $('#queued-text').textContent = `${prefix}: ${next.text || '(attached files)'}`;
 }
 
@@ -2526,11 +2505,47 @@ async function sendPrompt(overridePayload = null) {
 
   if (!text && attachPaths.length === 0) return;
 
+  // A queued message carries its own chat. That chat need not be the one on screen, so it is
+  // never swapped in: the user may be reading, or typing, somewhere else.
+  let session = state.activeSession;
+  if (overridePayload?.sessionId && session?.id !== overridePayload.sessionId) {
+    try {
+      session = (await apiRequest(`/api/sessions/${encodeURIComponent(overridePayload.sessionId)}`)).session;
+    } catch (err) {
+      state.queuedMessages.unshift({ ...overridePayload, held: true });
+      renderQueuedBar();
+      showToast(`The queued message was not sent, because its chat could not be opened: ${err.message}`);
+      return;
+    }
+  }
+
+  if (!session) {
+    if (state.isStarting) return; // a second Enter while the first is still creating the chat
+    state.isStarting = true;
+    try {
+      const created = await apiRequest('/api/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: text.slice(0, 48) || 'New Task',
+          mode: $('#composer-mode-select')?.value || 'auto',
+        }),
+      });
+      session = created.session;
+      state.activeSession = session;
+    } finally {
+      state.isStarting = false;
+    }
+    syncSessionToolbar();
+  }
+
+  const mode = overridePayload?.mode || $('#composer-mode-select')?.value || session.mode || 'auto';
   if (state.isRunning) {
     state.queuedMessages.push({
       text,
       attachments: attachPaths,
-      sessionId: overridePayload?.sessionId || state.activeSession?.id || state.runningSessionId || null,
+      sessionId: session.id,
+      mode,
+      instantAction: overridePayload?.instantAction,
     });
     if (!overridePayload) {
       input.value = '';
@@ -2543,28 +2558,8 @@ async function sendPrompt(overridePayload = null) {
     return;
   }
 
-  if (overridePayload?.sessionId && state.activeSession?.id !== overridePayload.sessionId) {
-    try {
-      const loaded = await apiRequest(`/api/sessions/${encodeURIComponent(overridePayload.sessionId)}`);
-      state.activeSession = loaded.session;
-    } catch {
-      // Fall back to active session
-    }
-  }
-
-  if (!state.activeSession) {
-    const created = await apiRequest('/api/sessions', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: text.slice(0, 48) || 'New Task',
-        mode: $('#composer-mode-select')?.value || 'auto',
-      }),
-    });
-    state.activeSession = created.session;
-    syncSessionToolbar();
-  }
-
-  const runSessionId = state.activeSession.id;
+  const runSessionId = session.id;
+  const isOnScreen = () => state.activeSession?.id === runSessionId;
   if (!overridePayload) {
     input.value = '';
     input.style.height = 'auto';
@@ -2572,25 +2567,18 @@ async function sendPrompt(overridePayload = null) {
     renderAttachments();
   }
 
-  state.activeSession.messages.push({
+  session.messages.push({
     role: 'user',
     content: text,
     attachments: attachPaths,
   });
 
-  state.liveAssistantMsg = {
-    type: 'assistant',
-    isStreaming: true,
-    thinking: [],
-    tools: [],
-    content: '',
-    plan: null,
-    selfImprovedLessons: [],
-  };
+  state.liveAssistantMsg = newLiveItem();
   state.isRunning = true;
   state.runningSessionId = runSessionId;
   state.runStartedAt = Date.now();
   state.runAbort = new AbortController();
+  state.streamStalled = false;
   clearInterval(state.timerHandle);
 
   // Update ONLY the elapsed seconds span every 1s so we never destroy DOM or interrupt button clicks!
@@ -2603,7 +2591,7 @@ async function sendPrompt(overridePayload = null) {
       if (phaseEl && item) {
         const model = state.config?.model || 'model';
         const isWarming = state.config?.provider === 'ollama' && requestOllamaWarmup.isPending(model);
-        phaseEl.textContent = getLivePhase(item, model, isWarming);
+        phaseEl.textContent = livePhaseLabel(item, model, isWarming);
       }
     }
   }, 1000);
@@ -2613,8 +2601,9 @@ async function sendPrompt(overridePayload = null) {
   hideSlashMenu();
   renderSidebarBadges();
   renderSessionsList();
-  renderMessages(true);
+  if (isOnScreen()) renderMessages(true);
 
+  let endedEarly = false;
   try {
     await streamSse(
       `/api/sessions/${encodeURIComponent(runSessionId)}/run`,
@@ -2625,73 +2614,38 @@ async function sendPrompt(overridePayload = null) {
         model: state.config?.model,
         thinking: state.config?.thinking,
         safetyMode: state.config?.safetyMode,
-        cwd: state.activeSession?.cwd || undefined,
-        mode: $('#composer-mode-select')?.value || state.activeSession?.mode || 'auto',
+        cwd: session.cwd || undefined,
+        mode,
         instantAction: overridePayload?.instantAction || undefined,
       },
       (evt) => {
         if (!state.liveAssistantMsg) return;
-        if (evt.type === 'thinking_delta') {
-          state.liveAssistantMsg.thinking.push(evt.text);
-        } else if (evt.type === 'text_delta') {
-          state.liveAssistantMsg.content += evt.text;
-        } else if (evt.type === 'response_reset') {
-          // Tool-step narration is not the answer: drop it from the live bubble before the tool runs.
-          state.liveAssistantMsg.content = '';
-        } else if (evt.type === 'plan_update') {
-          state.liveAssistantMsg.plan = Array.isArray(evt.plan) ? evt.plan : null;
-        } else if (evt.type === 'tool_call') {
-          state.liveAssistantMsg.tools.push({
-            id: evt.toolCallId,
-            name: evt.name,
-            arguments: evt.arguments,
-            status: 'running',
-            output: '',
-            diff: '',
-            images: [],
-            startedAt: Date.now(),
-          });
+        state.streamStalled = false;
+        applyRunEvent(state.liveAssistantMsg, evt);
+        if (evt.type === 'warning') {
+          showToast(evt.message || 'A setting could not be saved.');
         } else if (evt.type === 'approval_required') {
-          const t = state.liveAssistantMsg.tools.find((x) => x.id === evt.toolCallId);
-          if (t) {
-            t.status = 'wait';
-            t.approval = { reason: evt.reason, preview: evt.preview };
-          }
-        } else if (evt.type === 'tool_output') {
-          const t = state.liveAssistantMsg.tools.find((x) => x.id === evt.toolCallId);
-          if (t) t.output += evt.text;
-        } else if (evt.type === 'tool_result') {
-          const t = state.liveAssistantMsg.tools.find((x) => x.id === evt.toolCallId);
-          if (t) {
-            t.approval = null;
-            t.status = evt.ok ? 'ok' : 'fail';
-            t.output = evt.output || '';
-            t.diff = evt.diff || '';
-            t.images = evt.images || [];
-            t.durationMs = t.startedAt ? Date.now() - t.startedAt : null;
-          }
+          if (!isOnScreen()) showToast(`"${session.title || 'Another chat'}" is waiting for your approval`);
         } else if (evt.type === 'self_improved') {
           if (evt.resolvedModel && state.config) {
             state.config.model = evt.resolvedModel;
             updateHeaderControls();
           }
-          if (Array.isArray(evt.lessons)) {
-            for (const lesson of evt.lessons) {
-              if (!state.liveAssistantMsg.selfImprovedLessons.includes(lesson)) {
-                state.liveAssistantMsg.selfImprovedLessons.push(lesson);
-              }
-            }
-          }
         } else if (evt.type === 'context_stats') {
-          if (state.activeSession?.id === runSessionId) {
+          if (isOnScreen()) {
             state.contextTokens = Number(evt.tokens) || 0;
-            updateContextMeter(state.contextTokens, evt.numCtx || state.config?.numCtx);
+            updateContextMeter(state.contextTokens, evt.numCtx);
           }
           return;
         } else if (evt.type === 'compacted') {
-          if (state.activeSession?.id === runSessionId && Number.isFinite(evt.tokensAfter)) {
+          if (!isOnScreen()) return;
+          if (Number.isFinite(evt.passes)) state.compactionPasses += evt.passes;
+          if (Number.isFinite(evt.tokensBefore)) state.compactionTokensBefore += evt.tokensBefore;
+          if (Number.isFinite(evt.tokensAfter)) state.compactionTokensAfter += evt.tokensAfter;
+          updateContextSavings();
+          if (Number.isFinite(evt.tokensAfter)) {
             state.contextTokens = evt.tokensAfter;
-            updateContextMeter(state.contextTokens, state.config?.numCtx);
+            updateContextMeter(state.contextTokens);
           }
           showToast('Context compacted automatically');
         } else if (evt.type === 'done') {
@@ -2715,11 +2669,37 @@ async function sendPrompt(overridePayload = null) {
         }
         scheduleLiveUpdate();
       },
-      state.runAbort.signal
+      state.runAbort.signal,
+      {
+        // A wedged provider would otherwise spin forever; end the turn and tell the user,
+        // and say so a moment before giving up so a slow reply is not mistaken for a dead one.
+        onIdle: (seconds) => {
+          if (state.streamStalled) return;
+          state.streamStalled = true;
+          showToast(`No response for ${seconds}s — still waiting for ${state.config?.model || 'the model'}`);
+          scheduleLiveUpdate();
+        },
+      }
     );
   } catch (err) {
-    if (err.name !== 'AbortError') showToast(err.message);
+    endedEarly = true;
+    // A stopped run still has to save what it wrote; the chat is reloaded after that.
+    await state.cancelRequest;
+    // The turn ended without its done event (dead stream, provider crash). An unreachable
+    // provider usually leaves the model resident but wedged, so drop it: the next prompt
+    // reloads a clean copy instead of streaming into the same stall.
+    // Never load a model just to evict one: only a model that is already running is evicted,
+    // and never because the user pressed Stop, when the model is healthy.
+    const stopped = err.name === 'AbortError';
+    if (!stopped) showToast(err.message);
+    if (!stopped && state.config?.provider === 'ollama' && (state.health?.ollama?.runningModels || []).length > 0) {
+      unloadOllamaMemory().catch(() => {});
+    }
   } finally {
+    const { content, isError } = state.liveAssistantMsg;
+    const shown = { content, isError, stoppedEarly: endedEarly };
+    state.cancelRequest = null;
+    state.streamStalled = false;
     clearInterval(state.timerHandle);
     state.timerHandle = null;
     state.isRunning = false;
@@ -2730,18 +2710,20 @@ async function sendPrompt(overridePayload = null) {
     $('#stop-btn').classList.add('hidden');
     renderSidebarBadges();
 
-    if (state.activeSession?.id === runSessionId) {
+    if (isOnScreen()) {
       try {
         const refreshed = await apiRequest(`/api/sessions/${encodeURIComponent(runSessionId)}`);
-        if (state.activeSession?.id === runSessionId) {
+        if (isOnScreen()) {
           state.activeSession = refreshed.session;
+          state.activeSession.messages = keepPartialReply(state.activeSession.messages, shown);
           syncSessionToolbar();
         }
       } catch {
-        // Keep current messages if reload fails
+        // Keep what is on screen if the reload fails, this reply included.
+        if (isOnScreen()) state.activeSession.messages = keepPartialReply(state.activeSession.messages, shown);
       }
       state.contextTokens = estimateTokens(state.activeSession?.messages || []);
-      updateContextMeter(state.contextTokens, state.config?.numCtx);
+      updateContextMeter(state.contextTokens);
       renderMessages(false);
     }
     if (!state.sessionSearchQuery) {
@@ -2750,12 +2732,35 @@ async function sendPrompt(overridePayload = null) {
       renderSessionsList();
     }
 
-    if (state.queuedMessages.length > 0) {
-      const nextPayload = state.queuedMessages.shift();
-      renderQueuedBar();
-      sendPrompt(nextPayload);
-    }
+    // Messages held back by Stop wait for "Send now"; the rest follow on by themselves.
+    const next = state.queuedMessages.findIndex((message) => !message.held);
+    if (next !== -1) sendQueued(next);
   }
+}
+
+function sendQueued(index) {
+  const [payload] = state.queuedMessages.splice(index, 1);
+  renderQueuedBar();
+  sendPrompt(payload);
+}
+
+/** Earlier turns cannot be rewritten under a reply that builds on them; says so if one is running. */
+function isReplyingHere() {
+  if (!state.isRunning || state.activeSession?.id !== state.runningSessionId) return false;
+  showToast('Stop the current reply first, then change earlier messages.');
+  return true;
+}
+
+/** End the reply that is streaming. The run's own cleanup then resets the page. */
+async function cancelRun() {
+  if (!state.isRunning) return;
+  state.cancelRequest ||= apiRequest(`/api/sessions/${encodeURIComponent(state.runningSessionId)}/cancel`, {
+    method: 'POST',
+    timeoutMs: 6000,
+  }).catch(() => {});
+  state.runAbort.abort();
+  scheduleLiveUpdate();
+  await state.cancelRequest;
 }
 
 // Model Switcher Popover
@@ -2805,13 +2810,45 @@ function renderModelPopover() {
     })
     .join('');
 
-  pop.innerHTML = `<div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}`;
+  const anyModelRows = Boolean(localItems || cloudItems);
+  pop.innerHTML = `<input type="text" class="popover-filter" placeholder="Filter models…" aria-label="Filter models">
+    <div class="popover-group-title">Local Ollama (M4 · Zero Tokens)</div>${localItems}${cloudItems}
+    ${anyModelRows ? '' : '<div class="popover-empty">No models yet — start Ollama or add a cloud provider in Settings.</div>'}
+    <div class="popover-no-match" hidden>No models match.</div>
+    <div class="popover-hint">↑↓ navigate · Home/End jump · ↵ select · Esc close</div>`;
+
+  // Filter-as-you-type over the model list: a blank box keeps every row, typing hides the
+  // models whose name doesn't include the query.
+  const filterInput = pop.querySelector('.popover-filter');
+  filterInput?.addEventListener('input', () => {
+    const q = filterInput.value;
+    pop.querySelectorAll('.popover-item').forEach((btn) => {
+      const name = btn.querySelector('span')?.textContent ?? '';
+      btn.hidden = !modelMatchesFilter(name, q);
+    });
+    // Surface an empty result so a dead-end filter is obvious, not a blank list.
+    const anyVisible = [...pop.querySelectorAll('.popover-item')].some((b) => !b.hidden);
+    const noMatch = pop.querySelector('.popover-no-match');
+    if (noMatch) noMatch.hidden = anyVisible || !q.trim();
+  });
+
+  // ↵ in the filter box picks the row a keyboard user expects: the current model while
+  // the box is still blank (confirming, never switching by accident), the top match
+  // once they have typed. Row buttons keep their native Enter/Space activation.
+  filterInput?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const rows = [...pop.querySelectorAll('.popover-item:not([hidden])')];
+    const selectedOffset = rows.findIndex((btn) => btn.classList.contains('selected'));
+    const pick = enterPickOffset(rows.length, selectedOffset, filterInput.value);
+    if (pick >= 0) rows[pick].click();
+  });
 
   pop.querySelectorAll('.popover-item').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const prov = btn.dataset.provider;
       const model = btn.dataset.model;
-      pop.classList.add('hidden');
+      setPopoverOpen('model-popover', false);
       if (prov !== 'ollama' && prov !== 'custom' && !state.configuredKeys?.[prov]) {
         switchView('settings');
         showToast(`Add your ${prov} API key in Settings first`);
@@ -2831,12 +2868,30 @@ function renderModelPopover() {
 
 // Skills & Knowledge Views
 async function loadSkills() {
-  const res = await apiRequest('/api/skills');
-  state.skills = res.skills || [];
+  try {
+    const res = await apiRequest('/api/skills');
+    state.skills = res.skills || [];
+    state.skillsLoadError = null;
+  } catch (err) {
+    // Installed skills keep working even when the list is unreadable, so never show
+    // "No skills yet" here: it reads as "you have none" and invites the user to redo work.
+    state.skillsLoadError = err.message || 'request failed';
+  }
   renderSkillsGrid();
 }
 
 function renderSkillsGrid() {
+  if (state.skillsLoadError) {
+    $('#skills-grid').innerHTML = emptyState({
+      icon: SPARK_ICON,
+      tone: 'var(--app-5)',
+      title: "Skills couldn't be loaded",
+      detail: `${state.skillsLoadError}. Installed skills still apply to new replies; only this list is unreadable.`,
+      action: { label: 'Try again', attrs: 'data-empty-action="reload-skills"' },
+      stacked: true,
+    });
+    return;
+  }
   const q = ($('#skills-search').value || '').toLowerCase().trim();
   const filtered = state.skills.filter(
     (s) => !q || s.slug.toLowerCase().includes(q) || s.description.toLowerCase().includes(q)
@@ -2877,8 +2932,13 @@ function renderSkillsGrid() {
 }
 
 async function loadKnowledge() {
-  const res = await apiRequest('/api/knowledge');
-  state.knowledge = res.docs || [];
+  try {
+    const res = await apiRequest('/api/knowledge');
+    state.knowledge = res.docs || [];
+    state.knowledgeLoadError = null;
+  } catch (err) {
+    state.knowledgeLoadError = err.message || 'request failed';
+  }
   renderKnowledgeGrid();
   await refreshLearnedFixesBanner();
 }
@@ -2929,6 +2989,17 @@ async function resetLearnedFixesRules() {
 }
 
 function renderKnowledgeGrid() {
+  if (state.knowledgeLoadError) {
+    $('#knowledge-grid').innerHTML = emptyState({
+      icon: NOTE_ICON,
+      tone: 'var(--app-6)',
+      title: "Knowledge docs couldn't be loaded",
+      detail: `${state.knowledgeLoadError}. The docs on disk are untouched; they just can't be listed right now.`,
+      action: { label: 'Try again', attrs: 'data-empty-action="reload-knowledge"' },
+      stacked: true,
+    });
+    return;
+  }
   const q = ($('#knowledge-search').value || '').toLowerCase().trim();
   const filtered = state.knowledge.filter(
     (d) =>
@@ -2976,9 +3047,32 @@ function renderKnowledgeGrid() {
 
 // Automations View
 async function loadAutomations() {
-  const res = await apiRequest('/api/automations');
-  state.automations = res.automations || [];
+  try {
+    const res = await apiRequest('/api/automations');
+    state.automations = res.automations || [];
+    state.automationsLoadError = null;
+  } catch (err) {
+    // An empty list and an unreadable one must not look the same: "No automations yet"
+    // invites the user to start over when their schedules may still be running.
+    state.automationsLoadError = err.message || 'request failed';
+  }
   renderAutomationsGrid();
+}
+
+/**
+ * Re-reads the automation list after a write. The write itself may have succeeded, so a failed
+ * re-read must not look like a failed save: keep the last known cards and say they are stale,
+ * otherwise the grid keeps showing the old schedule as if nothing had changed.
+ * Returns whether the list is current.
+ */
+async function refreshAutomations({ what }) {
+  try {
+    await loadAutomations();
+    return true;
+  } catch (err) {
+    showToast(`Could not refresh automations${what ? ` after ${what}` : ''}: ${err.message || 'request failed'}`);
+    return false;
+  }
 }
 
 /**
@@ -3003,6 +3097,17 @@ const SPARK_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" 
 
 function renderAutomationsGrid() {
   const grid = $('#automations-grid');
+  if (state.automationsLoadError) {
+    grid.innerHTML = emptyState({
+      icon: ZAP_ICON,
+      tone: 'var(--app-4)',
+      title: "Automations couldn't be loaded",
+      detail: `${state.automationsLoadError}. Scheduled runs are unaffected; the list is just unreadable right now.`,
+      action: { label: 'Try again', attrs: 'data-empty-action="reload-automations"' },
+      stacked: true,
+    });
+    return;
+  }
   if (state.automations.length === 0) {
     grid.innerHTML = emptyState({
       icon: ZAP_ICON,
@@ -3015,22 +3120,26 @@ function renderAutomationsGrid() {
     return;
   }
   grid.innerHTML = state.automations
-    .map(
-      (a) => `
+    .map((record) => {
+      // Every field is coerced first: a hand-edited record with no prompt used to throw
+      // inside this map and blank the whole list, every other automation with it.
+      const a = automationCard(record);
+      return `
       <div class="card">
         <div class="card-top">
           <div class="card-title">${escapeHtml(a.name)}</div>
-          <span class="card-tag">${a.schedule?.enabled ? `Scheduled (${a.schedule.frequency})` : 'Manual'}</span>
+          <span class="card-tag">${a.scheduled ? `Scheduled (${escapeHtml(a.frequency)})` : 'Manual'}</span>
         </div>
-        <div class="card-desc">${escapeHtml(a.prompt.slice(0, 140))}${a.prompt.length > 140 ? '...' : ''}</div>
-        <div class="status-sub">${a.lastRunAt ? `Last run: ${new Date(a.lastRunAt).toLocaleString()} (${a.lastRunStatus})` : 'Never run yet'}</div>
+        <div class="card-desc">${escapeHtml(a.preview)}</div>
+        <div class="status-sub">${escapeHtml(a.lastRun)}</div>
+        ${a.failure ? `<div class="status-sub">Failed because: ${escapeHtml(a.failure)}</div>` : ''}
         <div class="card-actions">
-          <button type="button" class="primary-btn run-auto-btn" data-id="${escapeHtml(a.id)}">Run now</button>
-          <button type="button" class="secondary-btn sched-auto-btn" data-id="${escapeHtml(a.id)}">Schedule</button>
-          <button type="button" class="danger-btn del-auto-btn" data-id="${escapeHtml(a.id)}">Delete</button>
+          <button type="button" class="primary-btn run-auto-btn" data-id="${escapeHtml(record.id)}">Run now</button>
+          <button type="button" class="secondary-btn sched-auto-btn" data-id="${escapeHtml(record.id)}">Schedule</button>
+          <button type="button" class="danger-btn del-auto-btn" data-id="${escapeHtml(record.id)}">Delete</button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join('');
 }
 
@@ -3105,6 +3214,12 @@ function renderSettingsView() {
 
   $('#ollama-models-list').querySelectorAll('.del-ollama-btn').forEach((b) => {
     b.addEventListener('click', async () => {
+      const yes = await confirmAction({
+        title: 'Remove this model?',
+        text: `${b.dataset.model} will be deleted from this Mac. To use it again you have to download it again.`,
+        confirmLabel: 'Remove',
+      });
+      if (!yes) return;
       await apiRequest(`/api/models/ollama/${encodeURIComponent(b.dataset.model)}`, { method: 'DELETE' });
       await refreshHealth();
       showToast(`Removed ${b.dataset.model}`);
@@ -3185,6 +3300,7 @@ function renderSettingsView() {
 
 // Modals
 let modalReturnFocusEl = null;
+let modalOnClose = null;
 let paletteReturnFocusEl = null;
 
 // While a dialog is open nothing behind it should be reachable by Tab, a screen
@@ -3220,16 +3336,19 @@ function trapTabKey(container, e) {
   }
 }
 
+const FIRST_FIELD = ':is(input, select, textarea):not([readonly], [disabled], [type="hidden"])';
+
 function openModal(title, htmlContent) {
   modalReturnFocusEl = document.activeElement;
   $('#modal-title').textContent = title;
   $('#modal-body').innerHTML = htmlContent;
   $('#modal-backdrop').classList.remove('hidden');
   setShellInert(true);
-  $('#modal-close-btn')?.focus();
+  ($('#modal-body').querySelector(FIRST_FIELD) || $('#modal-close-btn'))?.focus();
 }
 
 function closeModal() {
+  state.recordingShortcut = null;
   $('#modal-backdrop').classList.add('hidden');
   $('#modal-body').innerHTML = '';
   if ($('#palette-backdrop').classList.contains('hidden')) setShellInert(false);
@@ -3237,6 +3356,42 @@ function closeModal() {
     modalReturnFocusEl.focus();
   }
   modalReturnFocusEl = null;
+  const onClose = modalOnClose;
+  modalOnClose = null;
+  onClose?.();
+}
+
+/** Ask before something that cannot be undone. Closing the dialog any other way means no. */
+function confirmAction({ title, text, confirmLabel }) {
+  return new Promise((resolve) => {
+    openModal(
+      title,
+      `
+    <p class="section-hint">${escapeHtml(text)}</p>
+    <div class="modal-footer">
+      <button type="button" class="secondary-btn" id="m-cancel">Cancel</button>
+      <button type="button" class="danger-btn" id="m-confirm">${escapeHtml(confirmLabel)}</button>
+    </div>`
+    );
+    modalOnClose = () => resolve(false);
+    $('#m-cancel').onclick = closeModal;
+    $('#m-confirm').onclick = () => {
+      resolve(true);
+      closeModal();
+    };
+    $('#m-cancel').focus();
+  });
+}
+
+/** Rewriting an earlier turn drops every turn after it, so say how many before doing it. */
+async function confirmLosingLaterTurns(userItem, confirmLabel) {
+  const later = state.displayedItems.filter((item) => item.type === 'user' && item.rawStartIndex > userItem.rawStartIndex).length;
+  if (later === 0) return true;
+  return confirmAction({
+    title: `${confirmLabel} from here?`,
+    text: `This removes the ${later} later ${later === 1 ? 'turn' : 'turns'} in this chat. It cannot be undone.`,
+    confirmLabel,
+  });
 }
 
 function openSkillModal(existing) {
@@ -3245,19 +3400,19 @@ function openSkillModal(existing) {
     isNew ? 'Create New Skill' : `Edit Skill: ${existing.meta.slug}`,
     `
     <div class="form-field">
-      <label>Slug (lowercase letters, numbers, hyphens)</label>
+      <label for="m-skill-name">Slug (lowercase letters, numbers, hyphens)</label>
       <input id="m-skill-name" class="text-input" value="${escapeHtml(existing?.meta?.slug || '')}" ${isNew ? '' : 'readonly'} placeholder="e.g. instagram-reel-export" />
     </div>
     <div class="form-field">
-      <label>Description (when should the agent use this?)</label>
+      <label for="m-skill-desc">Description (when should the agent use this?)</label>
       <input id="m-skill-desc" class="text-input" value="${escapeHtml(existing?.meta?.description || '')}" placeholder="One-line trigger description" />
     </div>
     <div class="form-field">
-      <label>Triggers (comma separated)</label>
+      <label for="m-skill-triggers">Triggers (comma separated)</label>
       <input id="m-skill-triggers" class="text-input" value="${escapeHtml((existing?.meta?.triggers || []).join(', '))}" placeholder="reel, export, instagram" />
     </div>
     <div class="form-field">
-      <label>Instructions (Markdown)</label>
+      <label for="m-skill-body">Instructions (Markdown)</label>
       <textarea id="m-skill-body">${escapeHtml(existing?.content || '# Workflow Steps\n\n1. ')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3295,11 +3450,11 @@ function openKnowledgeUrlModal() {
     `
     <p class="section-hint">Fetches a public page or raw text file and saves its readable text as a Knowledge Base document.</p>
     <div class="form-field">
-      <label>URL</label>
+      <label for="m-know-url">URL</label>
       <input id="m-know-url" class="text-input" placeholder="https://example.com/article" />
     </div>
     <div class="form-field">
-      <label>Title (optional)</label>
+      <label for="m-know-url-title">Title (optional)</label>
       <input id="m-know-url-title" class="text-input" placeholder="Defaults to the site hostname" />
     </div>
     <div class="modal-footer">
@@ -3392,19 +3547,19 @@ function openKnowledgeModal(existing) {
     isNew ? 'New Knowledge Document' : `Edit Knowledge: ${existing.title}`,
     `
     <div class="form-field">
-      <label>Document ID</label>
+      <label for="m-know-name">Document ID</label>
       <input id="m-know-name" class="text-input" value="${escapeHtml(existing?.name || '')}" ${isNew ? '' : 'readonly'} placeholder="e.g. brand-guidelines" />
     </div>
     <div class="form-field">
-      <label>Title</label>
+      <label for="m-know-title">Title</label>
       <input id="m-know-title" class="text-input" value="${escapeHtml(existing?.title || '')}" placeholder="Human readable title" />
     </div>
     <div class="form-field">
-      <label>Tags (comma separated)</label>
+      <label for="m-know-tags">Tags (comma separated)</label>
       <input id="m-know-tags" class="text-input" value="${escapeHtml((existing?.tags || []).join(', '))}" placeholder="branding, video, preferences" />
     </div>
     <div class="form-field">
-      <label>Knowledge Content (Markdown or Plain Text)</label>
+      <label for="m-know-body">Knowledge Content (Markdown or Plain Text)</label>
       <textarea id="m-know-body">${escapeHtml(existing?.content || '')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3441,11 +3596,11 @@ function openAutomationModal(prefill = {}) {
     'Create Automation',
     `
     <div class="form-field">
-      <label>Name</label>
+      <label for="m-auto-name">Name</label>
       <input id="m-auto-name" class="text-input" value="${escapeHtml(prefill.name || '')}" placeholder="e.g. Weekly Downloads Cleanup" />
     </div>
     <div class="form-field">
-      <label>Prompt</label>
+      <label for="m-auto-prompt">Prompt</label>
       <textarea id="m-auto-prompt">${escapeHtml(prefill.prompt || '')}</textarea>
     </div>
     <div class="modal-footer">
@@ -3455,16 +3610,21 @@ function openAutomationModal(prefill = {}) {
   );
   $('#m-cancel').onclick = closeModal;
   $('#m-save-auto').onclick = async () => {
-    await apiRequest('/api/automations', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: $('#m-auto-name').value.trim(),
-        prompt: $('#m-auto-prompt').value.trim(),
-      }),
-    });
+    try {
+      await apiRequest('/api/automations', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: $('#m-auto-name').value.trim(),
+          prompt: $('#m-auto-prompt').value.trim(),
+        }),
+      });
+    } catch (err) {
+      // Leave the modal open so the typed name and prompt survive a rejected save.
+      showToast(err.message || 'Could not save automation');
+      return;
+    }
     closeModal();
-    await loadAutomations();
-    showToast('Automation saved');
+    if (await refreshAutomations({ what: 'a save' })) showToast('Automation saved');
   };
 }
 
@@ -3475,20 +3635,20 @@ function openScheduleModal(auto) {
     `
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
       <input type="checkbox" id="m-sched-enabled" ${sched.enabled ? 'checked' : ''} />
-      <span>Enable background launchd schedule</span>
+      <span>Run this on a schedule</span>
     </label>
     <div class="form-field">
-      <label>Frequency</label>
+      <label for="m-sched-freq">Frequency</label>
       <select id="m-sched-freq" class="select-input">
         <option value="daily" ${sched.frequency === 'daily' ? 'selected' : ''}>Daily</option>
         <option value="hourly" ${sched.frequency === 'hourly' ? 'selected' : ''}>Hourly</option>
       </select>
     </div>
     <div class="form-field">
-      <label>Daily Time (Hour 0-23 : Minute)</label>
+      <label for="m-sched-hour">Daily Time (Hour 0-23 : Minute)</label>
       <div style="display:flex;gap:8px;">
         <input id="m-sched-hour" class="text-input" type="number" min="0" max="23" value="${sched.hour ?? 9}" />
-        <input id="m-sched-min" class="text-input" type="number" min="0" max="59" value="${sched.minute ?? 0}" />
+        <input id="m-sched-min" class="text-input" type="number" aria-label="Minute" min="0" max="59" value="${sched.minute ?? 0}" />
       </div>
     </div>
     <div class="warning-box">
@@ -3515,12 +3675,12 @@ function openScheduleModal(auto) {
           allowAutoRun: $('#m-sched-autorun').checked,
         }),
       });
-      closeModal();
-      await loadAutomations();
-      showToast('Schedule updated');
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || 'Could not update the schedule');
+      return;
     }
+    closeModal();
+    if (await refreshAutomations({ what: 'the schedule update' })) showToast('Schedule updated');
   };
 }
 
@@ -3534,7 +3694,7 @@ function openImportUrlModal() {
       The skill is validated and saved into <code>~/.localgravity/skills/</code>.
     </p>
     <div class="form-field">
-      <label>Skill URLs</label>
+      <label for="m-skill-urls">Skill URLs</label>
       <textarea id="m-skill-urls" placeholder="https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md"></textarea>
     </div>
     <div class="modal-footer">
@@ -3742,6 +3902,25 @@ async function refreshHealth() {
   else if (state.view === 'monitor') renderMonitor();
 }
 
+/** Switch to the model a suggestion offered and free the memory the old one was holding. */
+async function useSuggestedModel(model) {
+  const previous = state.config?.model;
+  try {
+    const res = await apiRequest('/api/models/config', { method: 'POST', body: JSON.stringify({ model }) });
+    state.config = res.config;
+    updateHeaderControls();
+    showToast(`Switched to ${model}. Change it back in Models & Settings.`);
+    // A reply in progress still needs the old model; Ollama unloads it later by itself.
+    if (previous && !state.isRunning) {
+      await apiRequest('/api/models/ollama/unload', { method: 'POST', body: JSON.stringify({ model: previous }) });
+      requestOllamaWarmup.reset();
+    }
+    await Promise.all([refreshHealth(), refreshSystemMetrics(), refreshSuggestions()]);
+  } catch (err) {
+    showToast(err.message || 'Could not switch the model');
+  }
+}
+
 async function unloadOllamaMemory() {
   try {
     showToast('Unloading resident Ollama models…');
@@ -3768,11 +3947,13 @@ const PALETTE_ACTION_ITEMS = [
   { label: 'Go to Automations', hint: 'Saved workflows and schedules', keywords: 'view jobs launchd', run: () => switchView('automations') },
   { label: 'Go to Models & Settings', hint: 'Providers, models, runtime', keywords: 'view settings config', run: () => switchView('settings') },
   { label: 'Toggle sidebar', hint: 'Hide or show task history for a focused chat', keywords: 'sidebar collapse expand focus layout', run: () => toggleSidebar() },
-  { label: 'Switch color theme (Auto / Dark / Light)', hint: 'Cycle Graphite, Paper, Nordic, Solarized, or System Auto', keywords: 'theme dark light appearance mode', run: () => cycleTheme() },
+  { label: 'Switch color theme (Auto / Dark / Light)', hint: 'Cycle Graphite, Paper, Nordic, Solarized, Synthwave, Monokai, or System Auto', keywords: 'theme dark light appearance mode', run: () => cycleTheme() },
   { label: 'Theme: Graphite Dark', hint: 'Native macOS dark appearance', keywords: 'theme dark graphite appearance', run: () => applyTheme('dark', true) },
   { label: 'Theme: Paper Light', hint: 'Native macOS light appearance', keywords: 'theme light paper appearance', run: () => applyTheme('light', true) },
   { label: 'Theme: Nordic Frost', hint: 'Cool Arctic dark palette', keywords: 'theme nord dark frost appearance', run: () => applyTheme('nord', true) },
   { label: 'Theme: Solarized Dark', hint: 'Balanced low-glare teal slate palette', keywords: 'theme solarized dark appearance', run: () => applyTheme('solarized', true) },
+  { label: 'Theme: Synthwave Night', hint: 'Neon magenta and cyan on deep violet', keywords: 'theme cyberpunk synthwave neon appearance', run: () => applyTheme('cyberpunk', true) },
+  { label: 'Theme: Monokai Classic', hint: 'Warm charcoal with green and pink accents', keywords: 'theme monokai classic appearance', run: () => applyTheme('monokai', true) },
   { label: 'Theme: Auto (System)', hint: 'Match macOS Dark/Light appearance automatically', keywords: 'theme auto system appearance', run: () => applyTheme('auto', true) },
   { label: 'Import skill from GitHub', hint: 'Paste a SKILL.md or GitHub link', keywords: 'skill install github url', run: () => openImportUrlModal() },
   { label: 'Open Skill Library', hint: 'Copy skills installed on this Mac', keywords: 'skills import library', run: () => openSkillLibraryModal() },
@@ -3787,6 +3968,7 @@ const PALETTE_ACTION_ITEMS = [
   { label: 'Inspect Self-Learned Fixes', hint: 'View and edit LEARNED_FIXES.md mistake prevention rules', keywords: 'learned fixes self-improve rules mistakes', run: () => openLearnedFixesEditor() },
   { label: 'Reset Self-Learned Fixes', hint: 'Restore LEARNED_FIXES.md to clean baseline rules', keywords: 'reset learned fixes self-improve rules', run: () => resetLearnedFixesRules() },
   { label: 'Keyboard shortcuts', hint: 'Show every shortcut', keywords: 'help keys hotkeys', run: () => openShortcutsModal() },
+  { label: 'Customize keyboard shortcuts', hint: 'Rebind any global shortcut', keywords: 'keys hotkeys rebind customize shortcuts', run: () => openShortcutEditor() },
 ];
 
 function paletteGroups() {
@@ -3952,15 +4134,10 @@ function toggleCommandPalette() {
 }
 
 function openShortcutsModal() {
+  const bindings = shortcutBindings();
   const rows = [
-    ['Command palette', ['⌘', 'K']],
-    ['Switch views (Dashboard .. Automations)', ['⌘', '1–6']],
-    ['Models & Settings', ['⌘', ',']],
+    ...SHORTCUT_ACTIONS.map((action) => [action.label, formatCombo(bindings[action.id])]),
     ['Open project folder', ['⌘', 'O']],
-    ['Toggle sidebar', ['⌘', '\\']],
-    ['Send message / paste image', ['⌘', '↵']],
-    ['Export conversation', ['⌘', '⇧', 'E']],
-    ['Keyboard shortcuts', ['⌘', '/']],
     ['Navigate palette', ['↑', '↓']],
     ['Open highlighted result', ['↵']],
     ['Close palette or dialog', ['Esc']],
@@ -3975,8 +4152,75 @@ function openShortcutsModal() {
             .join('')}</span></div>`
       )
       .join('')}</div>
+    <div class="modal-footer">
+      <button type="button" class="secondary-btn" id="m-customize-shortcuts">Customize…</button>
+    </div>
     <p class="section-hint">Shortcuts work while typing. Esc closes the palette first, then any open dialog.</p>`
   );
+  $('#m-customize-shortcuts').onclick = openShortcutEditor;
+}
+
+// Resolved shortcut bindings: saved overrides layered over the defaults.
+function shortcutBindings() {
+  return resolveBindings(state.shortcutOverrides);
+}
+
+function loadShortcutOverrides() {
+  try {
+    state.shortcutOverrides = sanitizeOverrides(JSON.parse(localStorage.getItem(SHORTCUT_STORAGE_KEY) || '{}'));
+  } catch {
+    state.shortcutOverrides = {};
+  }
+}
+
+function persistShortcutOverrides() {
+  try {
+    localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(state.shortcutOverrides));
+  } catch {
+    // Storage unavailable — the rebinding still applies for this session.
+  }
+}
+
+function openShortcutEditor() {
+  openModal(
+    'Customize Keyboard Shortcuts',
+    `<div class="shortcut-list" id="shortcut-editor"></div>
+     <div class="modal-footer">
+       <button type="button" class="secondary-btn" id="m-shortcuts-reset">Reset to defaults</button>
+       <button type="button" class="primary-btn" id="m-shortcuts-done">Done</button>
+     </div>
+     <p class="section-hint">Click Change, then press the new keys. A shortcut already in use is taken from its old action. Esc cancels a recording.</p>`
+  );
+  renderShortcutEditorRows();
+  $('#m-shortcuts-reset').onclick = () => {
+    state.shortcutOverrides = {};
+    state.recordingShortcut = null;
+    persistShortcutOverrides();
+    renderShortcutEditorRows();
+    showToast('Shortcuts reset to defaults');
+  };
+  $('#m-shortcuts-done').onclick = closeModal;
+}
+
+function renderShortcutEditorRows() {
+  const container = $('#shortcut-editor');
+  if (!container) return;
+  const bindings = shortcutBindings();
+  container.innerHTML = SHORTCUT_ACTIONS.map((action) => {
+    const recording = state.recordingShortcut === action.id;
+    const keys = recording
+      ? '<span class="shortcut-recording">Press shortcut…</span>'
+      : formatCombo(bindings[action.id])
+          .map((key) => `<kbd>${escapeHtml(key)}</kbd>`)
+          .join('');
+    return `<div class="shortcut-row"><span>${escapeHtml(action.label)}</span><span class="shortcut-editor-controls">${keys}<button type="button" class="secondary-btn shortcut-record-btn" data-shortcut-action="${action.id}">${recording ? 'Cancel' : 'Change'}</button></span></div>`;
+  }).join('');
+  container.querySelectorAll('[data-shortcut-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.recordingShortcut = state.recordingShortcut === btn.dataset.shortcutAction ? null : btn.dataset.shortcutAction;
+      renderShortcutEditorRows();
+    });
+  });
 }
 
 function wireEvents() {
@@ -4047,7 +4291,8 @@ function wireEvents() {
     const runBtn = e.target.closest('[data-run-sug]');
     if (runBtn) {
       const item = (state.suggestions || []).find((s) => s.id === runBtn.dataset.runSug);
-      if (item?.action) await runCapability(item.action, true);
+      if (item?.applyConfig) await useSuggestedModel(item.applyConfig.model);
+      else if (item?.action) await runCapability(item.action, true);
     }
   });
   $('#dash-speed-test')?.addEventListener('click', runSpeedTest);
@@ -4059,7 +4304,14 @@ function wireEvents() {
   $('#dash-explore-tools-btn')?.addEventListener('click', () => createNewTask());
   $('#dash-unload-ram-btn')?.addEventListener('click', unloadOllamaMemory);
   $('#monitor-unload-btn')?.addEventListener('click', unloadOllamaMemory);
-  $('#theme-toggle-btn')?.addEventListener('click', cycleTheme);
+  $('#theme-toggle-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('#theme-popover');
+    if (!pop) return;
+    const wasHidden = pop.classList.contains('hidden');
+    if (wasHidden) renderThemePopover();
+    setPopoverOpen('theme-popover', wasHidden);
+  });
   $('#dash-storage-alert')?.addEventListener('click', (e) => {
     if (e.target.closest('[data-clean-downloads]')) runCapability(getCleanDownloadsPrompt(), true);
     if (e.target.closest('[data-storage-audit]')) loadStorageAudit();
@@ -4191,6 +4443,26 @@ function wireEvents() {
 
   // Single delegated event listener on #chat-messages so buttons work smoothly even while streaming
   $('#chat-messages').addEventListener('click', async (e) => {
+    const link = e.target.closest('.md-link');
+    if (link) {
+      const action = hasSwiftBridge() && localLinkAction(link.href);
+      if (action) {
+        e.preventDefault();
+        postSwiftAction(action.type, action);
+      }
+      return;
+    }
+    const taughtBtn = e.target.closest('.learning-open');
+    if (taughtBtn) {
+      const { openSkill, openKnowledge } = taughtBtn.dataset;
+      try {
+        if (openSkill) openSkillModal((await apiRequest(`/api/skills/${encodeURIComponent(openSkill)}`)).skill);
+        else openKnowledgeModal((await apiRequest(`/api/knowledge/${encodeURIComponent(openKnowledge)}`)).doc);
+      } catch (err) {
+        showToast(err.message || 'Could not open it.');
+      }
+      return;
+    }
     const privacyBtn = e.target.closest('[data-privacy-pane]');
     if (privacyBtn) {
       try {
@@ -4216,12 +4488,42 @@ function wireEvents() {
       return;
     }
 
-    const collapseBtn = e.target.closest('.tools-collapse-btn');
-    if (collapseBtn) {
-      const idx = Number(collapseBtn.dataset.idx);
-      if (state.collapsedToolGroups.has(idx)) state.collapsedToolGroups.delete(idx);
-      else state.collapsedToolGroups.add(idx);
+    const stepsToggle = e.target.closest('.steps-toggle');
+    if (stepsToggle) {
+      const idx = Number(stepsToggle.dataset.idx);
+      if (state.expandedToolGroups.has(idx)) state.expandedToolGroups.delete(idx);
+      else state.expandedToolGroups.add(idx);
       renderMessages(false);
+      // The render replaced the button, so give keyboard users their place back.
+      $(`.steps-toggle[data-idx="${idx}"]`)?.focus();
+      return;
+    }
+
+    const moreMenu = e.target.closest('.msg-more');
+    if (moreMenu && e.target.closest('summary')) {
+      requestAnimationFrame(() => moreMenu.querySelector('.msg-more-menu')?.scrollIntoView({ block: 'nearest' }));
+      return;
+    }
+
+    const debugTreeBtn = e.target.closest('.debug-tree-btn');
+    if (debugTreeBtn) {
+      const idx = Number(debugTreeBtn.dataset.idx);
+      if (state.debugTreeOpen.has(idx)) state.debugTreeOpen.delete(idx);
+      else state.debugTreeOpen.add(idx);
+      renderMessages(false);
+      return;
+    }
+
+    const debugCanvasBtn = e.target.closest('.debug-canvas-btn');
+    if (debugCanvasBtn) {
+      const target = state.displayedItems[Number(debugCanvasBtn.dataset.idx)];
+      if (target) {
+        await openArtifactInCanvas({
+          code: debugTreeCanvasHtml(target, { toolLabel: formatToolDisplayMeta }),
+          lang: 'html',
+          title: 'Chain-of-thought debug tree',
+        });
+      }
       return;
     }
 
@@ -4245,6 +4547,7 @@ function wireEvents() {
 
     const userEditBtn = e.target.closest('.user-edit-btn');
     if (userEditBtn) {
+      if (isReplyingHere()) return;
       const idx = Number(userEditBtn.dataset.idx);
       state.editingMessageIndex = idx;
       renderMessages(false);
@@ -4265,11 +4568,13 @@ function wireEvents() {
 
     const userEditSaveBtn = e.target.closest('.user-edit-save-btn');
     if (userEditSaveBtn) {
+      if (isReplyingHere()) return;
       const idx = Number(userEditSaveBtn.dataset.idx);
       const target = state.displayedItems[idx];
       const newText = ($('#user-inline-edit-input')?.value || '').trim();
       if (!newText) return;
       if (state.activeSession?.id && Number.isInteger(target?.rawStartIndex)) {
+        if (!(await confirmLosingLaterTurns(target, 'Edit & re-run'))) return;
         try {
           const trunc = await apiRequest(
             `/api/sessions/${encodeURIComponent(state.activeSession.id)}/truncate`,
@@ -4318,7 +4623,7 @@ function wireEvents() {
       return;
     }
 
-    const copyReplyBtn = e.target.closest('.copy-reply-btn, .followup-copy-btn');
+    const copyReplyBtn = e.target.closest('.copy-reply-btn');
     if (copyReplyBtn) {
       const target = state.displayedItems[Number(copyReplyBtn.dataset.idx)];
       navigator.clipboard.writeText(target?.content || '');
@@ -4334,9 +4639,10 @@ function wireEvents() {
 
     const teachBtn = e.target.closest('.teach-skill-btn');
     if (teachBtn) {
-      $('#prompt-input').value =
-        'Distill the exact working workflow we just completed into a reusable SKILL.md using save_skill.';
-      sendPrompt();
+      await sendPrompt({
+        text: 'Distill the exact working workflow we just completed into a reusable SKILL.md using save_skill.',
+        attachments: [],
+      });
       return;
     }
 
@@ -4349,6 +4655,7 @@ function wireEvents() {
 
     const retryBtn = e.target.closest('.retry-turn-btn');
     if (retryBtn) {
+      if (isReplyingHere()) return;
       const idx = Number(retryBtn.dataset.idx);
       let userItem = null;
       for (let i = idx - 1; i >= 0; i -= 1) {
@@ -4358,6 +4665,7 @@ function wireEvents() {
         }
       }
       if (userItem && state.activeSession?.id && Number.isInteger(userItem.rawStartIndex)) {
+        if (!(await confirmLosingLaterTurns(userItem, 'Regenerate'))) return;
         const cleanUserText = String(userItem.msg?.content || '').replace(/\n\n\[Attached files\][\s\S]*$/, '');
         try {
           const trunc = await apiRequest(
@@ -4376,8 +4684,7 @@ function wireEvents() {
       }
       const lastUser = [...(state.activeSession?.messages || [])].reverse().find((m) => m.role === 'user');
       if (lastUser?.content) {
-        $('#prompt-input').value = lastUser.content;
-        await sendPrompt();
+        await sendPrompt({ text: lastUser.content, attachments: lastUser.attachments || [] });
       }
       return;
     }
@@ -4451,6 +4758,15 @@ function wireEvents() {
     if (delBtn) {
       e.stopPropagation();
       const id = delBtn.dataset.del;
+      const chat = state.sessions.find((s) => s.id === id);
+      const yes = await confirmAction({
+        title: 'Delete this chat?',
+        text: `"${chat?.title || 'Untitled'}" and its messages will be deleted. This cannot be undone.`,
+        confirmLabel: 'Delete',
+      });
+      if (!yes) return;
+      state.queuedMessages = state.queuedMessages.filter((message) => message.sessionId !== id);
+      renderQueuedBar();
       await apiRequest(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (state.activeSession?.id === id) {
         state.activeSession = null;
@@ -4461,7 +4777,10 @@ function wireEvents() {
       return;
     }
     const item = e.target.closest('.session-item');
-    if (item?.dataset.id) openSession(item.dataset.id);
+    if (!item?.dataset.id) return;
+    await openSession(item.dataset.id);
+    // Opening redraws the list, which would drop the place of someone using the keyboard.
+    if (e.detail === 0) $('#sessions-list .session-item.active .session-title-wrap')?.focus();
   });
 
   $('#attachments-bar')?.addEventListener('click', (e) => {
@@ -4501,6 +4820,12 @@ function wireEvents() {
     }
     const delBtn = e.target.closest('.del-skill-btn');
     if (delBtn) {
+      const yes = await confirmAction({
+        title: 'Delete this skill?',
+        text: `The skill "${delBtn.dataset.slug}" will be deleted. This cannot be undone.`,
+        confirmLabel: 'Delete',
+      });
+      if (!yes) return;
       await apiRequest(`/api/skills/${encodeURIComponent(delBtn.dataset.slug)}`, { method: 'DELETE' });
       await loadSkills();
       showToast(`Deleted skill ${delBtn.dataset.slug}`);
@@ -4516,6 +4841,13 @@ function wireEvents() {
     }
     const delBtn = e.target.closest('.del-know-btn');
     if (delBtn) {
+      const doc = state.knowledge.find((d) => d.name === delBtn.dataset.name);
+      const yes = await confirmAction({
+        title: 'Delete this knowledge doc?',
+        text: `"${doc?.title || delBtn.dataset.name}" will be deleted. This cannot be undone.`,
+        confirmLabel: 'Delete',
+      });
+      if (!yes) return;
       await apiRequest(`/api/knowledge/${encodeURIComponent(delBtn.dataset.name)}`, { method: 'DELETE' });
       await loadKnowledge();
       showToast(`Deleted knowledge doc ${delBtn.dataset.name}`);
@@ -4527,9 +4859,13 @@ function wireEvents() {
     if (runBtn) {
       const auto = state.automations.find((x) => x.id === runBtn.dataset.id);
       if (!auto) return;
-      await createNewTask();
-      $('#prompt-input').value = auto.prompt;
-      await sendPrompt();
+      try {
+        await createNewTask();
+        await sendPrompt({ text: auto.prompt, attachments: [] });
+      } catch (err) {
+        // Creating the task can fail before sendPrompt installs its own stream handler.
+        showToast(err.message || 'Could not start automation');
+      }
       return;
     }
     const schedBtn = e.target.closest('.sched-auto-btn');
@@ -4540,9 +4876,13 @@ function wireEvents() {
     }
     const delBtn = e.target.closest('.del-auto-btn');
     if (delBtn) {
-      await apiRequest(`/api/automations/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
-      await loadAutomations();
-      showToast('Automation deleted');
+      try {
+        await apiRequest(`/api/automations/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
+        if (await refreshAutomations({ what: 'a delete' })) showToast('Automation deleted');
+      } catch (err) {
+        // A failed delete leaves the card in place; say so instead of an unhandled rejection.
+        showToast(err.message || 'Could not delete automation');
+      }
     }
   });
 
@@ -4550,16 +4890,29 @@ function wireEvents() {
     e.stopPropagation();
     const pop = $('#model-popover');
     const wasHidden = pop.classList.contains('hidden');
+    if (wasHidden) renderModelPopover();
+    setPopoverOpen('model-popover', wasHidden);
     if (wasHidden) {
-      renderModelPopover();
-      pop.classList.remove('hidden');
-    } else {
-      pop.classList.add('hidden');
+      // Keyboard-first opening: focus the filter so typing narrows the list immediately,
+      // and bring the current model into view so arrows continue from where the user is.
+      pop.querySelector('.popover-filter')?.focus();
+      pop.querySelector('.popover-item.selected')?.scrollIntoView({ block: 'nearest' });
     }
   });
+  $('#verify-history-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('#verify-history-popover');
+    setPopoverOpen('verify-history-popover', pop?.classList.contains('hidden') !== false);
+  });
+  // Clicking outside any popover closes it — one registry-driven handler for every
+  // surface, so a new popover can never forget the behaviour.
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#model-popover') && !e.target.closest('#model-picker-btn')) {
-      $('#model-popover').classList.add('hidden');
+    for (const entry of POPOVERS) {
+      const pop = document.getElementById(entry.popover);
+      if (!pop || pop.classList.contains('hidden')) continue;
+      if (!e.target.closest(`#${entry.popover}`) && !e.target.closest(`#${entry.trigger}`)) {
+        setPopoverOpen(entry.popover, false);
+      }
     }
   });
 
@@ -4589,7 +4942,13 @@ function wireEvents() {
     });
     state.activeSession = res.session;
     state.contextTokens = estimateTokens(state.activeSession.messages || []);
-    updateContextMeter(state.contextTokens, state.config?.numCtx);
+    updateContextMeter(state.contextTokens);
+    if (res.compacted) {
+      if (Number.isFinite(res.passes)) state.compactionPasses += res.passes;
+      if (Number.isFinite(res.tokensBefore)) state.compactionTokensBefore += res.tokensBefore;
+      if (Number.isFinite(res.tokensAfter)) state.compactionTokensAfter += res.tokensAfter;
+      updateContextSavings();
+    }
     renderMessages();
     showToast(res.compacted ? 'Conversation compacted' : 'Context is already compact');
   });
@@ -4698,6 +5057,17 @@ function wireEvents() {
 
   $('#send-btn').addEventListener('click', () => sendPrompt());
   $('#workspace-cwd-btn')?.addEventListener('click', pickWorkspaceFolder);
+  $('#workspace-tabs')?.addEventListener('click', async (e) => {
+    const removeBtn = e.target.closest('[data-tab-remove]');
+    if (removeBtn) {
+      forgetWorkspaceTab(removeBtn.getAttribute('data-tab-remove'));
+      return;
+    }
+    const tabBtn = e.target.closest('[data-tab-path]');
+    if (tabBtn) {
+      await setSessionWorkspaceCwd(tabBtn.getAttribute('data-tab-path')).catch((err) => showToast(err.message));
+    }
+  });
   $('#workspace-reveal-btn')?.addEventListener('click', () => {
     const cwd = state.activeSession?.cwd;
     if (cwd && hasSwiftBridge()) postSwiftAction('revealInFinder', { path: cwd });
@@ -4782,19 +5152,19 @@ function wireEvents() {
     if (target) openArtifactInCanvas(target);
   });
   $('#stop-btn').addEventListener('click', async () => {
-    state.runAbort?.abort();
-    const targetId = state.runningSessionId || state.activeSession?.id;
-    if (targetId) {
-      await apiRequest(`/api/sessions/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' }).catch(() => {});
-    }
+    // Stop means stop: a queued message must not start the moment this reply ends.
+    for (const message of state.queuedMessages) message.held = true;
+    renderQueuedBar();
+    await cancelRun();
   });
   $('#queued-now-btn').addEventListener('click', async () => {
-    if (!state.queuedMessages || state.queuedMessages.length === 0) return;
-    state.runAbort?.abort();
-    const targetId = state.runningSessionId || state.activeSession?.id;
-    if (targetId) {
-      await apiRequest(`/api/sessions/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' }).catch(() => {});
+    if (state.queuedMessages.length === 0) return;
+    if (!state.isRunning) {
+      sendQueued(0);
+      return;
     }
+    state.queuedMessages[0].held = false;
+    await cancelRun();
   });
   $('#queued-cancel-btn').addEventListener('click', () => {
     state.queuedMessages = [];
@@ -4904,12 +5274,15 @@ function wireEvents() {
   $('#new-automation-btn').addEventListener('click', () => openAutomationModal());
   $('#automations-grid').addEventListener('click', (e) => {
     if (e.target.closest('[data-empty-action="new-automation"]')) openAutomationModal();
+    if (e.target.closest('[data-empty-action="reload-automations"]')) loadAutomations();
   });
   $('#skills-grid').addEventListener('click', (e) => {
     if (e.target.closest('[data-empty-action="new-skill"]')) $('#new-skill-btn').click();
+    if (e.target.closest('[data-empty-action="reload-skills"]')) loadSkills();
   });
   $('#knowledge-grid').addEventListener('click', (e) => {
     if (e.target.closest('[data-empty-action="new-knowledge"]')) $('#new-knowledge-btn').click();
+    if (e.target.closest('[data-empty-action="reload-knowledge"]')) loadKnowledge();
   });
   $('#modal-close-btn').addEventListener('click', closeModal);
   $('#modal-backdrop').addEventListener('click', (e) => {
@@ -4940,25 +5313,47 @@ function wireEvents() {
 
   $('#unload-ollama-btn')?.addEventListener('click', unloadOllamaMemory);
 
+  // A pull regularly goes quiet for a minute or more while Ollama finishes a layer, so it
+  // gets a far wider idle budget than a chat reply (90 s).
+  const PULL_STREAM_IDLE_MS = 5 * 60 * 1000;
+
   const doPull = async (modelName) => {
     const tag = modelName.trim();
     if (!tag) return;
     const progEl = $('#pull-progress');
     progEl.classList.remove('hidden');
     progEl.textContent = `Pulling ${tag}...`;
+    let lastPercent = null;
+    // The pull endpoint reports a failed download as an event and then ends the stream
+    // normally, so the stream resolving is not proof of success. Remember the reason and
+    // fail the promise afterwards — otherwise a typo'd model name shows "Error: …" and is
+    // immediately followed by an "Installed …" toast.
+    let pullError = null;
     try {
       await streamSse('/api/models/ollama/pull', { name: tag }, (evt) => {
-        if (evt.error) {
-          progEl.textContent = `Error: ${evt.error}`;
+        const failure = evt.error || (evt.type === 'error' ? evt.message : null);
+        if (failure) {
+          pullError = pullError || String(failure);
+          progEl.textContent = `Error: ${failure}`;
           return;
         }
         if (evt.total && evt.completed !== undefined) {
           const pct = Math.round((evt.completed / evt.total) * 100);
+          lastPercent = pct;
           progEl.textContent = `${evt.status || 'Downloading'}: ${pct}% (${formatBytes(evt.completed)} / ${formatBytes(evt.total)})`;
         } else if (evt.status) {
           progEl.textContent = evt.status;
         }
+      }, undefined, {
+        // A model pull can take many minutes, so give it a longer idle window than a reply.
+        // Without this the progress line freezes at the last percentage with no explanation.
+        idleMs: PULL_STREAM_IDLE_MS,
+        onIdle: (seconds) => {
+          const at = lastPercent === null ? '' : ` at ${lastPercent}%`;
+          progEl.textContent = `Stalled${at} — no download progress for ${seconds}s, still waiting…`;
+        },
       });
+      if (pullError) throw new Error(pullError);
       await refreshHealth();
       showToast(`Installed ${tag}`);
     } catch (err) {
@@ -5015,50 +5410,35 @@ function wireEvents() {
     }
   });
 
+  // A More menu closes when something in it is chosen or the click lands elsewhere.
+  document.addEventListener('click', (e) => {
+    for (const menu of document.querySelectorAll('.msg-more[open]')) {
+      if (!menu.contains(e.target) || e.target.closest('.msg-more-menu button')) menu.open = false;
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
-    const mod = e.metaKey || e.ctrlKey;
-    const key = String(e.key || '').toLowerCase();
-    if (mod && key === 'k') {
+    // While a shortcut recording is live, the next key combo becomes the binding —
+    // Esc cancels, and modifier-only presses wait for a real key.
+    if (state.recordingShortcut) {
       e.preventDefault();
-      toggleCommandPalette();
-      return;
-    }
-    if (mod && key === '\\') {
-      e.preventDefault();
-      toggleSidebar();
-      return;
-    }
-    const viewShortcut = {
-      '1': 'dashboard',
-      '2': 'agent',
-      '3': 'monitor',
-      '4': 'schedule',
-      '5': 'skills',
-      '6': 'automations',
-      ',': 'settings',
-    }[e.key];
-    if (mod && viewShortcut) {
-      e.preventDefault();
-      switchView(viewShortcut);
-      return;
-    }
-    if (mod && key === '/') {
-      e.preventDefault();
-      if (state.paletteOpen) closeCommandPalette();
-      openShortcutsModal();
-      return;
-    }
-    if (mod && e.shiftKey && key === 'e') {
-      e.preventDefault();
-      $('#export-chat-btn').click();
-      return;
-    }
-    if (mod && e.key === 'Enter' && !state.paletteOpen) {
-      const active = document.activeElement;
-      if (active === $('#prompt-input') || active === document.body) {
-        e.preventDefault();
-        sendPrompt();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        state.recordingShortcut = null;
+        renderShortcutEditorRows();
+        return;
       }
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      if (!isValidCombo(combo)) {
+        showToast('Include ⌘ in the shortcut (e.g. ⌘⇧T)');
+        return;
+      }
+      state.shortcutOverrides = assignBinding(state.shortcutOverrides, state.recordingShortcut, combo);
+      persistShortcutOverrides();
+      state.recordingShortcut = null;
+      renderShortcutEditorRows();
+      showToast('Shortcut updated');
       return;
     }
     if (e.key === 'Escape') {
@@ -5072,11 +5452,77 @@ function wireEvents() {
         closeModal();
         return;
       }
+      const openMore = $('.msg-more[open]');
+      if (openMore) {
+        e.preventDefault();
+        openMore.open = false;
+        openMore.querySelector('summary').focus();
+        return;
+      }
+      // An open popover is the topmost light surface: Escape closes it and returns
+      // focus to the button that opened it.
+      const popoverPlan = escapeClosePlan(
+        POPOVERS.filter((entry) => !document.getElementById(entry.popover)?.classList.contains('hidden'))
+          .map((entry) => entry.popover)
+      );
+      if (popoverPlan.close.length > 0) {
+        e.preventDefault();
+        for (const id of popoverPlan.close) setPopoverOpen(id, false);
+        document.getElementById(popoverPlan.focusTrigger)?.focus();
+        return;
+      }
       if (state.artifactDrawerOpen) {
         e.preventDefault();
         closeArtifactCanvas();
       }
+      return;
     }
+    // Arrow keys move between the items of an open popover (only when it is the topmost
+    // surface — no palette or modal), wrapping so every item is reachable by keyboard.
+    if (!state.paletteOpen && $('#modal-backdrop').classList.contains('hidden')) {
+      const openPopover = POPOVERS.map((entry) => entry.popover).find((id) => {
+        const el = document.getElementById(id);
+        return el && !el.classList.contains('hidden');
+      });
+      if (openPopover && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        // Home/End belong to a text field (the model filter moves the caret there) —
+        // only once focus is on a row do they jump to the ends of the list.
+        const active = document.activeElement;
+        const inTextField = active?.tagName === 'INPUT' || active?.tagName === 'TEXTAREA';
+        if (inTextField && (e.key === 'Home' || e.key === 'End')) return;
+        // Only walk the rows still visible — the model filter hides rows with [hidden], and
+        // arrow keys should never land on a filtered-out model.
+        const items = Array.from(document.getElementById(openPopover).querySelectorAll('.popover-item:not([hidden])'));
+        if (items.length > 0) {
+          e.preventDefault();
+          const next = nextFocusIndex(items.indexOf(document.activeElement), items.length, e.key);
+          items[next].focus();
+        }
+        return;
+      }
+    }
+    const combo = comboFromEvent(e);
+    if (!combo) return;
+    const action = bindingFor(shortcutBindings(), combo);
+    if (!action) return;
+    if (action === 'send') {
+      if (state.paletteOpen) return;
+      const active = document.activeElement;
+      if (active === $('#prompt-input') || active === document.body) {
+        e.preventDefault();
+        sendPrompt();
+      }
+      return;
+    }
+    e.preventDefault();
+    if (action === 'palette') toggleCommandPalette();
+    else if (action === 'sidebar') toggleSidebar();
+    else if (action === 'settings') switchView('settings');
+    else if (action === 'shortcuts') {
+      if (state.paletteOpen) closeCommandPalette();
+      openShortcutsModal();
+    } else if (action === 'export') $('#export-chat-btn').click();
+    else if (action.startsWith('view-')) switchView(action.slice('view-'.length));
   });
 
   $('#chat-scroll').addEventListener('scroll', updateScrollButton, { passive: true });
@@ -5105,8 +5551,20 @@ function wireAppFocusReporting() {
   report();
 }
 
+// Many buttons await a request with no handler of their own. Without this a failed one did
+// nothing at all, which reads as a dead button.
+function wireFailureReporting() {
+  window.addEventListener('unhandledrejection', (e) => {
+    if (e.reason?.name === 'AbortError') return;
+    showToast(e.reason?.message ? `That did not work: ${e.reason.message}` : 'That did not work. Please try again.');
+  });
+}
+
 async function init() {
   try {
+    loadShortcutOverrides();
+    state.workspaceTabs = parseWorkspaceTabs(localStorage.getItem(WORKSPACE_TABS_KEY));
+    renderWorkspaceTabs();
     setSidebarCollapsed(localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1', false);
     applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || 'auto', false);
   } catch {
@@ -5118,6 +5576,7 @@ async function init() {
   wireEvents();
   wireStatTiles();
   wireAppFocusReporting();
+  wireFailureReporting();
   tickClock();
   setInterval(tickClock, 30000);
   await Promise.all([refreshHealth(), loadSessions(), loadSkills().catch(() => {})]);

@@ -25,8 +25,11 @@ test('shouldStartDaemon only manages the local daemon when it is down and memory
 });
 
 test('shouldReclaimModelMemory only fires under real pressure and never mid-run', () => {
-  // Heavy swap + idle → reclaim
-  assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 2.9 * GB, ramUsedPercent: 70 }), true);
+  // Heavy swap + RAM nearly full + idle → reclaim
+  assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 2.9 * GB, ramUsedPercent: 82 }), true);
+
+  // Swap stays in use long after a crunch, so on its own it says nothing about memory now
+  assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 3.6 * GB, ramUsedPercent: 61 }), false);
 
   // High RAM + idle → reclaim
   assert.equal(shouldReclaimModelMemory({ hasActiveRun: false, swapUsedBytes: 0, ramUsedPercent: 92 }), true);
@@ -101,4 +104,23 @@ test('daemon supervisor stays idle under memory pressure and never throws', asyn
 
   supervisor.stop();
   flaky.stop();
+});
+
+test('daemon supervisor checks the daemon as soon as it starts', async () => {
+  let ensureCalls = 0;
+  const supervisor = createDaemonSupervisor({
+    getProvider: async () => 'ollama',
+    checkHealth: async () => ({ installed: true, running: false }),
+    ensureRunning: async () => {
+      ensureCalls += 1;
+    },
+    getFreeMemBytes: () => 8 * GB,
+    intervalMs: 60_000,
+    now: () => 0,
+  });
+
+  supervisor.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ensureCalls, 1, 'start() must not wait a full interval before the first check');
+  supervisor.stop();
 });

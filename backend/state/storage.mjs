@@ -7,6 +7,7 @@ export const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$/;
 const writeQueues = new Map();
 const sessionSummariesCache = new Map();
 const configCache = new Map();
+const configSaveQueues = new Map();
 
 export const DEFAULT_CONFIG = {
   provider: 'ollama',
@@ -26,7 +27,12 @@ export const DEFAULT_CONFIG = {
 
 function sanitizeId(id, label = 'id') {
   if (typeof id !== 'string' || !SAFE_ID_RE.test(id)) {
-    throw new Error(`Invalid ${label}: must match ${SAFE_ID_RE}`);
+    const err = new Error(`Invalid ${label}: must match ${SAFE_ID_RE}`);
+    // Ids arrive from request paths and bodies, so a bad one is a client error.
+    // The HTTP layer maps statusCode 400; without it a malformed id was reported
+    // as a 500 internal fault and logged as if the server had broken.
+    err.statusCode = 400;
+    throw err;
   }
   return id;
 }
@@ -38,7 +44,6 @@ function buildSearchableMessages(messages = []) {
     out.push({
       role: m.role,
       content: m.content,
-      lower: m.content.toLowerCase(),
     });
   }
   return out;
@@ -67,6 +72,11 @@ function toSessionCacheEntry(data) {
  * Atomically write JSON via a serialized per-file queue and temp-file rename.
  */
 export function atomicWriteJson(filePath, data, mode = 0o644) {
+  return atomicWriteText(filePath, JSON.stringify(data, null, 2) + '\n', mode);
+}
+
+/** As atomicWriteJson, for text: a crash mid-write leaves the old file, never half of a new one. */
+export function atomicWriteText(filePath, payload, mode = 0o644) {
   const prev = writeQueues.get(filePath) || Promise.resolve();
   const next = prev.catch(() => {}).then(async () => {
     const dir = path.dirname(filePath);
@@ -75,13 +85,57 @@ export function atomicWriteJson(filePath, data, mode = 0o644) {
       dir,
       `.${path.basename(filePath)}.tmp-${process.pid}-${crypto.randomUUID()}`
     );
-    const payload = JSON.stringify(data, null, 2) + '\n';
-    await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode });
-    await fs.chmod(tmpPath, mode);
-    await fs.rename(tmpPath, filePath);
+    try {
+      await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode });
+      await fs.chmod(tmpPath, mode);
+      await fs.rename(tmpPath, filePath);
+    } catch (error) {
+      await fs.unlink(tmpPath).catch(() => {});
+      throw error;
+    }
   });
   writeQueues.set(filePath, next);
   return next;
+}
+
+/**
+ * Run `fn` while holding a lock file beside `filePath`. Scheduled runs are separate processes,
+ * so an in-memory queue cannot stop two of them reading, changing and saving the same file.
+ */
+export async function withFileLock(filePath, label, fn) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const lockPath = `${filePath}.lock`;
+  let handle = null;
+
+  for (let i = 0; i < 40; i++) {
+    try {
+      handle = await fs.open(lockPath, 'wx');
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        const st = await fs.stat(lockPath);
+        if (Date.now() - st.mtimeMs > 15000) {
+          await fs.rm(lockPath, { force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, 75));
+    }
+  }
+
+  if (!handle) {
+    throw new Error(`Timed out waiting for the ${label} lock.`);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    await handle.close().catch(() => {});
+    await fs.rm(lockPath, { force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -119,24 +173,66 @@ export async function loadConfig(paths = getRuntimePaths()) {
   }
 }
 
-export async function saveConfig(patch, paths = getRuntimePaths()) {
-  const current = await loadConfig(paths);
-  const next = {
-    ...current,
-    ...patch,
-    apiKeys: {
-      ...current.apiKeys,
-      ...(patch?.apiKeys && typeof patch.apiKeys === 'object' ? patch.apiKeys : {}),
-    },
-  };
-  await atomicWriteJson(paths.configFile, next, 0o600);
+async function preserveMalformedConfig(file) {
+  let raw;
   try {
-    const st = await fs.stat(paths.configFile);
-    configCache.set(paths.configFile, { mtimeMs: st.mtimeMs, data: next });
-  } catch {
-    configCache.delete(paths.configFile);
+    raw = await fs.readFile(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
   }
-  return structuredClone(next);
+  try {
+    const text = raw.toString('utf8');
+    if (Buffer.from(text, 'utf8').equals(raw)) {
+      JSON.parse(text);
+      return;
+    }
+  } catch {
+    // Keep the original bytes before a settings save replaces an unreadable config.
+  }
+
+  const backupPath = `${file}.corrupt-${Date.now()}-${crypto.randomUUID()}`;
+  const handle = await fs.open(backupPath, 'wx', 0o600);
+  try {
+    await handle.writeFile(raw);
+    await handle.chmod(0o600);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await fs.unlink(backupPath).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+}
+
+export async function saveConfig(patch, paths = getRuntimePaths()) {
+  const file = paths.configFile;
+  const previous = configSaveQueues.get(file) || Promise.resolve();
+  const save = previous.catch(() => {}).then(async () => {
+    await preserveMalformedConfig(file);
+    const current = await loadConfig(paths);
+    const apiKeys = { ...current.apiKeys };
+    if (patch?.apiKeys && typeof patch.apiKeys === 'object') {
+      for (const [key, value] of Object.entries(patch.apiKeys)) {
+        if (value === null) delete apiKeys[key];
+        else apiKeys[key] = value;
+      }
+    }
+    const updated = { ...current, ...patch, apiKeys };
+    await atomicWriteJson(file, updated, 0o600);
+    try {
+      const st = await fs.stat(file);
+      configCache.set(file, { mtimeMs: st.mtimeMs, data: updated });
+    } catch {
+      configCache.delete(file);
+    }
+    return structuredClone(updated);
+  });
+  configSaveQueues.set(file, save);
+  try {
+    return await save;
+  } finally {
+    if (configSaveQueues.get(file) === save) configSaveQueues.delete(file);
+  }
 }
 
 export async function saveSession(session, paths = getRuntimePaths()) {
@@ -149,12 +245,7 @@ export async function saveSession(session, paths = getRuntimePaths()) {
     messages: Array.isArray(session.messages) ? session.messages : [],
   };
   await atomicWriteJson(path.join(paths.sessionsDir, `${id}.json`), normalized, 0o600);
-  let dirCache = sessionSummariesCache.get(paths.sessionsDir);
-  if (!dirCache) {
-    dirCache = new Map();
-    sessionSummariesCache.set(paths.sessionsDir, dirCache);
-  }
-  dirCache.set(id, toSessionCacheEntry(normalized));
+  sessionSummariesCache.get(paths.sessionsDir)?.delete(id);
   return normalized;
 }
 
@@ -173,25 +264,19 @@ async function ensureSessionCachePopulated(paths = getRuntimePaths()) {
   }
 
   const activeIds = new Set();
-  const missingEntries = [];
-
-  for (const entry of jsonFiles) {
-    const idFromFile = entry.name.slice(0, -5);
-    activeIds.add(idFromFile);
-    if (!dirCache.has(idFromFile)) {
-      missingEntries.push(entry.name);
-    }
-  }
-
-  if (missingEntries.length > 0) {
-    const loaded = await Promise.all(
-      missingEntries.map((fileName) => readJsonSafe(path.join(paths.sessionsDir, fileName), null))
-    );
-    for (const data of loaded) {
-      if (!data?.id) continue;
-      dirCache.set(data.id, toSessionCacheEntry(data));
-    }
-  }
+  await Promise.all(
+    jsonFiles.map(async (entry) => {
+      const idFromFile = entry.name.slice(0, -5);
+      const file = path.join(paths.sessionsDir, entry.name);
+      activeIds.add(idFromFile);
+      // Scheduled runs write from another process, so go by the file. Taking its time before
+      // reading means that a write in between is picked up on the next call.
+      const mtimeMs = await fs.stat(file).then((st) => st.mtimeMs, () => null);
+      if (dirCache.get(idFromFile)?.mtimeMs === mtimeMs) return;
+      const data = await readJsonSafe(file, null);
+      if (data?.id === idFromFile) dirCache.set(idFromFile, { ...toSessionCacheEntry(data), mtimeMs });
+    })
+  );
 
   for (const cachedId of dirCache.keys()) {
     if (!activeIds.has(cachedId)) dirCache.delete(cachedId);
@@ -255,10 +340,11 @@ export async function searchSessions(query, paths = getRuntimePaths(), { limit =
     let bestScore = 0;
     let bestIndex = 0;
     for (const message of entry.searchableMessages) {
+      const lower = message.content.toLowerCase();
       let score = 0;
       let firstIndex = -1;
       for (const term of terms) {
-        const found = message.lower.indexOf(term);
+        const found = lower.indexOf(term);
         if (found !== -1) {
           score += 1;
           if (firstIndex === -1) firstIndex = found;

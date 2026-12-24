@@ -1,6 +1,6 @@
 const DEFAULT_WARMUP_TTL_MS = 14 * 60 * 1000;
 const DEFAULT_STATUS_POLL_MS = 1500;
-const DEFAULT_MAX_STATUS_POLLS = 80;
+const DEFAULT_MAX_STATUS_POLLS = 240;
 
 export function createOllamaWarmupRequester(
   request,

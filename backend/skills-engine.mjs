@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { assertPublicHttpUrl, safePublicFetch } from './net-guard.mjs';
+import { assertPublicHttpUrl, readCappedText, safePublicFetch } from './net-guard.mjs';
 import { getRuntimePaths, getStarterSkillsDir } from './state/paths.mjs';
+import { atomicWriteText } from './state/storage.mjs';
 
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 let cachedStarterNames = null;
@@ -20,6 +21,14 @@ export function sanitizeSkillSlug(name) {
 
 function stripQuotes(val) {
   const trimmed = val.trim();
+  if (/^".*"$/.test(trimmed)) {
+    // formatFrontmatter writes these with JSON.stringify, so undo its escapes too.
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      // Hand-written quotes that are not valid JSON: just take them off below.
+    }
+  }
   if (
     (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'"))
@@ -62,11 +71,22 @@ export function parseFrontmatter(markdown) {
   const [, rawHeader, body] = match;
   const meta = { name: '', title: '', description: '', triggers: [], tags: [], source: '' };
 
-  for (const line of rawHeader.split(/\r?\n/)) {
+  const headerLines = rawHeader.split(/\r?\n/);
+  for (let i = 0; i < headerLines.length; i += 1) {
+    const line = headerLines[i];
     const colon = line.indexOf(':');
-    if (colon === -1) continue;
+    if (colon === -1 || /^\s/.test(line)) continue;
     const key = line.slice(0, colon).trim().toLowerCase();
-    const val = line.slice(colon + 1).trim();
+    let val = line.slice(colon + 1).trim();
+    // Skills from other tools use YAML blocks: "description: >" or a "- item" list below the key.
+    if (val === '' || /^[>|][+-]?$/.test(val)) {
+      const block = [];
+      while (i + 1 < headerLines.length && /^(?:\s+\S|\s*-\s|\s*$)/.test(headerLines[i + 1])) block.push(headerLines[++i].trim());
+      const items = block.filter(Boolean);
+      val = val === '' && items.length > 0 && items.every((item) => item.startsWith('- '))
+        ? JSON.stringify(items.map((item) => stripQuotes(item.slice(2))))
+        : items.join(' ');
+    }
     if (key === 'name') meta.name = stripQuotes(val);
     else if (key === 'title') meta.title = stripQuotes(val);
     else if (key === 'description') meta.description = stripQuotes(val);
@@ -323,7 +343,7 @@ export async function listSkills(paths = getRuntimePaths()) {
       return {
         name: parsed.name || entry.name,
         slug: entry.name,
-        description: parsed.description || 'No description provided.',
+        description: (parsed.description || 'No description provided.').slice(0, 300),
         triggers: parsed.triggers,
         source: parsed.source || '',
         sourcePath: skillMdPath,
@@ -397,7 +417,7 @@ export async function saveSkill(input, paths = getRuntimePaths()) {
     input.content || ''
   );
   const skillMdPath = path.join(resolvedSkillDir, 'SKILL.md');
-  await fs.writeFile(skillMdPath, md, 'utf8');
+  await atomicWriteText(skillMdPath, md);
 
   if (input?.extraFiles && typeof input.extraFiles === 'object') {
     for (const [relPath, fileBody] of Object.entries(input.extraFiles)) {
@@ -502,28 +522,39 @@ export function slugifySkillName(name) {
 /**
  * Download a SKILL.md from GitHub or any public raw URL and install it as a LocalGravity skill.
  */
-export async function importSkillFromUrl(rawUrl, { fetchFn = globalThis.fetch, paths = getRuntimePaths() } = {}) {
+export async function importSkillFromUrl(
+  rawUrl,
+  { fetchFn = globalThis.fetch, paths = getRuntimePaths(), lookup } = {}
+) {
   const url = normalizeSkillUrl(rawUrl);
-  const response = await safePublicFetch(url, { fetchFn, timeoutMs: 15000 });
+  const response = await safePublicFetch(url, { fetchFn, timeoutMs: 15000, lookup });
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} fetching ${url}`);
   }
-  const raw = (await response.text()).replace(/^\uFEFF/, '');
-  if (raw.length > 512 * 1024) {
-    throw new Error('Skill file is larger than the 512 KB import limit.');
-  }
+  const raw = (await readCappedText(response, 512 * 1024, 'Skill file')).replace(/^\uFEFF/, '');
 
   const parsed = parseFrontmatter(raw);
-  const fallbackName = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || '').replace(
-    /\.md$/i,
-    ''
-  );
+  const fileName = new URL(url).pathname.split('/').filter(Boolean).pop() || '';
+  let fallbackName = fileName;
+  try {
+    fallbackName = decodeURIComponent(fileName);
+  } catch {
+    // A truncated or corrupted %-escape in the URL is not a reason to throw away an
+    // otherwise valid SKILL.md. The frontmatter name is preferred anyway, and without
+    // one the raw file name still slugifies into something usable.
+  }
+  fallbackName = fallbackName.replace(/\.md$/i, '');
   const slug = slugifySkillName(parsed.name || fallbackName);
   if (!SKILL_SLUG_RE.test(slug)) {
     throw new Error(`Could not derive a valid skill slug from ${url}`);
   }
   if (!parsed.body.trim()) {
     throw new Error(`No skill instructions found at ${url}`);
+  }
+
+  const existing = await readSkill(slug, paths);
+  if (existing && existing.meta.source !== url) {
+    throw new Error(`You already have a skill called "${slug}". Delete or rename it first, then import this one.`);
   }
 
   const firstProseLine = parsed.body
@@ -549,12 +580,15 @@ export async function importSkillFromUrl(rawUrl, { fetchFn = globalThis.fetch, p
 /**
  * Re-download an imported skill from the source URL stored in its frontmatter.
  */
-export async function refreshSkillFromUrl(name, { fetchFn = globalThis.fetch, paths = getRuntimePaths() } = {}) {
+export async function refreshSkillFromUrl(
+  name,
+  { fetchFn = globalThis.fetch, paths = getRuntimePaths(), lookup } = {}
+) {
   const slug = sanitizeSkillSlug(name);
   const existing = await readSkill(slug, paths);
   if (!existing) throw new Error(`Skill "${slug}" not found.`);
   if (!existing.meta.source) {
     throw new Error(`Skill "${slug}" has no stored source URL to refresh from.`);
   }
-  return importSkillFromUrl(existing.meta.source, { fetchFn, paths });
+  return importSkillFromUrl(existing.meta.source, { fetchFn, paths, lookup });
 }

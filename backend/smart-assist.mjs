@@ -31,6 +31,29 @@ export function storageFreePercentFromMetrics(metrics) {
   return Number.isFinite(usedPercent) ? Math.max(0, 100 - usedPercent) : null;
 }
 
+/** Memory is short now, or was short enough recently to have pushed gigabytes to disk. */
+export function isMemoryTight({ memoryUsedPercent = null, swapUsedGB = null } = {}) {
+  if (memoryUsedPercent == null) return false;
+  const swapGB = Number(swapUsedGB) || 0;
+  return memoryUsedPercent >= 90 || (memoryUsedPercent >= 80 && swapGB > 1) || swapGB >= 3;
+}
+
+const GB = 1024 ** 3;
+
+/**
+ * The most capable installed model that is clearly lighter than the current one, or null.
+ * Entries under 1 GB are cloud stubs or embedding models, which cannot stand in for a chat model.
+ */
+export function pickLighterModel(models = [], current = '') {
+  const active = models.find((m) => m.name === current);
+  if (!active) return null;
+  const [best] = models
+    .filter((m) => m.size >= GB && m.size <= active.size * 0.65)
+    .filter((m) => !/bert/i.test(m.family || '') && !/embed/i.test(m.name))
+    .sort((a, b) => b.size - a.size);
+  return best ? { current, currentGB: active.size / GB, name: best.name, gb: best.size / GB } : null;
+}
+
 /**
  * Derive prioritised suggestions from a system-state snapshot. Every field is
  * optional; a rule only fires when its inputs are present, so callers can pass
@@ -51,6 +74,8 @@ export function suggestActions(state = {}) {
     topApp = null,
     memoryUsedPercent = null,
     swapUsedGB = null,
+    lighterModel = null,
+    lowPowerMode = false,
   } = state;
   const out = [];
 
@@ -75,6 +100,15 @@ export function suggestActions(state = {}) {
     }
   }
 
+  // macOS slows the chip down to save battery, and a local model feels it most.
+  if (lowPowerMode) {
+    out.push(suggestion({
+      id: 'low-power', kind: 'insight', tone: 'info', priority: 90,
+      title: 'Low Power Mode slows the local AI',
+      detail: 'Turn it off in System Settings > Battery for faster answers.',
+    }));
+  }
+
   // Memory pressure slows everything down — especially the local AI model, which
   // needs gigabytes of free RAM to run instead of swapping to disk. Surfacing it
   // is the single biggest lever on why answers feel slow.
@@ -85,7 +119,7 @@ export function suggestActions(state = {}) {
     const usedTight = memoryUsedPercent >= 80 && swapping;
     // Swap this deep means the machine has been thrashing — worth surfacing even after
     // used% recovers below 80. Frame the message around whichever signal actually fired.
-    if (critical || usedTight || swapGB >= 3) {
+    if (isMemoryTight(state)) {
       const current = critical || usedTight;
       out.push(suggestion({
         id: 'free-ram',
@@ -100,6 +134,16 @@ export function suggestActions(state = {}) {
         action: 'Show me what is using my memory right now.',
         actionLabel: 'See memory hogs',
       }));
+      // Offered, never applied: a smaller model gives weaker answers, so it is the user's call.
+      if (lighterModel) {
+        out.push(suggestion({
+          id: 'lighter-model', tone: 'info', priority: 91,
+          title: 'A smaller AI model would fit better',
+          detail: `${lighterModel.current} takes ${lighterModel.currentGB.toFixed(1)} GB. ${lighterModel.name} takes ${lighterModel.gb.toFixed(1)} GB and answers sooner, but is less capable. You can switch back in Models & Settings.`,
+          applyConfig: { model: lighterModel.name },
+          actionLabel: `Use ${lighterModel.name}`,
+        }));
+      }
     }
   }
 
@@ -141,15 +185,7 @@ export function suggestActions(state = {}) {
   }
 
   // Time-of-day framing turns the same state into the right nudge.
-  if (hourOfDay != null && hourOfDay >= 5 && hourOfDay < 11) {
-    out.push(suggestion({
-      id: 'daily-brief', tone: 'info', priority: 58,
-      title: 'Start the day informed',
-      detail: 'Your briefing pulls together the news, inbox and weather.',
-      action: 'Give me my daily briefing.',
-      actionLabel: 'Read brief',
-    }));
-  } else if (hourOfDay != null && hourOfDay >= 18 && hourOfDay < 23) {
+  if (hourOfDay != null && hourOfDay >= 18 && hourOfDay < 23) {
     out.push(suggestion({
       id: 'wrap-up', tone: 'calm', priority: 36,
       title: 'Wrap up the day',

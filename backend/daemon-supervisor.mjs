@@ -34,6 +34,7 @@ export function shouldStartDaemon({
 /**
  * Pure policy: should we unload loaded models to reclaim memory right now?
  * Conservative — only under real memory pressure and never while a task is live.
+ * Used swap alone is not pressure: macOS leaves it in use long after a crunch is over.
  * Models reload lazily on the next local task, so this trades a future warm-up
  * for stopping the system from thrashing on swap today.
  */
@@ -43,9 +44,10 @@ export function shouldReclaimModelMemory({
   ramUsedPercent = 0,
   swapThresholdBytes = 2 * 1024 ** 3,
   ramThresholdPercent = 88,
+  ramWithSwapPercent = 80,
 } = {}) {
   if (hasActiveRun) return false; // never yank a model mid-run
-  return swapUsedBytes >= swapThresholdBytes || ramUsedPercent >= ramThresholdPercent;
+  return ramUsedPercent >= (swapUsedBytes >= swapThresholdBytes ? ramWithSwapPercent : ramThresholdPercent);
 }
 
 /**
@@ -99,6 +101,9 @@ export function createDaemonSupervisor({
     tick,
     start() {
       if (timer) return;
+      // Check once immediately so the first local task after launch does not cold-start
+      // while the supervisor waits a full interval. tick() rate-limits itself.
+      tick();
       timer = setInterval(tick, intervalMs);
       timer.unref?.(); // don't hold the process open just for supervision
     },

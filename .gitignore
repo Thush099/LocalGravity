@@ -11,5 +11,8 @@ dist/
 .worktrees/
 .freebuff/
 tmp/
-graphify-out/
+# graphify knowledge graph — only the graph itself is tracked so queries need no rebuild
+graphify-out/*
+!graphify-out/graph.json
+!graphify-out/README.md
 .Rhistory

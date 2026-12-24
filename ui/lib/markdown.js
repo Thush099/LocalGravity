@@ -127,8 +127,15 @@ export function renderMathHtml(expr, display = false) {
     : `<span class="math-inline">${s}</span>`;
 }
 
+// A URL may contain one level of (brackets), as Wikipedia's do, but no slot (see renderInline).
+const URL_REST = String.raw`(?:[^\s<()\0]|\([^\s<()\0]*\))+`;
+const MD_LINK_RE = new RegExp(String.raw`\[([^\]]+)\]\(((?:https?:\/\/|file:\/\/)${URL_REST})\)`, 'g');
+const BARE_URL_RE = new RegExp(String.raw`(^|[\s(])(https?:\/\/${URL_REST})`, 'g');
+const URL_TRAILING_PUNCTUATION_RE = /(?<![.,:!?]|&quot;|&#39;)(?:[.,:!?]|&quot;|&#39;)+$/;
+
 function renderInline(text) {
-  let out = escapeHtml(text);
+  // NUL marks the slots below, so it must not come from the text itself.
+  let out = escapeHtml(text).replaceAll('\u0000', '');
   // Protect inline code spans, links, and valid inline LaTeX math first
   const slots = [];
   const stash = (html) => {
@@ -155,18 +162,21 @@ function renderInline(text) {
   );
 
   out = out.replace(
-    /\[([^\]]+)\]\(((?:https?:\/\/|file:\/\/)[^\s)]+)\)/g,
+    MD_LINK_RE,
     (_m, label, url) => stash(`<a href="${url}" class="md-link" target="_blank" rel="noopener noreferrer">${label}</a>`)
   );
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   // Auto-link bare http(s) URLs not inside stashed markdown links
-  out = out.replace(
-    /(^|[\s(])(https?:\/\/[^\s<)]+)/g,
-    (_m, prefix, url) => `${prefix}${stash(`<a href="${url}" class="md-link" target="_blank" rel="noopener noreferrer">${url}</a>`)}`
-  );
-  return out.replace(/\u0000SLOT(\d+)\u0000/g, (_m, idx) => slots[Number(idx)]);
+  out = out.replace(BARE_URL_RE, (_m, prefix, match) => {
+    const url = match.replace(URL_TRAILING_PUNCTUATION_RE, '');
+    const link = `<a href="${url}" class="md-link" target="_blank" rel="noopener noreferrer">${url}</a>`;
+    return `${prefix}${stash(link)}${match.slice(url.length)}`;
+  });
+  // A slot can hold another one, such as code inside a link label.
+  const fillSlots = (html) => html.replace(/\u0000SLOT(\d+)\u0000/g, (_m, idx) => fillSlots(slots[Number(idx)]));
+  return fillSlots(out);
 }
 
 function splitTableCells(line) {
@@ -224,16 +234,17 @@ function renderQuoteOrCallout(bqLines) {
 }
 
 const MD_CACHE_MAX = 250;
-const mdCache = new Map();
+export const mdCache = new Map();
 
 /**
  * Render Markdown safely to HTML with syntax-highlighted code blocks, artifacts, math, callouts, GFM tables, and task lists.
  */
-export function renderMarkdown(markdown) {
+export function renderMarkdown(markdown, { cache = true } = {}) {
   const src = String(markdown || '');
   if (!src.trim()) return '';
 
-  const cacheable = src.length <= 65536;
+  // A reply that is still growing would push finished ones out of the cache.
+  const cacheable = cache && src.length <= 65536;
   if (cacheable && mdCache.has(src)) {
     const cachedHtml = mdCache.get(src);
     mdCache.delete(src);
@@ -246,6 +257,7 @@ export function renderMarkdown(markdown) {
   let inCode = false;
   let codeLang = '';
   let codeLines = [];
+  let codeFence = null;
   let listType = null;
 
   const closeList = () => {
@@ -258,31 +270,29 @@ export function renderMarkdown(markdown) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    const fenceMatch = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
-    if (fenceMatch) {
-      closeList();
-      if (!inCode) {
-        inCode = true;
-        codeLang = fenceMatch[1] || 'text';
-        codeLines = [];
-      } else {
+    // An opening fence may be indented (inside a list step) and carry any text after the
+    // backticks; the closing one is bare and at least as long.
+    const fenceMatch = line.match(/^(\s*)(`{3,})([^`]*)$/);
+    if (inCode) {
+      if (fenceMatch && !fenceMatch[3].trim() && fenceMatch[2].length >= codeFence.length) {
         html.push(renderCodeBlock(codeLines.join('\n'), codeLang));
         inCode = false;
-        codeLang = '';
-        codeLines = [];
+      } else {
+        codeLines.push(line.replace(codeFence.indent, ''));
       }
       continue;
     }
-
-    if (inCode) {
-      codeLines.push(line);
-      continue;
-    }
-
-    if (!line.trim()) {
+    if (fenceMatch) {
       closeList();
+      inCode = true;
+      codeLang = fenceMatch[3].trim().split(/\s+/)[0] || 'text';
+      codeLines = [];
+      codeFence = { length: fenceMatch[2].length, indent: new RegExp(`^\\s{0,${fenceMatch[1].length}}`) };
       continue;
     }
+
+    // A blank line does not end a list: the next item, if there is one, carries it on.
+    if (!line.trim()) continue;
 
     // Display math blocks $$ ... $$ (single-line or multi-line)
     if (line.trim().startsWith('$$')) {
@@ -315,7 +325,7 @@ export function renderMarkdown(markdown) {
       const alignments = parseTableAlignments(lines[i + 1]);
       i += 2;
       const bodyRows = [];
-      while (i < lines.length && lines[i].trim() && lines[i].includes('|') && !/^```/.test(lines[i])) {
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|') && !/^\s*```/.test(lines[i])) {
         bodyRows.push(splitTableCells(lines[i]));
         i++;
       }
@@ -399,14 +409,15 @@ export function renderMarkdown(markdown) {
       continue;
     }
 
-    const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+    const olMatch = line.match(/^\s*(\d{1,9})\.\s+(.+)$/);
     if (olMatch) {
       if (listType !== 'ol') {
         closeList();
         listType = 'ol';
-        html.push('<ol class="md-list">');
+        const first = Number(olMatch[1]);
+        html.push(`<ol class="md-list"${first === 1 ? '' : ` start="${first}"`}>`);
       }
-      html.push(`<li>${renderInline(olMatch[1])}</li>`);
+      html.push(`<li>${renderInline(olMatch[2])}</li>`);
       continue;
     }
 

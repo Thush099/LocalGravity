@@ -5,6 +5,22 @@ import { getRuntimePaths } from './state/paths.mjs';
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const scheduleMutationTails = new Map();
+
+async function withScheduleMutation(paths, mutate) {
+  const key = paths.scheduleFile;
+  const previous = scheduleMutationTails.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => { release = resolve; });
+  scheduleMutationTails.set(key, current);
+  await previous;
+  try {
+    return await mutate();
+  } finally {
+    release();
+    if (scheduleMutationTails.get(key) === current) scheduleMutationTails.delete(key);
+  }
+}
 
 /**
  * Accept the time formats a model naturally produces and normalize to HH:MM.
@@ -108,18 +124,26 @@ function minutesSinceMidnight(time) {
  * sorted by start time.
  */
 export function entriesForDate(entries, date = new Date()) {
+  const list = Array.isArray(entries) ? entries : [];
   const weekday = date.getDay();
   const isoDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  return (Array.isArray(entries) ? entries : [])
-    .filter(
-      (e) =>
-        e &&
-        e.enabled !== false &&
-        (e.date === isoDate || (!e.date && Array.isArray(e.days) && e.days.includes(weekday)))
-    )
-    .slice()
-    .sort((a, b) => minutesSinceMidnight(a.time) - minutesSinceMidnight(b.time))
+  const currentMinutes = date.getHours() * 60 + date.getMinutes();
+  const previousDate = new Date(date);
+  previousDate.setDate(previousDate.getDate() - 1);
+  const previousWeekday = previousDate.getDay();
+  const previousISODate = `${previousDate.getFullYear()}-${String(previousDate.getMonth() + 1).padStart(2, '0')}-${String(previousDate.getDate()).padStart(2, '0')}`;
+  const matchesDate = (e, day, iso) =>
+    e && e.enabled !== false &&
+    (e.date === iso || (!e.date && Array.isArray(e.days) && e.days.includes(day)));
+  const overnight = list
+    .filter((e) => matchesDate(e, previousWeekday, previousISODate))
+    .map((e) => ({ ...e, startMinutes: minutesSinceMidnight(e.time) - 1440 }))
+    .filter((e) => e.startMinutes + (e.durationMin || 0) > currentMinutes);
+  const today = list
+    .filter((e) => matchesDate(e, weekday, isoDate))
     .map((e) => ({ ...e, startMinutes: minutesSinceMidnight(e.time) }));
+  return [...overnight, ...today]
+    .sort((a, b) => a.startMinutes - b.startMinutes);
 }
 
 /**
@@ -149,38 +173,42 @@ export async function saveSchedule(entries, paths = getRuntimePaths()) {
 }
 
 export async function upsertScheduleEntry(raw, paths = getRuntimePaths()) {
-  const list = await loadSchedule(paths);
-  const existingId = String(raw?.id ?? '').trim();
-  const existing = existingId ? list.find((e) => e.id === existingId) : null;
-  const normalized = normalizeScheduleEntry(raw, existing);
-  if (!normalized.ok) return normalized;
-  const idx = list.findIndex((e) => e.id === normalized.entry.id);
-  if (idx !== -1) list[idx] = normalized.entry;
-  else list.push(normalized.entry);
-  await saveSchedule(list, paths);
-  return { ok: true, entry: normalized.entry, entries: list };
+  return withScheduleMutation(paths, async () => {
+    const list = await loadSchedule(paths);
+    const existingId = String(raw?.id ?? '').trim();
+    const existing = existingId ? list.find((e) => e.id === existingId) : null;
+    const normalized = normalizeScheduleEntry(raw, existing);
+    if (!normalized.ok) return normalized;
+    const idx = list.findIndex((e) => e.id === normalized.entry.id);
+    if (idx !== -1) list[idx] = normalized.entry;
+    else list.push(normalized.entry);
+    await saveSchedule(list, paths);
+    return { ok: true, entry: normalized.entry, entries: list };
+  });
 }
 
 export async function deleteScheduleEntry(id, paths = getRuntimePaths(), title = '') {
-  const safeId = String(id ?? '').trim();
-  const wantTitle = String(title ?? '').trim();
-  const list = await loadSchedule(paths);
+  return withScheduleMutation(paths, async () => {
+    const safeId = String(id ?? '').trim();
+    const wantTitle = String(title ?? '').trim();
+    const list = await loadSchedule(paths);
 
-  if (SAFE_ID_RE.test(safeId)) {
-    const filtered = list.filter((e) => e.id !== safeId);
-    if (filtered.length !== list.length) {
-      await saveSchedule(filtered, paths);
-      return { ok: true, deleted: safeId, entries: filtered };
+    if (SAFE_ID_RE.test(safeId)) {
+      const filtered = list.filter((e) => e.id !== safeId);
+      if (filtered.length !== list.length) {
+        await saveSchedule(filtered, paths);
+        return { ok: true, deleted: safeId, entries: filtered };
+      }
+    } else if (!wantTitle) {
+      return { ok: false, error: 'Invalid entry id.' };
     }
-  } else if (!wantTitle) {
-    return { ok: false, error: 'Invalid entry id.' };
-  }
 
-  // Fall back to matching by title when the id is missing or stale.
-  const want = wantTitle.toLowerCase();
-  const hit = want && (list.find((e) => e.title.toLowerCase() === want) || list.find((e) => e.title.toLowerCase().includes(want)));
-  if (!hit) return { ok: false, error: 'Entry not found. Pass an entry id from list_schedule_items, or its exact title.' };
-  const remaining = list.filter((e) => e.id !== hit.id);
-  await saveSchedule(remaining, paths);
-  return { ok: true, deleted: hit.id, entries: remaining };
+    // Fall back to matching by title when the id is missing or stale.
+    const want = wantTitle.toLowerCase();
+    const hit = want && (list.find((e) => e.title.toLowerCase() === want) || list.find((e) => e.title.toLowerCase().includes(want)));
+    if (!hit) return { ok: false, error: 'Entry not found. Pass an entry id from list_schedule_items, or its exact title.' };
+    const remaining = list.filter((e) => e.id !== hit.id);
+    await saveSchedule(remaining, paths);
+    return { ok: true, deleted: hit.id, entries: remaining };
+  });
 }

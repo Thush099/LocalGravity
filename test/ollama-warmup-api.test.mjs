@@ -53,6 +53,54 @@ test('changing the selected model cancels its pending Ollama warm-up', async () 
   }
 });
 
+test('concurrent model config updates preserve settings and apply API key removals', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-config-concurrent-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'config-concurrent-test-token';
+  const srv = createAgentServer({ authToken, paths, agendaNotifications: false });
+
+  try {
+    const { port } = await srv.start();
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { 'Content-Type': 'application/json', 'X-Auth-Token': authToken };
+    const postConfig = (patch) => fetch(`${base}/api/models/config`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(patch),
+    });
+
+    const responses = await Promise.all([
+      postConfig({ thinking: true, apiKeys: { openrouter: 'first-key' } }),
+      postConfig({ safetyMode: 'off', apiKeys: { anthropic: 'second-key' } }),
+    ]);
+    assert.deepEqual(responses.map((response) => response.status), [200, 200]);
+
+    let saved = JSON.parse(await fs.readFile(paths.configFile, 'utf8'));
+    assert.equal(saved.thinking, true);
+    assert.equal(saved.safetyMode, 'off');
+    assert.deepEqual(saved.apiKeys, { openrouter: 'first-key', anthropic: 'second-key' });
+
+    const removed = await postConfig({ apiKeys: { openrouter: null } });
+    assert.equal(removed.status, 200);
+    saved = JSON.parse(await fs.readFile(paths.configFile, 'utf8'));
+    assert.deepEqual(saved.apiKeys, { anthropic: 'second-key' });
+
+    Object.defineProperty(saved.apiKeys, '__proto__', {
+      value: 'special-key', enumerable: true, configurable: true, writable: true,
+    });
+    await fs.writeFile(paths.configFile, JSON.stringify(saved));
+    const touched = new Date(Date.now() + 1000);
+    await fs.utimes(paths.configFile, touched, touched);
+    const removedSpecial = await postConfig(JSON.parse('{"apiKeys":{"__proto__":null}}'));
+    assert.equal(removedSpecial.status, 200);
+    saved = JSON.parse(await fs.readFile(paths.configFile, 'utf8'));
+    assert.equal(Object.hasOwn(saved.apiKeys, '__proto__'), false);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
 test('Ollama warm-up status reports pending, failed, and successful model loads', async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-warmup-status-'));
   const paths = getRuntimePaths(tmpHome);
@@ -117,6 +165,75 @@ test('Ollama warm-up status reports pending, failed, and successful model loads'
     assert.equal(unload.status, 200);
     assert.equal((await status()).status, 'idle');
     assert.equal(warmCalls, 4);
+  } finally {
+    await srv.stop();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('closing the model pull connection stops the download', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-pull-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'pull-test-token';
+  const pullNames = [];
+  let pullSignal;
+  let resolveAborted;
+  const aborted = new Promise((resolve) => {
+    resolveAborted = resolve;
+  });
+  const srv = createAgentServer({
+    authToken,
+    paths,
+    agendaNotifications: false,
+    pullOllamaModelFn: (name, _onProgress, _baseUrl, options) => {
+      pullNames.push(name);
+      pullSignal = options?.signal;
+      // Without a signal the download could never be stopped: never settle, like a real
+      // pull that runs on after the window that started it is gone.
+      if (!pullSignal) return new Promise(() => {});
+      return new Promise((_resolve, reject) => {
+        pullSignal.addEventListener(
+          'abort',
+          () => {
+            resolveAborted();
+            const err = new Error('pull cancelled');
+            err.name = 'AbortError';
+            reject(err);
+          },
+          { once: true }
+        );
+      });
+    },
+  });
+
+  try {
+    const { port } = await srv.start();
+    const base = 'http://127.0.0.1:' + port;
+    const client = new AbortController();
+    const response = await fetch(base + '/api/models/ollama/pull', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ name: 'qwen3.5:9b' }),
+      signal: client.signal,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(pullNames, ['qwen3.5:9b']);
+    assert.equal(pullSignal?.aborted, false);
+
+    // Quitting the app or reloading the window drops the SSE connection mid-pull.
+    client.abort();
+    let timer;
+    try {
+      await Promise.race([
+        aborted,
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('the pull kept running after the client left')), 2000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(pullSignal.aborted, true);
   } finally {
     await srv.stop();
     await fs.rm(tmpHome, { recursive: true, force: true });

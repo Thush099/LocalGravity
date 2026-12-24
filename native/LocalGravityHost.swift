@@ -20,7 +20,7 @@ final class GravityWebView: WKWebView {
         // titlebar and swallows its drag. Drag the window from the empty top
         // strip instead; clicks below stay normal web interaction.
         let loc = convert(event.locationInWindow, from: nil)
-        if loc.y > bounds.height - 30, event.clickCount == 1 {
+        if loc.y > bounds.height - WindowDragStrip.height, event.clickCount == 1 {
             window?.performDrag(with: event)
             return
         }
@@ -50,6 +50,9 @@ final class GravityWebView: WKWebView {
 /// view, owns the window drag from the top edge. The traffic-light buttons live in the
 /// titlebar above this strip, so they stay clickable.
 final class WindowDragStrip: NSView {
+    /// The header's buttons start 14 points down; a taller strip would swallow their clicks.
+    static let height: CGFloat = 14
+
     override func mouseDown(with event: NSEvent) {
         window?.performDrag(with: event)
     }
@@ -67,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var stderrBuffer = ""
     private var isQuitting = false
     private var pendingDeepLinks: [URL] = []
+    private static let lastPortKey = "LastServerPort"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
@@ -162,6 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let exportItem = NSMenuItem(title: "Export Conversation…", action: #selector(triggerExport), keyEquivalent: "e")
         exportItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(exportItem)
+        fileMenu.addItem(NSMenuItem.separator())
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileMenuItem.submenu = fileMenu
 
         // Edit Menu
@@ -223,6 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func sendMenuAction(_ action: String) {
         guard let data = try? JSONSerialization.data(withJSONObject: action),
               let json = String(data: data, encoding: .utf8) else { return }
+        // The app keeps running with its window closed: show it, or the command acts unseen.
+        window?.makeKeyAndOrderFront(nil)
         webView?.evaluateJavaScript("window.__lgMenuAction && window.__lgMenuAction(\(json));")
     }
 
@@ -322,7 +330,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         visualEffectView.addSubview(webView)
 
         let dragStrip = WindowDragStrip(
-            frame: NSRect(x: 0, y: visualEffectView.bounds.height - 28, width: visualEffectView.bounds.width, height: 28))
+            frame: NSRect(
+                x: 0, y: visualEffectView.bounds.height - WindowDragStrip.height,
+                width: visualEffectView.bounds.width, height: WindowDragStrip.height))
         dragStrip.autoresizingMask = [.width, .minYMargin]
         visualEffectView.addSubview(dragStrip, positioned: .above, relativeTo: webView)
 
@@ -360,7 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return
         }
         guard let nodePath = findNodeExecutable() else {
-            showStartupError("Node.js not found at /opt/homebrew/bin/node or /usr/local/bin/node.")
+            showStartupError("Node.js 22 or later was not found at /opt/homebrew/bin/node or /usr/local/bin/node.\nInstall it with: brew install node")
             return
         }
 
@@ -372,7 +382,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         var env = ProcessInfo.processInfo.environment
         env["AUTH_TOKEN"] = authToken
-        env["PORT"] = "0"
+        // The page's saved settings (theme, sidebar, shortcuts) belong to its address, port
+        // included, so ask for the same port as last time. The backend picks another if it is taken.
+        env["PORT"] = String(UserDefaults.standard.integer(forKey: Self.lastPortKey))
         env["LOCALGRAVITY_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:\(basePath)"
@@ -439,6 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             stdoutBuffer = String(stdoutBuffer[range.upperBound...])
             if line.hasPrefix("READY:"), let port = Int(line.dropFirst(6)), serverPort == 0 {
                 serverPort = port
+                UserDefaults.standard.set(port, forKey: Self.lastPortKey)
                 if let url = URL(string: "http://127.0.0.1:\(port)/?token=\(authToken)") {
                     webView?.load(URLRequest(url: url))
                 }
@@ -477,7 +490,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        // Previewed pages run in frames and may be written by a model: only the app's own page may ask.
+        guard message.frameInfo.isMainFrame,
+              let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         // Defensive: every window/webView access below must never crash the host.
         guard let window = window else { return }
         if type == "pickFiles" {
@@ -522,6 +537,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             case "cyberpunk":
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = NSColor(srgbRed: 0.043, green: 0.027, blue: 0.086, alpha: 1.0)
+            case "monokai":
+                window.appearance = NSAppearance(named: .darkAqua)
+                window.backgroundColor = NSColor(srgbRed: 0.153, green: 0.157, blue: 0.133, alpha: 1.0)
             case "dark":
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = NSColor(srgbRed: 0.043, green: 0.047, blue: 0.059, alpha: 1.0)
@@ -529,8 +547,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 window.appearance = nil
                 window.backgroundColor = NSColor.windowBackgroundColor
             }
-        } else if type == "openExternal", let urlStr = body["url"] as? String, let url = URL(string: urlStr) {
-            NSWorkspace.shared.open(url)
         } else if type == "saveFile", let content = body["content"] as? String {
             let suggestedName = (body["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let panel = NSSavePanel()
@@ -556,15 +572,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         flushPendingDeepLinks()
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-        if let url = navigationAction.request.url,
-           let host = url.host,
-           host != "127.0.0.1" && host != "localhost" && (url.scheme == "http" || url.scheme == "https") {
-            NSWorkspace.shared.open(url)
-            decisionHandler(.cancel)
+    // Without this the window stays blank after macOS ends the page's process to free memory.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
+    }
+
+    // WebKit treats a missing open-panel handler as Cancel, so file inputs would do nothing.
+    func webView(
+        _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
+    ) {
+        guard frame.isMainFrame, let window else {
+            completionHandler(nil)
             return
         }
-        decisionHandler(.allow)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url, let host = url.host,
+              url.scheme == "http" || url.scheme == "https" else {
+            decisionHandler(.allow)
+            return
+        }
+        // This window only ever shows the app itself; previews in frames may use any local server.
+        // A nil target means a new tab, which belongs in the browser.
+        if host == "127.0.0.1" || host == "localhost", let target = navigationAction.targetFrame,
+           !target.isMainFrame || url.port == serverPort {
+            decisionHandler(.allow)
+            return
+        }
+        // A previewed page may link out when clicked, but must not open the browser by itself.
+        if navigationAction.navigationType == .linkActivated || navigationAction.sourceFrame.isMainFrame {
+            NSWorkspace.shared.open(url)
+        }
+        decisionHandler(.cancel)
     }
 }
 

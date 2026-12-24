@@ -236,9 +236,9 @@ export function parsePs(text, { limit = 12, sortBy = 'cpu' } = {}) {
   return rows;
 }
 
-export async function sampleCpuTimes() {
+export async function sampleCpuTimes(run = runBinary) {
   if (!cpTimeSupported) return null;
-  const res = await runBinary('/usr/sbin/sysctl', ['-n', 'kern.cp_time']);
+  const res = await run('/usr/sbin/sysctl', ['-n', 'kern.cp_time']);
   if (!res.ok) {
     cpTimeSupported = false;
     return null;
@@ -271,27 +271,43 @@ export function parsePmsetBatt(text) {
   };
 }
 
+const slowSamples = new Map();
+
+/** Run a command, or reuse its last result when that worked and is recent enough. */
+function runWithin(maxAgeMs, run, bin, args) {
+  const key = [bin, ...args].join(' ');
+  const last = slowSamples.get(key);
+  if (last && Date.now() - last.at < maxAgeMs) return last.result;
+  const result = run(bin, args).then((res) => {
+    if (!res.ok) slowSamples.delete(key);
+    return res;
+  });
+  slowSamples.set(key, { at: Date.now(), result });
+  return result;
+}
+
 /**
  * Collect a full local-system snapshot: CPU, memory, GPU, storage, top processes.
  * Read-only; every collector degrades to null on failure instead of throwing.
+ * Disk space and battery change slowly, so a poller can accept older ones with slowMaxAgeMs.
  */
-export async function collectSystemMetrics({ sampleMs = 250 } = {}) {
-  const first = await sampleCpuTimes();
+export async function collectSystemMetrics({ sampleMs = 250, slowMaxAgeMs = 0, run = runBinary } = {}) {
+  const first = await sampleCpuTimes(run);
   if (first && sampleMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, sampleMs));
   }
-  const [second, vmStat, swapDump, gpuDump, dfDump, psDump, loadDump, memSizeDump, bootDump, battDump] =
+  const [second, vmStat, swapDump, gpuDump, dfDump, psDump, memSizeDump, bootDump, battDump, powerDump] =
     await Promise.all([
-      first ? sampleCpuTimes() : Promise.resolve(null),
-      runBinary('/usr/bin/vm_stat', []),
-      runBinary('/usr/sbin/sysctl', ['-n', 'vm.swapusage']),
-      runBinary('/usr/sbin/ioreg', ['-r', '-c', 'IOAccelerator']),
-      runBinary('/bin/df', ['-kP']),
-      runBinary('/bin/ps', ['-Aceo', 'pid,pcpu,pmem,rss,comm', '-r']),
-      runBinary('/usr/sbin/sysctl', ['-n', 'vm.loadavg']),
-      cachedTotalRamBytes === null ? runBinary('/usr/sbin/sysctl', ['-n', 'hw.memsize']) : Promise.resolve(null),
-      cachedBootTimeSec === null ? runBinary('/usr/sbin/sysctl', ['-n', 'kern.boottime']) : Promise.resolve(null),
-      runBinary('/usr/bin/pmset', ['-g', 'batt']),
+      first ? sampleCpuTimes(run) : Promise.resolve(null),
+      run('/usr/bin/vm_stat', []),
+      run('/usr/sbin/sysctl', ['-n', 'vm.swapusage']),
+      run('/usr/sbin/ioreg', ['-r', '-c', 'IOAccelerator']),
+      runWithin(slowMaxAgeMs, run, '/bin/df', ['-kP']),
+      run('/bin/ps', ['-Aceo', 'pid,pcpu,pmem,rss,comm', '-r']),
+      cachedTotalRamBytes === null ? run('/usr/sbin/sysctl', ['-n', 'hw.memsize']) : Promise.resolve(null),
+      cachedBootTimeSec === null ? run('/usr/sbin/sysctl', ['-n', 'kern.boottime']) : Promise.resolve(null),
+      runWithin(slowMaxAgeMs, run, '/usr/bin/pmset', ['-g', 'batt']),
+      runWithin(slowMaxAgeMs, run, '/usr/bin/pmset', ['-g']),
     ]);
 
   if (cachedTotalRamBytes === null) {
@@ -308,7 +324,6 @@ export async function collectSystemMetrics({ sampleMs = 250 } = {}) {
   const totalRamBytes = cachedTotalRamBytes || os.totalmem();
   const allDisks = dfDump.ok ? parseDf(dfDump.stdout) : [];
   const { user: disks, system: systemDisks } = partitionDisks(allDisks);
-  const loadMatch = loadDump.stdout.trim().match(/\{?\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)/);
   const ncpu = os.cpus()?.length || 1;
 
   return {
@@ -337,11 +352,10 @@ export async function collectSystemMetrics({ sampleMs = 250 } = {}) {
     systemDisks,
     processes: psDump.ok ? parsePs(psDump.stdout, { limit: 12, sortBy: 'cpu' }) : [],
     processesByMemory: psDump.ok ? parsePs(psDump.stdout, { limit: 12, sortBy: 'memory' }) : [],
-    loadAvg: loadMatch
-      ? [Number(loadMatch[1]), Number(loadMatch[2]), Number(loadMatch[3])]
-      : null,
+    loadAvg: os.loadavg().map((n) => round(n, 2)),
     uptimeSeconds: cachedBootTimeSec !== null ? Math.max(0, Math.floor(Date.now() / 1000) - cachedBootTimeSec) : null,
     battery: battDump.ok ? parsePmsetBatt(battDump.stdout) : null,
+    lowPowerMode: /^\s*(?:low)?powermode\s+1\b/m.test(powerDump.stdout || ''),
     arch: os.arch(),
   };
 }

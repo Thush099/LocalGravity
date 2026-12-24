@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   suggestActions, buildSuggestions, filterDismissed, dismissSuggestion, loadDismissed,
-  storageFreePercentFromMetrics,
+  pickLighterModel, storageFreePercentFromMetrics,
 } from '../backend/smart-assist.mjs';
 
 test('storage signal uses the dashboard data volume and ignores non-finite percentages', () => {
@@ -57,9 +57,9 @@ test('inbox size picks digest vs glance', () => {
 });
 
 test('time of day frames the nudge', () => {
-  assert.ok(suggestActions({ hourOfDay: 8 }).some((x) => x.id === 'daily-brief'));
   assert.ok(suggestActions({ hourOfDay: 20 }).some((x) => x.id === 'wrap-up'));
-  assert.ok(!suggestActions({ hourOfDay: 15 }).some((x) => x.id === 'daily-brief' || x.id === 'wrap-up'));
+  assert.ok(!suggestActions({ hourOfDay: 15 }).some((x) => x.id === 'wrap-up'));
+  assert.deepEqual(suggestActions({ hourOfDay: 8 }), [], 'the briefing is already on the dashboard');
 });
 
 test('suggestions are prioritised and honour missing fields', () => {
@@ -136,3 +136,48 @@ test('suggests freeing RAM under memory pressure', () => {
   assert.ok(!suggestActions({}).some((s) => s.id === 'free-ram'));
 });
 
+
+const GB = 1024 ** 3;
+const installed = [
+  { name: 'qwen3.5:9b', size: 7.6 * GB, family: 'qwen35' },
+  { name: 'qwen3.5:4b', size: 4 * GB, family: 'qwen35' },
+  { name: 'gemma3:1b', size: 1.1 * GB, family: 'gemma3' },
+];
+
+test('the largest installed model that is clearly smaller is offered', () => {
+  assert.deepEqual(pickLighterModel(installed, 'qwen3.5:9b'), {
+    current: 'qwen3.5:9b', currentGB: 7.6, name: 'qwen3.5:4b', gb: 4,
+  });
+  assert.equal(pickLighterModel(installed, 'gemma3:1b'), null, 'nothing is smaller');
+  assert.equal(pickLighterModel(installed.slice(0, 1), 'qwen3.5:9b'), null, 'only one model installed');
+  assert.equal(pickLighterModel(installed, 'not-installed:7b'), null);
+  assert.equal(pickLighterModel([installed[0], { name: 'similar:8b', size: 6.9 * GB }], 'qwen3.5:9b'), null, 'too similar to help');
+});
+
+test('embedding and cloud entries are never offered as a chat model', () => {
+  const others = [
+    { name: 'bge-m3:latest', size: 1.2 * GB, family: 'bert' },
+    { name: 'qwen3-embedding:4b', size: 2.5 * GB, family: 'qwen3' },
+    { name: 'gpt-oss:120b-cloud', size: 384, family: 'gptoss' },
+  ];
+  assert.equal(pickLighterModel([installed[0], ...others], 'qwen3.5:9b'), null);
+});
+
+test('a smaller model is suggested only while memory is tight', () => {
+  const lighterModel = pickLighterModel(installed, 'qwen3.5:9b');
+  const find = (state) => suggestActions({ lighterModel, ...state }).find((s) => s.id === 'lighter-model');
+  const offer = find({ memoryUsedPercent: 93, swapUsedGB: 0 });
+  assert.deepEqual(offer.applyConfig, { model: 'qwen3.5:4b' });
+  assert.match(offer.detail, /7\.6 GB/);
+  assert.match(offer.detail, /4\.0 GB/);
+  assert.match(offer.detail, /switch back/i);
+  assert.equal(find({ memoryUsedPercent: 55, swapUsedGB: 0.2 }), undefined);
+  assert.equal(find({ memoryUsedPercent: 93, lighterModel: null }), undefined);
+});
+
+test('Low Power Mode is named as a reason for slow local answers', () => {
+  const find = (state) => suggestActions(state).find((s) => s.id === 'low-power');
+  assert.match(find({ lowPowerMode: true }).title, /Low Power Mode/);
+  assert.equal(find({ lowPowerMode: false }), undefined);
+  assert.equal(find({}), undefined);
+});

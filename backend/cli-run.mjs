@@ -3,18 +3,24 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { runAgentTurn } from './agent/loop.mjs';
-import { updateAutomationRecord } from './automations.mjs';
+import { recordAutomationFailure, runOutcome, updateAutomationRecord } from './automations.mjs';
 import { ensureOllamaRunning } from './providers/ollama.mjs';
 import { getRuntimePaths } from './state/paths.mjs';
 import { loadAutomations, loadConfig, saveSession } from './state/storage.mjs';
+import { escapeAppleScriptString } from './tools/macos-tool.mjs';
 
 const execFileAsync = promisify(execFile);
 
+/** Model text goes into a string literal: shorten it first, so an escape is never cut in half. */
+export function buildNotificationScript(title, message) {
+  const safeTitle = escapeAppleScriptString(String(title).slice(0, 80));
+  const safeMsg = escapeAppleScriptString(String(message).replace(/\s+/g, ' ').slice(0, 180));
+  return `display notification "${safeMsg}" with title "${safeTitle}"`;
+}
+
 async function notifyMac(title, message) {
-  const safeTitle = String(title).replaceAll('"', '\\"').slice(0, 80);
-  const safeMsg = String(message).replaceAll('"', '\\"').replace(/\s+/g, ' ').slice(0, 180);
   try {
-    await execFileAsync('osascript', ['-e', `display notification "${safeMsg}" with title "${safeTitle}"`]);
+    await execFileAsync('osascript', ['-e', buildNotificationScript(title, message)]);
   } catch {
     // Notifications are best-effort
   }
@@ -66,12 +72,16 @@ async function main() {
     });
 
     await saveSession(session, paths);
+    // The agent loop reports an internal failure as a status, not by throwing, so the
+    // outcome decides whether the reason is kept — only a completed run clears it.
+    const outcome = runOutcome(result);
     await updateAutomationRecord(
       automation.id,
       (cur) => ({
         ...cur,
         lastRunAt: new Date().toISOString(),
-        lastRunStatus: result.status,
+        lastRunStatus: outcome.status,
+        lastRunError: outcome.error,
         lastSessionId: session.id,
       }),
       paths
@@ -80,11 +90,14 @@ async function main() {
     const lastAssistant = [...session.messages].reverse().find((m) => m.role === 'assistant');
     await notifyMac(
       `LocalGravity: ${automation.name}`,
-      result.status === 'completed'
+      outcome.status === 'completed'
         ? lastAssistant?.content || 'Scheduled task completed.'
-        : `Status: ${result.status}`
+        : outcome.error || `Status: ${outcome.status}`
     );
   } catch (err) {
+    // The run never reached its own completion record; mark the attempt as failed so the
+    // automation card does not keep showing the previous success as if nothing happened.
+    await recordAutomationFailure(automation.id, paths, err.message).catch(() => {});
     await notifyMac(`LocalGravity Error: ${automation.name}`, err.message);
     process.exitCode = 1;
   } finally {

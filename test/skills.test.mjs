@@ -91,6 +91,7 @@ test('skills engine syncs starters without clobbering edits, rejects path traver
   const remote = await importSkillFromUrl('https://github.com/owner/repo/blob/main/skills/remote/SKILL.md', {
     fetchFn: remoteFetch,
     paths,
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
   });
   assert.equal(remote.slug, 'remote-skill');
   assert.equal(remote.description, 'Imported from a URL');
@@ -101,9 +102,26 @@ test('skills engine syncs starters without clobbering edits, rejects path traver
     'https://raw.githubusercontent.com/owner/repo/main/skills/remote/SKILL.md'
   );
 
+  // A URL whose file name carries malformed percent-encoding must not sink an
+  // otherwise valid import: the frontmatter name supplies the slug.
+  const mangledMarkdown =
+    '---\nname: Mangled Skill\ndescription: Import survives a broken URL name\n---\n\n# Mangled\n\n1. Still importable.';
+  const mangled = await importSkillFromUrl('https://example.com/skills/bad%E0%A4%A.md', {
+    fetchFn: async () => new Response(mangledMarkdown),
+    paths,
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  });
+  assert.equal(mangled.slug, 'mangled-skill');
+  assert.match((await readSkill('mangled-skill', paths)).content, /Still importable/);
+  assert.equal(await deleteSkill('mangled-skill', paths), true);
+
   // Refreshing re-downloads from the stored source URL and updates the instructions
   remoteVersion = 2;
-  const refreshed = await refreshSkillFromUrl('remote-skill', { fetchFn: remoteFetch, paths });
+  const refreshed = await refreshSkillFromUrl('remote-skill', {
+    fetchFn: remoteFetch,
+    paths,
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  });
   assert.equal(refreshed.slug, 'remote-skill');
   assert.match((await readSkill('remote-skill', paths)).content, /Do the new thing/);
   assert.equal(await deleteSkill('remote-skill', paths), true);

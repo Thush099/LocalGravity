@@ -73,7 +73,7 @@ function runBinary(bin, args, { input, timeout = 15000 } = {}) {
   });
 }
 
-function escapeAppleScriptString(value) {
+export function escapeAppleScriptString(value) {
   return String(value ?? '')
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"');
@@ -231,13 +231,13 @@ export async function setReminderTool({ seconds, message }) {
 /**
  * Search indexed files across macOS via Spotlight (`mdfind`) without shelling out.
  */
-export async function spotlightSearchTool({ query, folder = '', limit = 20 } = {}) {
+export async function spotlightSearchTool({ query, folder = '', limit = 20 } = {}, { cwd } = {}) {
   const q = String(query ?? '').trim();
   if (!q) return { ok: false, paths: [], output: 'Spotlight query is required.' };
   const cap = Math.min(50, Math.max(1, Number(limit) || 20));
   const args = [];
   if (folder) {
-    args.push('-onlyin', expandUserPath(String(folder).trim()));
+    args.push('-onlyin', expandUserPath(String(folder).trim(), cwd));
   }
   args.push(q);
 

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getRuntimePaths } from '../backend/state/paths.mjs';
 import { buildLaunchAgentPlist } from '../backend/automations.mjs';
-import { createAgentServer } from '../backend/server.mjs';
+import { createAgentServer, htmlToText } from '../backend/server.mjs';
 
 test('model warm-up endpoint schedules only the configured Ollama model and coalesces concurrent requests', async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-warmup-'));
@@ -144,7 +144,18 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
   const srv = createAgentServer({
     authToken,
     paths,
-    fetchFn: async () => new Response(remoteSkillMarkdown),
+    fetchFn: async (url) =>
+      String(url).includes('/huge-knowledge')
+        ? new Response(
+            new ReadableStream({
+              start(controller) {
+                const chunk = new Uint8Array(256 * 1024).fill(0x61);
+                for (let i = 0; i < 40; i++) controller.enqueue(chunk); // 10 MB, over the 8 MB cap
+                controller.close();
+              },
+            })
+          )
+        : new Response(remoteSkillMarkdown),
     skillHomeDir: tmpHome,
   });
   const { EventEmitter } = await import('node:events');
@@ -397,6 +408,16 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
     });
     assert.equal(blockedKnowRes.status, 400);
 
+    // Oversized knowledge imports are refused by size instead of buffered whole
+    const hugeKnowRes = await fetch(`${base}/api/knowledge/import-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ url: 'https://example.com/huge-knowledge' }),
+    });
+    assert.equal(hugeKnowRes.status, 413);
+    const hugeKnowData = await hugeKnowRes.json();
+    assert.match(hugeKnowData.error, /larger than the .* limit/);
+
     // Automations CRUD & plist builder
     const createAutoRes = await fetch(`${base}/api/automations`, {
       method: 'POST',
@@ -404,7 +425,8 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
       body: JSON.stringify({
         name: 'Daily Storage Audit',
         prompt: 'Audit storage usage safely',
-        allowAutoRun: false,
+        allowAutoRun: true,
+        schedule: { enabled: false, frequency: 'hourly' },
       }),
     });
     assert.equal(createAutoRes.status, 200);
@@ -412,6 +434,102 @@ test('server API enforces X-Auth-Token, masks API keys, and manages sessions, sk
       await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
     ).json();
     assert.equal(autoList.automations.length, 1);
+    const originalAuto = autoList.automations[0];
+
+    // An update that only renames must not erase the schedule or creation metadata.
+    const updateAutoRes = await fetch(`${base}/api/automations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ id: originalAuto.id, name: 'Renamed Audit' }),
+    });
+    assert.equal(updateAutoRes.status, 200);
+    const updatedAuto = (await updateAutoRes.json()).automation;
+    assert.equal(updatedAuto.name, 'Renamed Audit');
+    assert.equal(updatedAuto.prompt, originalAuto.prompt);
+    assert.equal(updatedAuto.schedule.frequency, 'hourly');
+    assert.equal(updatedAuto.allowAutoRun, true);
+    assert.equal(updatedAuto.createdAt, originalAuto.createdAt);
+
+    // Enabling launchd must go through the schedule endpoint; otherwise the record says
+    // "Scheduled" while no launch agent exists.
+    const enabledAutoRes = await fetch(`${base}/api/automations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({
+        name: 'Phantom Schedule',
+        prompt: 'should not save',
+        schedule: { enabled: true, frequency: 'daily', hour: 9 },
+      }),
+    });
+    assert.equal(enabledAutoRes.status, 400);
+    assert.match((await enabledAutoRes.json()).error, /schedule/i);
+    const afterEnabledAuto = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterEnabledAuto.automations.length, 1);
+
+    // Deleting with an unsafe id must be rejected like other automation mutations, not
+    // reported as an internal server error.
+    const invalidDeleteRes = await fetch(
+      `${base}/api/automations/${encodeURIComponent('x/../escape')}`,
+      { method: 'DELETE', headers: { 'X-Auth-Token': authToken } }
+    );
+    assert.equal(invalidDeleteRes.status, 400);
+    const afterInvalidDelete = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterInvalidDelete.automations.length, 1);
+
+    // A caller-supplied id becomes a launchd label and plist/log filename, so ids that
+    // are not a single path component are refused instead of escaping those folders.
+    const escapeAutoRes = await fetch(`${base}/api/automations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ id: 'x/../../escape', name: 'Escape', prompt: 'do not save' }),
+    });
+    assert.equal(escapeAutoRes.status, 400);
+    const afterEscapeAuto = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterEscapeAuto.automations.length, 1);
+
+    // Create and delete must both wait for the automations lock instead of clobbering it.
+    const autoId = autoList.automations[0].id;
+    const autoLockPath = `${paths.automationsFile}.lock`;
+    await fs.writeFile(autoLockPath, 'held by another process');
+    try {
+      const [blockedCreate, blockedDelete] = await Promise.all([
+        fetch(`${base}/api/automations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+          body: JSON.stringify({ id: 'auto-lock-create', name: 'Blocked', prompt: 'x' }),
+        }),
+        fetch(`${base}/api/automations/${autoId}`, {
+          method: 'DELETE',
+          headers: { 'X-Auth-Token': authToken },
+        }),
+      ]);
+      assert.equal(blockedCreate.status, 500);
+      assert.equal(blockedDelete.status, 500);
+    } finally {
+      await fs.rm(autoLockPath, { force: true });
+    }
+    const afterBlocked = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterBlocked.automations.length, 1);
+    assert.equal(afterBlocked.automations.some((a) => a.id === 'auto-lock-create'), false);
+
+    const deleteAutoRes = await fetch(`${base}/api/automations/${autoId}`, {
+      method: 'DELETE',
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(deleteAutoRes.status, 200);
+    assert.equal((await deleteAutoRes.json()).deleted, true);
+    const afterAutoDelete = await (
+      await fetch(`${base}/api/automations`, { headers: { 'X-Auth-Token': authToken } })
+    ).json();
+    assert.equal(afterAutoDelete.automations.length, 0);
 
     const plist = buildLaunchAgentPlist({
       id: 'audit-1',
@@ -571,4 +689,66 @@ test('POST /api/sessions validates field types, ids, and title bounds', async ()
     await srv.stop().catch(() => {});
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('POST /api/sessions/:id/compact reports passes and token savings for the UI context stats', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-compact-stats-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'compact-stats-token';
+  const srv = createAgentServer({
+    authToken,
+    paths,
+    agendaNotifications: false,
+    runAgentTurnFn: async () => {},
+  });
+  try {
+    const { port } = await srv.start();
+    const base = `http://127.0.0.1:${port}`;
+    await fs.mkdir(paths.sessionsDir, { recursive: true });
+    // Seed a session long enough that a forced compaction pass folds older turns.
+    const longText = 'context token filler '.repeat(120);
+    const messages = [];
+    for (let i = 0; i < 6; i += 1) {
+      messages.push({ role: 'user', content: `${longText} turn ${i}` });
+      messages.push({ role: 'assistant', content: `${longText} reply ${i}` });
+    }
+    const { saveSession } = await import('../backend/state/storage.mjs');
+    await saveSession({ id: 'compact-stats', title: 'Compaction stats', messages }, paths);
+
+    const res = await fetch(`${base}/api/sessions/compact-stats/compact`, {
+      method: 'POST',
+      headers: { 'X-Auth-Token': authToken },
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.compacted, true);
+    // The UI's savings surface is fed entirely from these three fields.
+    assert.equal(typeof data.passes, 'number');
+    assert.ok(data.passes >= 1, 'a real compaction reports at least one pass');
+    assert.equal(typeof data.tokensBefore, 'number');
+    assert.equal(typeof data.tokensAfter, 'number');
+    assert.ok(data.tokensAfter < data.tokensBefore, 'compaction strictly shrinks the context');
+  } finally {
+    await srv.stop().catch(() => {});
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('imported page text decodes character references instead of keeping them literal', async () => {
+  assert.equal(htmlToText('<p>it&#39;s a &quot;quote&quot;</p>'), 'it\'s a "quote"');
+  assert.equal(htmlToText('<p>caf&#233; &#x2014; na&#239;ve</p>'), 'café — naïve');
+  assert.equal(htmlToText('<p>a &amp; b</p>'), 'a & b');
+  assert.equal(htmlToText('<p>&mdash; &rsquo; &nbsp; spaced</p>'), '— ’ spaced');
+  assert.equal(htmlToText('<script>bad()</script><style>x{}</style><p>kept</p>'), 'kept');
+});
+
+test('an escaped entity in page text survives a single decode pass', async () => {
+  // Escaped markup (&amp;lt;) must read as &lt;, not turn back into a tag after decoding.
+  assert.equal(htmlToText('<p>&amp;lt;b&amp;gt; stays literal</p>'), '&lt;b&gt; stays literal');
+  assert.equal(htmlToText('<p>&amp;amp; stays escaped</p>'), '&amp; stays escaped');
+});
+
+test('invalid character references stay literal instead of crashing the import', async () => {
+  assert.equal(htmlToText('<p>&#xD800; &bogus; &#9999999;</p>'), '&#xD800; &bogus; &#9999999;');
 });

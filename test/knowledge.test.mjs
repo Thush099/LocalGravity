@@ -64,3 +64,30 @@ test('knowledge engine seeds MEMORY.md, stores docs safely, and searches matchin
 
   await fs.rm(tmpHome, { recursive: true, force: true });
 });
+
+test('listKnowledge and searchKnowledge see an edit made outside the app', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-know-stale-'));
+  const paths = getRuntimePaths(tmpHome);
+  await saveKnowledge(
+    { name: 'MEMORY', title: 'Old preference', tags: ['memory'], content: 'Prefer alpha ordering.' },
+    paths
+  );
+
+  const before = await listKnowledge(paths);
+  assert.equal(before.find((doc) => doc.name === 'MEMORY').title, 'Old preference');
+  assert.equal((await searchKnowledge('alpha', paths)).length, 1);
+
+  // An editor save outside the app changes the file but not its directory.
+  await fs.writeFile(
+    path.join(paths.knowledgeDir, 'MEMORY.md'),
+    '---\ntitle: New preference\n---\nPrefer beta ordering.\n',
+    'utf8'
+  );
+
+  const refreshed = await listKnowledge(paths);
+  assert.equal(refreshed.find((doc) => doc.name === 'MEMORY').title, 'New preference');
+  assert.equal((await searchKnowledge('beta', paths)).length, 1);
+  assert.equal((await searchKnowledge('alpha', paths)).length, 0);
+
+  await fs.rm(tmpHome, { recursive: true, force: true });
+});

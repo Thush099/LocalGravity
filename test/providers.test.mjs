@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchWithRetry } from '../backend/providers/http-retry.mjs';
+import { fetchWithRetry, retryDelayMs } from '../backend/providers/http-retry.mjs';
 import { extractFallbackToolCalls, extractInlineThinking, safeParseArguments } from '../backend/providers/tool-parser.mjs';
 import {
   listRunningOllamaModels,
@@ -192,6 +192,112 @@ test('fetchWithRetry retries transient provider errors once and leaves client er
   const failed = await fetchWithRetry(unauthorized, 'http://mock.test', {}, { maxRetries: 2, baseDelayMs: 1 });
   assert.equal(failed.status, 401);
   assert.equal(clientAttempts, 1);
+});
+
+test('retryDelayMs honours both Retry-After forms and ignores malformed values', () => {
+  const now = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+  const withHeader = (value) => ({ headers: new Headers({ 'retry-after': value }) });
+
+  // delta-seconds, capped at MAX_DELAY_MS as before.
+  assert.equal(retryDelayMs(withHeader('2'), 0, 400, now), 2000);
+  assert.equal(retryDelayMs(withHeader('9999'), 0, 400, now), 4000);
+  assert.equal(retryDelayMs(withHeader('2.9'), 0, 400, now), 2900);
+
+  // HTTP-date: a future wait (capped), and a past date meaning retry now.
+  assert.equal(retryDelayMs(withHeader('Wed, 21 Oct 2026 07:28:30 GMT'), 0, 400, now), 4000);
+  assert.equal(retryDelayMs(withHeader('Wed, 21 Oct 2026 07:28:01 GMT'), 0, 400, now), 1000);
+  assert.equal(retryDelayMs(withHeader('Wed, 21 Oct 2026 07:27:00 GMT'), 0, 400, now), 0);
+
+  // Malformed or empty values fall back to the standard backoff — never a bogus zero delay.
+  for (const bad of ['', '   ', 'banana', '13:45:00', '-5', 'Infinity', '0x10', '1e3', '+5', '.5']) {
+    assert.equal(retryDelayMs(withHeader(bad), 0, 400, now), 400, bad);
+  }
+});
+
+test('fetchWithRetry waits for a Retry-After HTTP-date instead of hammering the provider', async () => {
+  let attempts = 0;
+  // toUTCString truncates to whole seconds, so pad to guarantee a real remaining wait.
+  const retryDate = new Date(Date.now() + 250 + 999).toUTCString();
+  const flaky = async () => {
+    attempts += 1;
+    return attempts === 1
+      ? new Response('rate limited', { status: 503, headers: { 'retry-after': retryDate } })
+      : new Response('ok', { status: 200 });
+  };
+  const started = Date.now();
+  const recovered = await fetchWithRetry(flaky, 'http://mock.test', {}, { maxRetries: 1, baseDelayMs: 1 });
+  const elapsed = Date.now() - started;
+  assert.equal(recovered.status, 200);
+  assert.equal(attempts, 2);
+  assert.ok(elapsed >= 200, `expected the date-based wait, retried after ${elapsed}ms`);
+});
+
+test('fetchWithRetry recovers from transient network failures and never retries an abort', async () => {
+  let attempts = 0;
+  const flakyNetwork = async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      const reset = new Error('socket hang up');
+      reset.code = 'ECONNRESET';
+      throw reset;
+    }
+    return new Response('ok', { status: 200 });
+  };
+  const recovered = await fetchWithRetry(flakyNetwork, 'http://mock.test', {}, { maxRetries: 1, baseDelayMs: 1 });
+  assert.equal(recovered.status, 200);
+  assert.equal(attempts, 2);
+
+  let deadAttempts = 0;
+  const deadNetwork = async () => {
+    deadAttempts += 1;
+    throw new Error('getaddrinfo ENOTFOUND mock.test');
+  };
+  await assert.rejects(
+    () => fetchWithRetry(deadNetwork, 'http://mock.test', {}, { maxRetries: 2, baseDelayMs: 1 }),
+    /ENOTFOUND/
+  );
+  assert.equal(deadAttempts, 3);
+
+  let abortAttempts = 0;
+  const abortedFetch = async () => {
+    abortAttempts += 1;
+    const abort = new Error('The operation was aborted');
+    abort.name = 'AbortError';
+    throw abort;
+  };
+  await assert.rejects(
+    () => fetchWithRetry(abortedFetch, 'http://mock.test', {}, { maxRetries: 3, baseDelayMs: 1 }),
+    (error) => error.name === 'AbortError'
+  );
+  assert.equal(abortAttempts, 1);
+});
+
+test('fetchWithRetry stops waiting for the backoff as soon as the caller aborts', async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  const throttled = async () => {
+    attempts += 1;
+    return new Response('busy', { status: 503 });
+  };
+
+  const started = Date.now();
+  const pending = fetchWithRetry(
+    throttled,
+    'http://mock.test',
+    { signal: controller.signal },
+    { maxRetries: 1, baseDelayMs: 1500 }
+  );
+  const aborter = setTimeout(() => controller.abort(), 20);
+
+  try {
+    await assert.rejects(() => pending, (error) => error.name === 'AbortError');
+  } finally {
+    clearTimeout(aborter);
+  }
+
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 500, 'abort should cut the backoff short, took ' + elapsed + 'ms');
+  assert.equal(attempts, 1);
 });
 
 test('openai-compatible adapter recovers from a 429 before streaming', async () => {

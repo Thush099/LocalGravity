@@ -46,6 +46,76 @@ test('move_file is journaled and undo_file_moves restores the file', async (t) =
   assert.equal((await recentFileMoves(paths, 10)).length, 0);
 });
 
+test('a malformed move journal is preserved before new moves are recorded', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const originalJournal = Buffer.from('{"moves":["unreadable history"]');
+  await fs.mkdir(path.dirname(paths.fileJournalFile), { recursive: true });
+  await fs.writeFile(paths.fileJournalFile, originalJournal);
+  const source = path.join(home, 'note.txt');
+  const destination = path.join(home, 'sorted', 'note.txt');
+  await fs.writeFile(source, 'keep me');
+
+  const move = await executeToolCall({ name: 'move_file', args: { source, destination } }, { paths });
+  assert.equal(move.ok, true);
+
+  const backupPrefix = `${path.basename(paths.fileJournalFile)}.corrupt-`;
+  const backups = (await fs.readdir(path.dirname(paths.fileJournalFile)))
+    .filter((name) => name.startsWith(backupPrefix));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(await fs.readFile(path.join(path.dirname(paths.fileJournalFile), backups[0])), originalJournal);
+  assert.equal((await recentFileMoves(paths, 10)).length, 1);
+
+  const undo = await executeToolCall({ name: 'undo_file_moves', args: {} }, { paths });
+  assert.equal(undo.ok, true);
+  assert.equal(await fs.readFile(source, 'utf8'), 'keep me');
+  assert.equal(await exists(destination), false);
+});
+
+test('invalid UTF-8 journal bytes are preserved exactly once', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const originalJournal = Buffer.from([0x5b, 0xff, 0x5d]);
+  await fs.mkdir(path.dirname(paths.fileJournalFile), { recursive: true });
+  await fs.writeFile(paths.fileJournalFile, originalJournal);
+
+  assert.deepEqual(await recentFileMoves(paths, 10), []);
+  assert.deepEqual(await recentFileMoves(paths, 10), []);
+
+  const backupPrefix = `${path.basename(paths.fileJournalFile)}.corrupt-`;
+  const backups = (await fs.readdir(path.dirname(paths.fileJournalFile)))
+    .filter((name) => name.startsWith(backupPrefix));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(await fs.readFile(path.join(path.dirname(paths.fileJournalFile), backups[0])), originalJournal);
+  assert.equal(await exists(paths.fileJournalFile), false);
+});
+
+test('concurrent file moves all remain available to undo', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const moves = [];
+  for (let index = 0; index < 24; index += 1) {
+    const source = path.join(home, `source-${index}.txt`);
+    const destination = path.join(home, 'sorted', `source-${index}.txt`);
+    await fs.writeFile(source, `content-${index}`);
+    moves.push({ source, destination });
+  }
+
+  const results = await Promise.all(moves.map(({ source, destination }) =>
+    executeToolCall({ name: 'move_file', args: { source, destination } }, { paths })
+  ));
+  assert.ok(results.every((result) => result.ok));
+  assert.equal((await recentFileMoves(paths, 100)).length, moves.length);
+
+  const undo = await executeToolCall({ name: 'undo_file_moves', args: { count: moves.length } }, { paths });
+  assert.equal(undo.ok, true);
+  assert.match(undo.output, new RegExp(`Undid ${moves.length} moves`));
+  for (const [index, { source, destination }] of moves.entries()) {
+    assert.equal(await fs.readFile(source, 'utf8'), `content-${index}`);
+    assert.equal(await exists(destination), false);
+  }
+});
+
 test('undo_file_moves never clobbers a re-occupied original path', async (t) => {
   const home = await makeTmp(t);
   const paths = getRuntimePaths(home);
@@ -168,4 +238,29 @@ test('undo_file_moves is treated as a mutating action for approval purposes', ()
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: false }).decision, 'ask');
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: true, allowAutoRun: false }).decision, 'block');
   assert.equal(evaluateToolSafety({ name: 'undo_file_moves', args: {} }, { safetyMode: 'ask', isHeadless: true, allowAutoRun: true }).decision, 'allow');
+});
+
+test('undo_file_moves drops a stale entry so the next undo reaches earlier moves', async (t) => {
+  const home = await makeTmp(t);
+  const paths = getRuntimePaths(home);
+  const first = path.join(home, 'first.txt');
+  const firstMoved = path.join(home, 'first-moved.txt');
+  await fs.writeFile(first, 'first');
+  await executeToolCall({ name: 'move_file', args: { source: first, destination: firstMoved } }, { paths });
+
+  const stale = path.join(home, 'stale.txt');
+  const staleMoved = path.join(home, 'stale-moved.txt');
+  await fs.writeFile(stale, 'stale');
+  await executeToolCall({ name: 'move_file', args: { source: stale, destination: staleMoved } }, { paths });
+  await fs.rm(staleMoved);
+
+  // The newest entry cannot be reversed; it must not wedge every later undo.
+  const firstUndo = await executeToolCall({ name: 'undo_file_moves', args: {} }, { paths });
+  assert.match(firstUndo.output, /skipped/);
+  assert.equal(await exists(first), false);
+
+  const secondUndo = await executeToolCall({ name: 'undo_file_moves', args: {} }, { paths });
+  assert.match(secondUndo.output, /Undid 1 move/);
+  assert.equal(await exists(first), true);
+  assert.equal(await exists(firstMoved), false);
 });

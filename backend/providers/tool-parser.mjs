@@ -149,11 +149,24 @@ function parseToolBlock(inner) {
  * Separate inline <think>...</think> blocks from assistant text if a model emits thinking inline.
  */
 export function extractInlineThinking(text) {
-  const input = String(text || '');
+  let input = String(text || '');
   const thoughts = [];
+  // Chat templates often open the thinking block themselves, so the reply can start inside
+  // it: everything before a closing tag that has no opening tag is thinking.
+  // Backticks mean the reply is talking about the tag, not using it.
+  const orphanClose = /^((?:(?!<think>)[\s\S])*?)(?<!`)<\/think>(?!`)/i.exec(input);
+  if (orphanClose) {
+    if (orphanClose[1].trim()) thoughts.push(orphanClose[1].trim());
+    input = input.slice(orphanClose[0].length);
+  }
   const thinkRe = /<think>\s*([\s\S]*?)\s*<\/think>/gi;
   let cleaned = input.replace(thinkRe, (_m, inner) => {
     if (inner && inner.trim()) thoughts.push(inner.trim());
+    return '';
+  });
+  // A block that never closes was cut off mid-thought; none of it is an answer.
+  cleaned = cleaned.replace(/(?<!`)<think>(?!`)([\s\S]*)$/i, (_m, inner) => {
+    if (inner.trim()) thoughts.push(inner.trim());
     return '';
   });
   return {
@@ -162,20 +175,87 @@ export function extractInlineThinking(text) {
   };
 }
 
+const PARAMETER_RE = /<parameter=([\w.-]+)>([\s\S]*?)(?:<\/parameter>|(?=<parameter=)|$)/gi;
+
+/**
+ * Convert one plain-text parameter to the type its tool declares. Strings are returned
+ * untouched: file content that happens to look like JSON must be written as it is.
+ */
+function coerceParameter(raw, schema) {
+  // The format puts values on their own lines; drop that framing but keep indentation.
+  const value = raw.replace(/^[ \t]*\r?\n/, '').replace(/\r?\n[ \t]*$/, '');
+  const type = schema?.type;
+  if (type === 'number' || type === 'integer') {
+    const number = Number(value.trim());
+    return value.trim() && Number.isFinite(number) ? number : value;
+  }
+  if (type === 'boolean') {
+    if (/^\s*true\s*$/i.test(value)) return true;
+    if (/^\s*false\s*$/i.test(value)) return false;
+    return value;
+  }
+  if (type === 'array' || type === 'object') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      try {
+        return JSON.parse(repairLooseJson(value));
+      } catch {
+        return value;
+      }
+    }
+  }
+  return value;
+}
+
+/** Parse Qwen's native `<parameter=key>value</parameter>` arguments, or null if there are none. */
+function parseXmlArguments(name, inner, tools) {
+  if (!/<parameter=/i.test(inner)) return null;
+  const tool = (tools || []).find((t) => t?.function?.name === name);
+  const properties = tool?.function?.parameters?.properties || {};
+  const args = {};
+  for (const [, key, raw] of inner.matchAll(PARAMETER_RE)) {
+    args[key] = coerceParameter(raw, properties[key]);
+  }
+  return args;
+}
+
 /**
  * Parse fallback tool calls emitted inside <tool_call>...</tool_call>, ```tool_call fences,
- * <function=name>{...}</function>, or standalone ```json tool call blocks.
+ * <function=name>...</function> (JSON or Qwen XML arguments), or standalone ```json blocks.
+ * `tools` supplies the schemas used to type XML arguments, which carry no types themselves.
  */
-export function extractFallbackToolCalls(text) {
+export function extractFallbackToolCalls(text, tools = []) {
   const input = String(text || '');
   const toolCalls = [];
-  const tagRe = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  const tagRe = /<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/gi;
   const fenceRe = /```tool_call\s*\r?\n([\s\S]*?)\r?\n```/gi;
-  const fnTagRe = /<function=([a-zA-Z0-9_]+)>\s*([\s\S]*?)\s*<\/function>/gi;
+  const fnTagRe = /<function=([a-zA-Z0-9_]+)>([\s\S]*?)(?:<\/function>|(?=<function=)|$)/gi;
   const jsonFenceRe = /```json\s*\r?\n([\s\S]*?)\r?\n```/gi;
 
-  let cleanedText = input.replace(tagRe, (_full, inner) => {
-    toolCalls.push(parseToolBlock(inner));
+  // A missing closing tag is forgiven only when arguments follow; otherwise the reply is
+  // explaining the format, and treating that as a call would eat the rest of the answer.
+  const isOnlyMentioned = (full, inner) => !/<\/(?:function|tool_call)>\s*$/i.test(full) && !/<parameter=|<function=|^\s*\{/i.test(inner);
+
+  const collectFunctionTags = (source) =>
+    source.replace(fnTagRe, (full, fnName, inner) => {
+      if (isOnlyMentioned(full, inner)) return full;
+      const name = fnName.trim();
+      const xmlArgs = parseXmlArguments(name, inner, tools);
+      const parsed = xmlArgs ? { arguments: xmlArgs } : safeParseArguments(inner.trim());
+      toolCalls.push({
+        id: `fallback_${crypto.randomUUID().slice(0, 8)}`,
+        name,
+        arguments: parsed.arguments,
+        ...(parsed.parseError ? { parseError: parsed.parseError } : {}),
+      });
+      return '';
+    });
+
+  let cleanedText = input.replace(tagRe, (full, inner) => {
+    if (isOnlyMentioned(full, inner)) return full;
+    if (/<function=/i.test(inner)) collectFunctionTags(inner);
+    else toolCalls.push(parseToolBlock(inner));
     return '';
   });
 
@@ -184,16 +264,7 @@ export function extractFallbackToolCalls(text) {
     return '';
   });
 
-  cleanedText = cleanedText.replace(fnTagRe, (_full, fnName, innerArgs) => {
-    const parsedArgs = safeParseArguments(innerArgs);
-    toolCalls.push({
-      id: `fallback_${crypto.randomUUID().slice(0, 8)}`,
-      name: fnName.trim(),
-      arguments: parsedArgs.arguments,
-      ...(parsedArgs.parseError ? { parseError: parsedArgs.parseError } : {}),
-    });
-    return '';
-  });
+  cleanedText = collectFunctionTags(cleanedText);
 
   if (toolCalls.length === 0) {
     cleanedText = cleanedText.replace(jsonFenceRe, (full, inner) => {
@@ -223,6 +294,19 @@ export function extractFallbackToolCalls(text) {
   return { cleanedText, toolCalls };
 }
 
+/**
+ * When a reply runs out of room inside a tool call, JSON repair would happily close the
+ * unfinished arguments and, for example, write half a file. Refuse that last call instead.
+ */
+export function refuseCutOffCall(toolCalls, truncated) {
+  if (!truncated || toolCalls.length === 0) return toolCalls;
+  const last = toolCalls.at(-1);
+  return [
+    ...toolCalls.slice(0, -1),
+    { ...last, parseError: 'The reply was cut off before this call was finished, so nothing was run' },
+  ];
+}
+
 export function safeParseArguments(rawArgs) {
   if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
     return { arguments: rawArgs };
@@ -248,11 +332,16 @@ export function safeParseArguments(rawArgs) {
 /**
  * Read a fetch Response body line-by-line cleanly without duplicating buffer logic across providers.
  *
- * `idleTimeoutMs` guards against a wedged stream: a local model runner that stops sending bytes
- * without closing the socket would otherwise hang the turn forever. This is an IDLE timeout, not
- * a total-duration cap, so long generations that keep streaming are never interrupted.
+ * `idleTimeoutMs` guards against a wedged stream: a model runner (or a proxy) that stops sending
+ * bytes without closing the socket would otherwise hang the turn forever. This is an IDLE timeout,
+ * not a total-duration cap, so long generations that keep streaming are never interrupted.
+ * `stallDetail` tailors the stall error to the provider (local Ollama vs. a cloud endpoint).
  */
-export async function readResponseLines(response, onLine, { idleTimeoutMs = 0 } = {}) {
+export async function readResponseLines(
+  response,
+  onLine,
+  { idleTimeoutMs = 0, stallDetail = DEFAULT_STALL_DETAIL } = {}
+) {
   if (!response.body) return;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -261,7 +350,7 @@ export async function readResponseLines(response, onLine, { idleTimeoutMs = 0 } 
   while (true) {
     let chunk;
     try {
-      chunk = await readWithIdleGuard(reader, idleTimeoutMs);
+      chunk = await readWithIdleGuard(reader, idleTimeoutMs, stallDetail);
     } catch (err) {
       if (err?.code === 'STREAM_STALLED') {
         await reader.cancel().catch(() => {});
@@ -286,7 +375,11 @@ export async function readResponseLines(response, onLine, { idleTimeoutMs = 0 } 
  * Await the next stream chunk, rejecting if no bytes arrive for `idleTimeoutMs`.
  * Disabled entirely when `idleTimeoutMs` is 0 or not a positive number.
  */
-async function readWithIdleGuard(reader, idleTimeoutMs) {
+const DEFAULT_STALL_DETAIL =
+  'Ollama may be out of memory or its runner wedged — the turn was stopped instead of hanging. ' +
+  'Try again, or free up memory first.';
+
+async function readWithIdleGuard(reader, idleTimeoutMs, stallDetail = DEFAULT_STALL_DETAIL) {
   const ms = Number(idleTimeoutMs);
   if (!Number.isFinite(ms) || ms <= 0) return reader.read();
 
@@ -294,11 +387,7 @@ async function readWithIdleGuard(reader, idleTimeoutMs) {
   const stall = new Promise((_resolve, reject) => {
     timer = setTimeout(() => {
       const waited = ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms)}ms`;
-      const err = new Error(
-        `The local model stalled: no output for ${waited}. ` +
-          'Ollama may be out of memory or its runner wedged — the turn was stopped instead of hanging. ' +
-          'Try again, or free up memory first.'
-      );
+      const err = new Error(`The model stalled: no output for ${waited}. ${stallDetail}`);
       err.code = 'STREAM_STALLED';
       reject(err);
     }, ms);

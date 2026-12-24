@@ -125,3 +125,44 @@ test('a stalled local Ollama stream rejects through the real provider instead of
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('a stalled cloud provider stream rejects instead of hanging the turn', async () => {
+  const { streamOpenAIChat } = await import('../backend/providers/openai-compat.mjs');
+  const { streamAnthropicChat } = await import('../backend/providers/anthropic.mjs');
+  const origFetch = globalThis.fetch;
+  // A provider that sends one SSE frame, then dies silently without closing the socket.
+  globalThis.fetch = async () => stallingResponse().response;
+  try {
+    await assert.rejects(
+      () =>
+        streamOpenAIChat({
+          baseUrl: 'http://mock.test/v1',
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'hi' }],
+          idleTimeoutMs: 80,
+        }),
+      (err) => {
+        assert.equal(err.code, 'STREAM_STALLED');
+        assert.match(err.message, /stalled/i);
+        assert.match(err.message, /provider/i);
+        return true;
+      }
+    );
+    await assert.rejects(
+      () =>
+        streamAnthropicChat({
+          baseUrl: 'http://mock.test',
+          apiKey: 'k',
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'hi' }],
+          idleTimeoutMs: 80,
+        }),
+      (err) => {
+        assert.equal(err.code, 'STREAM_STALLED');
+        return true;
+      }
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

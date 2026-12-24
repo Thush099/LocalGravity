@@ -105,7 +105,7 @@ test('registry tools perform fs ops, shell execution, skill/knowledge management
   try {
     const fetched = await executeToolCall(
       { name: 'fetch_url', args: { url: 'https://example.com/docs' } },
-      ctx
+      { ...ctx, lookup: async () => [{ address: '93.184.216.34', family: 4 }] }
     );
     assert.equal(fetched.ok, true);
     assert.match(fetched.output, /Docs Title/);
@@ -274,6 +274,38 @@ test('move_file batch moves many files in one call and reports each result', asy
   assert.equal(await fs.readFile(path.join(dest, 'b.txt'), 'utf8'), 'b');
 });
 
+test('move_file keeps an overwrite destination when the move cannot happen', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-failed-overwrite-'));
+  const lockedSrcDir = path.join(tmpRoot, 'locked-src');
+  t.after(async () => {
+    await fs.chmod(lockedSrcDir, 0o755).catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+  const paths = getRuntimePaths(tmpRoot);
+  const ctx = { paths, cwd: tmpRoot };
+
+  const destDir = path.join(tmpRoot, 'dest');
+  await fs.mkdir(lockedSrcDir);
+  await fs.mkdir(destDir);
+  const src = path.join(lockedSrcDir, 'keep.txt');
+  const dest = path.join(destDir, 'keep.txt');
+  await fs.writeFile(src, 'source survives');
+  await fs.writeFile(dest, 'destination survives');
+
+  // Renaming out of the folder needs write permission on it, so this move fails after the
+  // destination has already been accepted for replacement.
+  await fs.chmod(lockedSrcDir, 0o555);
+  const res = await executeToolCall(
+    { name: 'move_file', args: { source: src, destination: dest, overwrite: true } },
+    ctx
+  );
+  await fs.chmod(lockedSrcDir, 0o755);
+
+  assert.equal(res.ok, false);
+  assert.equal(await fs.readFile(dest, 'utf8'), 'destination survives', 'a failed move must not delete the old destination');
+  assert.equal(await fs.readFile(src, 'utf8'), 'source survives');
+});
+
 test('move_file single move keeps its from/to shape for callers', async (t) => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-moveshape-'));
   t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
@@ -374,6 +406,15 @@ test('read_document extracts plain text and documents and fails cleanly on missi
     assert.equal(plain.ok, true);
     assert.match(plain.output, /Line one/);
     assert.match(plain.output, /truncated/);
+    // A huge plain-text file is read with a bounded prefix instead of being slurped
+    // into memory whole; the note is honest that the total is only a lower bound.
+    await fs.writeFile(path.join(tmpRoot, 'big.log'), 'Big doc start\n' + 'y'.repeat(9 * 1024 * 1024));
+    const bigLog = await executeToolCall({ name: 'read_document', args: { path: 'big.log', max_chars: 200 } }, ctx);
+    assert.equal(bigLog.ok, true);
+    assert.match(bigLog.output, /Big doc start/);
+    assert.match(bigLog.output, /truncated; document has more than \d+ characters/);
+    const extracted = Number((bigLog.output.match(/extracted (\d+) characters/) || [])[1]);
+    assert.ok(extracted > 0 && extracted < 100_000, `extracted ${extracted} characters should stay bounded`);
 
     // Missing file.
     const missing = await executeToolCall({ name: 'read_document', args: { path: 'ghost.docx' } }, ctx);
@@ -385,6 +426,32 @@ test('read_document extracts plain text and documents and fails cleanly on missi
     assert.equal(dir.ok, false);
     assert.match(dir.output, /folder, not a document/);
 
+    // Binary files are not documents: textutil exits 0 on a PNG and hands back NUL
+    // mojibake, which used to be returned as "text" with ok: true.
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+    await fs.writeFile(path.join(tmpRoot, 'image.dat'), pngBytes);
+    const binary = await executeToolCall({ name: 'read_document', args: { path: 'image.dat' } }, ctx);
+    assert.equal(binary.ok, false);
+    assert.match(binary.output, /binary data/);
+
+    // The plain-text fast path is guarded too, not just textutil.
+    await fs.writeFile(path.join(tmpRoot, 'blob.txt'), pngBytes);
+    const binaryText = await executeToolCall({ name: 'read_document', args: { path: 'blob.txt' } }, ctx);
+    assert.equal(binaryText.ok, false);
+    assert.match(binaryText.output, /binary data/);
+
+    // No path argument at all: an honest "needs a file path", not the old fall-through
+    // that resolved to the cwd and misreported it as "a folder, not a document".
+    const argless = await executeToolCall({ name: 'read_document', args: {} }, ctx);
+    assert.equal(argless.ok, false);
+    assert.match(argless.output, /needs a file path/);
+
+    // read_file-style aliases reach read_document too: {file, limit} is what models emit.
+    const aliased = await executeToolCall({ name: 'read_document', args: { file: 'note.md', limit: 120 } }, ctx);
+    assert.equal(aliased.ok, true);
+    assert.match(aliased.output, /Line one/);
+    assert.match(aliased.output, /truncated/);
+
     // Round-trip a real RTF through macOS textutil when available.
     if (process.platform === 'darwin') {
       await execFileAsync('textutil', ['-convert', 'rtf', '-output', path.join(tmpRoot, 'doc.rtf'), path.join(tmpRoot, 'note.md')]);
@@ -395,4 +462,135 @@ test('read_document extracts plain text and documents and fails cleanly on missi
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('search_files searches a file root instead of reporting no matches', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-'));
+  const file = path.join(tmpRoot, 'package.json');
+  await fs.writeFile(file, '{\n  "name": "localgravity",\n  "version": "1.0.0"\n}\n');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const byContent = await executeToolCall({ name: 'search_files', args: { root: file, query: 'version' } }, ctx);
+  assert.equal(byContent.ok, true);
+  assert.match(byContent.output, /package\.json:3:/);
+  assert.doesNotMatch(byContent.output, /No matches/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
+
+test('search_files explains a missing root instead of reporting no matches', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-missing-'));
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const missing = await executeToolCall(
+    { name: 'search_files', args: { root: path.join(tmpRoot, 'gone'), query: 'needle' } },
+    ctx,
+  );
+  assert.equal(missing.ok, false);
+  assert.match(missing.output, /Path does not exist/);
+  assert.doesNotMatch(missing.output, /No matches/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
+
+test('search_files says when results hit the match cap', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-search-cap-'));
+  const body = Array.from({ length: 80 }, (_, i) => `needle ${i + 1}`).join('\n');
+  await fs.writeFile(path.join(tmpRoot, 'many.txt'), `${body}\n`);
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const capped = await executeToolCall({ name: 'search_files', args: { root: tmpRoot, query: 'needle' } }, ctx);
+  assert.equal(capped.ok, true);
+  assert.match(capped.output, /60-match cap/);
+  assert.match(capped.output, /many\.txt:60:/);
+  assert.doesNotMatch(capped.output, /many\.txt:61:/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
+test('read_file explains bad ranges instead of returning an empty success', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-readrange-'));
+  const file = path.join(tmpRoot, 'a.txt');
+  await fs.writeFile(file, 'one\ntwo\nthree\n');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const pastEnd = await executeToolCall({ name: 'read_file', args: { path: file, start_line: 99 } }, ctx);
+  assert.equal(pastEnd.ok, false);
+  assert.match(pastEnd.output, /past the end/);
+
+  const reversed = await executeToolCall({ name: 'read_file', args: { path: file, start_line: 3, end_line: 1 } }, ctx);
+  assert.equal(reversed.ok, false);
+  assert.match(reversed.output, /before start_line/);
+
+  const dirArg = await executeToolCall({ name: 'read_file', args: { path: tmpRoot } }, ctx);
+  assert.equal(dirArg.ok, false);
+  assert.match(dirArg.output, /is a directory/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
+
+test('list_dir distinguishes a missing path from a file and clamps max_entries', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-listdir-'));
+  const file = path.join(tmpRoot, 'a.txt');
+  await fs.writeFile(file, 'x');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const missing = await executeToolCall({ name: 'list_dir', args: { path: path.join(tmpRoot, 'nope') } }, ctx);
+  assert.equal(missing.ok, false);
+  assert.match(missing.output, /Path does not exist/);
+
+  const fileArg = await executeToolCall({ name: 'list_dir', args: { path: file } }, ctx);
+  assert.equal(fileArg.ok, false);
+  assert.match(fileArg.output, /is a file, not a directory/);
+
+  const zero = await executeToolCall({ name: 'list_dir', args: { path: tmpRoot, max_entries: 0 } }, ctx);
+  assert.equal(zero.ok, true);
+  assert.match(zero.output, /a\.txt/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
+
+test('edit_file reports no-op and missing targets instead of claiming success', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-edit-'));
+  const file = path.join(tmpRoot, 'a.txt');
+  await fs.writeFile(file, 'alpha\nbeta\n');
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+
+  const noop = await executeToolCall({ name: 'edit_file', args: { path: file, target: 'beta', replacement: 'beta' } }, ctx);
+  assert.equal(noop.ok, false);
+  assert.match(noop.output, /identical to the target/);
+
+  const missing = await executeToolCall(
+    { name: 'edit_file', args: { path: path.join(tmpRoot, 'zzz.txt'), target: 'x', replacement: 'y' } },
+    ctx
+  );
+  assert.equal(missing.ok, false);
+  assert.match(missing.output, /File not found/);
+  assert.equal(await fs.readFile(file, 'utf8'), 'alpha\nbeta\n');
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
+});
+
+test('move_file renames case-only targets instead of deleting the source', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-case-'));
+  const ctx = { paths: getRuntimePaths(path.join(tmpRoot, 'home')), cwd: tmpRoot };
+  await fs.writeFile(path.join(tmpRoot, 'Alpha.txt'), 'keep-me');
+
+  const renamed = await executeToolCall(
+    { name: 'move_file', args: { source: path.join(tmpRoot, 'Alpha.txt'), destination: path.join(tmpRoot, 'alpha.txt') } },
+    ctx
+  );
+  assert.equal(renamed.ok, true);
+  const kept = (await fs.readdir(tmpRoot)).find((name) => name.toLowerCase() === 'alpha.txt');
+  assert.ok(kept, 'renamed file exists');
+  assert.equal(await fs.readFile(path.join(tmpRoot, kept), 'utf8'), 'keep-me');
+
+  await fs.writeFile(path.join(tmpRoot, 'b.txt'), 'other');
+  const blocked = await executeToolCall(
+    { name: 'move_file', args: { source: path.join(tmpRoot, 'b.txt'), destination: path.join(tmpRoot, kept) } },
+    ctx
+  );
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.output, /Destination already exists/);
+
+  await fs.rm(tmpRoot, { recursive: true, force: true });
 });

@@ -3,9 +3,23 @@ import { fetchWithRetry } from './http-retry.mjs';
 import {
   extractFallbackToolCalls,
   extractInlineThinking,
+  refuseCutOffCall,
   readResponseLines,
   safeParseArguments,
 } from './tool-parser.mjs';
+
+/**
+ * A cloud provider that dies silently (cut proxy, wedged edge) would otherwise hang the turn
+ * forever. The idle guard stops the stream if no bytes arrive for this long — generous enough
+ * for slow prefills, and an idle cap, not a total-duration cap.
+ */
+const CLOUD_STREAM_IDLE_TIMEOUT_MS = 180000;
+const CLOUD_STALL_DETAIL =
+  'The provider sent nothing further and never closed the stream — the turn was stopped ' +
+  'instead of hanging. Try again.';
+
+/** Context window of every hosted model below; the Settings value only describes local models. */
+export const CLOUD_CONTEXT_WINDOW = 128000;
 
 export const CLOUD_PRESETS = {
   openrouter: {
@@ -55,8 +69,8 @@ export const CLOUD_PRESETS = {
     id: 'anthropic',
     label: 'Anthropic Claude (API Key)',
     baseUrl: 'https://api.anthropic.com',
-    defaultModel: 'claude-sonnet-4-20250514',
-    suggestedModels: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest'],
+    defaultModel: 'claude-sonnet-5-6',
+    suggestedModels: ['claude-sonnet-5-6', 'claude-haiku-5-5'],
   },
   custom: {
     id: 'custom',
@@ -119,6 +133,7 @@ export async function streamOpenAIChat({
   onEvent,
   extraHeaders = {},
   retryOptions,
+  idleTimeoutMs = CLOUD_STREAM_IDLE_TIMEOUT_MS,
 }) {
   const endpoint = `${String(baseUrl || '').replace(/\/+$/, '')}/chat/completions`;
   const headers = {
@@ -157,6 +172,7 @@ export async function streamOpenAIChat({
   let thinkingText = '';
   const toolAcc = new Map();
   let usage = {};
+  let truncated = false;
 
   await readResponseLines(res, (line) => {
     if (!line.startsWith('data:')) return;
@@ -170,6 +186,8 @@ export async function streamOpenAIChat({
       return;
     }
 
+    if (chunk.error) throw new Error(`Provider error: ${chunk.error.message || data}`);
+
     if (chunk.usage) {
       usage = {
         promptTokens: chunk.usage.prompt_tokens || 0,
@@ -177,6 +195,7 @@ export async function streamOpenAIChat({
       };
     }
 
+    if (chunk.choices?.[0]?.finish_reason === 'length') truncated = true;
     const delta = chunk.choices?.[0]?.delta;
     if (!delta) return;
 
@@ -208,9 +227,9 @@ export async function streamOpenAIChat({
         }
       }
     }
-  });
+  }, { idleTimeoutMs, stallDetail: CLOUD_STALL_DETAIL });
 
-  if (/<think>/i.test(content)) {
+  if (/<\/?think>/i.test(content)) {
     const inline = extractInlineThinking(content);
     content = inline.cleanedText;
     if (inline.thinkingText) {
@@ -230,14 +249,15 @@ export async function streamOpenAIChat({
           ...(parsed.parseError ? { parseError: parsed.parseError } : {}),
         };
       });
-    return { content, thinking: thinkingText, toolCalls, usage };
+    return { content, thinking: thinkingText, toolCalls: refuseCutOffCall(toolCalls, truncated), usage, truncated };
   }
 
-  const fallback = extractFallbackToolCalls(content);
+  const fallback = extractFallbackToolCalls(content, tools);
   return {
     content: fallback.toolCalls.length > 0 ? fallback.cleanedText : content,
     thinking: thinkingText,
-    toolCalls: fallback.toolCalls,
+    toolCalls: refuseCutOffCall(fallback.toolCalls, truncated),
     usage,
+    truncated,
   };
 }

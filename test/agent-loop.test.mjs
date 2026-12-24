@@ -12,6 +12,7 @@ import { buildSystemPrompt } from '../backend/agent/prompt.mjs';
 import { compactConversation, estimateMessagesTokens } from '../backend/agent/compactor.mjs';
 import { runAgentTurn } from '../backend/agent/loop.mjs';
 import { AUTO_LEARNED_SKILL, LEARNED_FIXES_DOC, diagnoseToolFailure, normalizeToolCall, TurnStruggleTracker } from '../backend/agent/self-improver.mjs';
+import { readFileTool } from '../backend/tools/fs-tools.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -213,6 +214,194 @@ test('persisted tool messages carry the real ok flag for success and failure', a
   assert.equal(missing.ok, false, 'a failed tool result should persist ok: false');
 });
 
+test('runAgentTurn warns when the resolved model cannot be saved as the default', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-model-save-failure-'));
+  t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+  const paths = getRuntimePaths(tmpRoot);
+  await fs.mkdir(paths.configFile);
+
+  let resolveWarning;
+  const warning = new Promise((resolve) => {
+    resolveWarning = resolve;
+  });
+  const session = { id: 'model-save-failure', title: 'Model save failure', messages: [] };
+  const events = [];
+  const result = await runAgentTurn({
+    session,
+    userMessage: 'Summarize the current session.',
+    paths,
+    cwd: tmpRoot,
+    providerConfig: { provider: 'openai', model: 'requested-model' },
+    chatFn: async ({ onEvent }) => {
+      onEvent({ type: 'self_improved', resolvedModel: 'resolved-model' });
+      return { content: 'The turn completed.', toolCalls: [] };
+    },
+    onEvent: (event) => {
+      events.push(event);
+      if (event.type === 'warning') resolveWarning(event);
+    },
+  });
+
+  let timeout;
+  const warningEvent = await Promise.race([
+    warning,
+    new Promise((resolve) => {
+      timeout = setTimeout(() => resolve(null), 1000);
+    }),
+  ]);
+  clearTimeout(timeout);
+
+  assert.equal(result.status, 'completed');
+  assert.equal(session.model, 'resolved-model');
+  assert.match(warningEvent?.message || '', /could not be saved as the default/i);
+  assert.ok(
+    events.findIndex((event) => event.type === 'warning') < events.findIndex((event) => event.type === 'done'),
+    'the warning must be emitted before the done event closes the stream',
+  );
+});
+
+test('runAgentTurn persists and warns for cancellation at direct exits', async (t) => {
+  for (const exit of ['before-first-step', 'before-tool-execution']) {
+    await t.test(exit, async (st) => {
+      const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-cancel-direct-save-failure-'));
+      st.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+      const paths = getRuntimePaths(tmpRoot);
+      const session = { id: `cancel-${exit}`, title: 'Cancel save failure', messages: [] };
+      const events = [];
+      const sessionFile = path.join(paths.sessionsDir, `${session.id}.json`);
+      const originalRename = fs.rename;
+      let sessionWrites = 0;
+      fs.rename = async (source, destination, ...args) => {
+        if (destination === sessionFile && ++sessionWrites === 2) {
+          const error = new Error('disk full');
+          error.code = 'ENOSPC';
+          throw error;
+        }
+        return originalRename(source, destination, ...args);
+      };
+      const controller = new AbortController();
+      if (exit === 'before-first-step') controller.abort();
+      let result;
+      try {
+        result = await runAgentTurn({
+          session,
+          userMessage: 'Keep this cancelled turn.',
+          paths,
+          providerConfig: { provider: 'ollama', model: 'qwen3.5:9b' },
+          abortSignal: controller.signal,
+          chatFn: async () => {
+            controller.abort();
+            return {
+              content: '',
+              toolCalls: [{ id: 'cancelled-tool', name: 'calculate', arguments: { expression: '1 + 1' } }],
+            };
+          },
+          onEvent: (event) => events.push(event),
+        });
+      } finally {
+        fs.rename = originalRename;
+      }
+
+      assert.equal(result.status, 'cancelled');
+      const warning = events.find((event) => event.type === 'warning' && /cancelled turn could not be saved/i.test(event.message));
+      assert.match(warning?.message || '', /disk full/i);
+      assert.ok(
+        events.findIndex((event) => event === warning) < events.findIndex((event) => event.type === 'done' && event.status === 'cancelled'),
+        'the warning must be emitted before the cancelled done event closes the stream',
+      );
+    });
+  }
+});
+
+test('runAgentTurn warns when a cancelled turn cannot be persisted', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-cancel-save-failure-'));
+  t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+  const paths = getRuntimePaths(tmpRoot);
+  const session = { id: 'cancel-save-failure', title: 'Cancel save failure', messages: [] };
+  const events = [];
+  const sessionFile = path.join(paths.sessionsDir, `${session.id}.json`);
+  const originalRename = fs.rename;
+  let sessionWrites = 0;
+  fs.rename = async (source, destination, ...args) => {
+    if (destination === sessionFile && ++sessionWrites === 2) {
+      const error = new Error('disk full');
+      error.code = 'ENOSPC';
+      throw error;
+    }
+    return originalRename(source, destination, ...args);
+  };
+  const controller = new AbortController();
+  let result;
+  try {
+    result = await runAgentTurn({
+      session,
+      userMessage: 'Keep this cancelled turn.',
+      paths,
+      providerConfig: { provider: 'ollama', model: 'qwen3.5:9b' },
+      abortSignal: controller.signal,
+      chatFn: async () => {
+        controller.abort();
+        const error = new Error('Turn cancelled');
+        error.name = 'AbortError';
+        throw error;
+      },
+      onEvent: (event) => events.push(event),
+    });
+  } finally {
+    fs.rename = originalRename;
+  }
+
+  assert.equal(result.status, 'cancelled');
+  const warning = events.find((event) => event.type === 'warning' && /cancelled turn could not be saved/i.test(event.message));
+  assert.match(warning?.message || '', /disk full/i);
+  assert.ok(
+    events.findIndex((event) => event === warning) < events.findIndex((event) => event.type === 'done' && event.status === 'cancelled'),
+    'the warning must be emitted before the cancelled done event closes the stream',
+  );
+});
+
+test('runAgentTurn warns when a failed turn cannot be persisted', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-error-save-failure-'));
+  t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+  const paths = getRuntimePaths(tmpRoot);
+  const session = { id: 'error-save-failure', title: 'Error save failure', messages: [] };
+  const events = [];
+  const sessionFile = path.join(paths.sessionsDir, `${session.id}.json`);
+  const originalRename = fs.rename;
+  let sessionWrites = 0;
+  fs.rename = async (source, destination, ...args) => {
+    if (destination === sessionFile && ++sessionWrites === 2) {
+      const error = new Error('disk full');
+      error.code = 'ENOSPC';
+      throw error;
+    }
+    return originalRename(source, destination, ...args);
+  };
+  let result;
+  try {
+    result = await runAgentTurn({
+      session,
+      userMessage: 'Keep this failed turn.',
+      paths,
+      providerConfig: { provider: 'ollama', model: 'qwen3.5:9b' },
+      chatFn: async () => {
+        throw new Error('Ollama unreachable');
+      },
+      onEvent: (event) => events.push(event),
+    });
+  } finally {
+    fs.rename = originalRename;
+  }
+
+  assert.equal(result.status, 'error');
+  assert.equal(result.error, 'Ollama unreachable');
+  assert.ok(events.some((event) => event.type === 'error' && event.message === 'Ollama unreachable'));
+  assert.ok(
+    events.some((event) => event.type === 'warning' && /failed turn could not be saved/i.test(event.message)),
+    'the user must be told that the failed turn was not persisted',
+  );
+});
+
 test('runAgentTurn does not persist narration as an answer when a tool is called', async (t) => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-tool-narration-'));
   t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
@@ -349,6 +538,103 @@ test('compactConversation summarizes older turns when exceeding 70% of numCtx', 
   const afterSummary = toolCompacted.messages.findIndex((m) => m.isCompactionSummary);
   assert.equal(toolCompacted.messages[afterSummary + 1].role, 'user');
   assert.ok(!toolCompacted.messages.some((m, i) => m.role === 'tool' && toolCompacted.messages[i - 1]?.isCompactionSummary));
+});
+
+test('compactConversation keeps compacting until the conversation fits the budget', async () => {
+  const big = 'word '.repeat(1200); // ~1,700 tokens per message
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: 'final answer' },
+  ];
+  let summarizeCalls = 0;
+  const compacted = await compactConversation(messages, {
+    numCtx: 6000, // threshold 4200 — the tail of 4 alone is still over budget
+    summarizeFn: async () => {
+      summarizeCalls += 1;
+      return 'Earlier turns folded.';
+    },
+  });
+  assert.equal(compacted.compacted, true);
+  assert.equal(compacted.passes, 2);
+  assert.equal(summarizeCalls, 2);
+  assert.ok(compacted.tokensAfter <= 4200, `still over budget: ${compacted.tokensAfter}`);
+  assert.ok(compacted.tokensAfter < compacted.tokensBefore);
+  assert.equal(compacted.messages.filter((m) => m.isCompactionSummary).length, 1);
+  assert.equal(compacted.messages.at(-1).content, 'final answer');
+  assert.equal(compacted.messages.at(-2).content, 'word '.repeat(1200));
+  const summaryIdx = compacted.messages.findIndex((m) => m.isCompactionSummary);
+  assert.equal(compacted.messages[summaryIdx + 1].role, 'user');
+});
+
+test('compactConversation falls back to an excerpt when the summarizer inflates the context', async () => {
+  const big = 'word '.repeat(1200);
+  const messages = [
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: 'third question now' },
+    { role: 'assistant', content: 'third answer' },
+    { role: 'user', content: 'latest ask' },
+    { role: 'assistant', content: 'latest reply' },
+  ];
+  const compacted = await compactConversation(messages, {
+    numCtx: 500, // threshold 350 — forces compaction; the 50K "summary" must not be used
+    summarizeFn: async () => 'x'.repeat(50_000),
+  });
+  assert.equal(compacted.compacted, true);
+  assert.ok(compacted.summary.length > 0 && compacted.summary.length < 5000);
+  assert.ok(compacted.tokensAfter < compacted.tokensBefore);
+  assert.ok(compacted.tokensAfter <= 350, `still over budget: ${compacted.tokensAfter}`);
+  assert.equal(compacted.messages.at(-1).content, 'latest reply');
+});
+
+test('compactConversation leaves a tiny conversation alone instead of inflating it', async () => {
+  // Folding two tiny turns into a summary message (which carries its own prefix) would
+  // make the context bigger, so no pass is accepted and the conversation is left as-is.
+  const messages = [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'ok' },
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'ok' },
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'ok' },
+  ];
+  const compacted = await compactConversation(messages, {
+    numCtx: 60, // threshold 42 — over budget, but nothing here can shrink
+    summarizeFn: async () => 'tiny summary',
+  });
+  assert.equal(compacted.compacted, false);
+  assert.equal(compacted.passes, 0);
+  assert.equal(compacted.tokensAfter, compacted.tokensBefore);
+});
+
+test('compactConversation force compacts once under budget without looping', async () => {
+  const big = 'word '.repeat(1200);
+  const messages = [
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: big },
+    { role: 'assistant', content: big },
+    { role: 'user', content: 'latest ask' },
+    { role: 'assistant', content: 'latest reply' },
+  ];
+  const compacted = await compactConversation(messages, {
+    numCtx: 16384, // under budget — only `force` compacts
+    force: true,
+    summarizeFn: async () => 'Forced summary.',
+  });
+  assert.equal(compacted.compacted, true);
+  assert.equal(compacted.passes, 1);
+  assert.equal(compacted.summary, 'Forced summary.');
+  assert.equal(compacted.messages.at(-1).content, 'latest reply');
 });
 
 test('runAgentTurn executes tools, injects inspect_media images, enforces approvals, and respects headless audit', async () => {
@@ -600,6 +886,46 @@ test('normalizeToolCall maps sql, start, title, and folder aliases for the newer
 
   const calc = normalizeToolCall({ name: 'calculate', arguments: { expr: '2 + 3 * 4', math: 'ignored' } });
   assert.equal(calc.arguments.expression, '2 + 3 * 4');
+
+  const doc = normalizeToolCall({ name: 'read_document', arguments: { file: '/tmp/a.pdf', limit: 8000 } });
+  assert.equal(doc.arguments.path, '/tmp/a.pdf');
+  assert.equal(doc.arguments.max_chars, 8000);
+  assert.equal(doc.arguments.file, undefined);
+  assert.equal(doc.arguments.limit, undefined);
+});
+
+test('normalizeToolCall converts read_file line-count aliases into absolute end_line', () => {
+  const mid = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', start_line: 100, limit: 40 } });
+  assert.equal(mid.arguments.end_line, 139, 'a 40-line window from line 100 ends at 139, not 40');
+  assert.equal(mid.arguments.limit, undefined);
+  assert.equal(mid.repaired, true);
+
+  const head = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', max_lines: 25 } });
+  assert.equal(head.arguments.end_line, 25);
+
+  const explicit = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', start_line: 5, end_line: 9, limit: 40 } });
+  assert.equal(explicit.arguments.end_line, 9, 'an explicit end_line wins over the count alias');
+
+  const junk = normalizeToolCall({ name: 'read_file', arguments: { path: 'a.txt', limit: 'soon' } });
+  assert.equal(junk.arguments.end_line, undefined);
+  assert.equal(junk.arguments.limit, undefined);
+});
+
+test('a read_file call with a limit alias actually returns the requested window', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-readfile-'));
+  try {
+    const file = path.join(dir, 'lines.txt');
+    await fs.writeFile(file, Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n'));
+    const norm = normalizeToolCall({ name: 'read_file', arguments: { path: file, start_line: 100, limit: 40 } });
+    const result = await readFileTool(norm.arguments);
+    // Before the conversion, {start_line: 100, end_line: 40} sliced (99, 40) and "succeeded"
+    // with an empty body — the agent read that as "file is empty".
+    assert.match(result.output, /100: line 100/);
+    assert.match(result.output, /139: line 139/);
+    assert.doesNotMatch(result.output, /140: line 140/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('normalizeToolCall maps common model tool-name aliases to registered tools', () => {

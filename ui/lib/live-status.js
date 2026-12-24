@@ -54,14 +54,17 @@ function describeTool(name) {
   return words ? `Running ${words}` : 'Running tools';
 }
 
-export function getLivePhase(item, model, isWarming = false) {
-  if (item.thinking?.length > 0 && !item.content && item.tools?.length === 0) return 'Deep thinking';
+export function getLivePhase(item, model, isWarming = false, stalled = false) {
+  // A stalled stream keeps its current phase but says so: the spinner alone would look
+  // identical to a healthy run that is simply slow.
+  const suffix = stalled ? ' · no response, waiting' : '';
+  if (item.thinking?.length > 0 && !item.content && item.tools?.length === 0) return `Deep thinking${suffix}`;
   if (item.tools?.some((tool) => tool.status === 'wait')) return 'Waiting for your approval';
   const running = (item.tools || []).filter((tool) => tool.status === 'running');
-  if (running.length === 1) return describeTool(running[0].name);
-  if (running.length > 1) return `Running ${running.length} tools`;
-  if (!item.content) return isWarming ? 'Warming up model' : `Running ${model || 'model'}`;
-  return 'Streaming reply';
+  if (running.length === 1) return describeTool(running[0].name) + suffix;
+  if (running.length > 1) return `Running ${running.length} tools${suffix}`;
+  if (!item.content) return (isWarming ? 'Warming up model' : `Running ${model || 'model'}`) + suffix;
+  return `Streaming reply${suffix}`;
 }
 
 /**

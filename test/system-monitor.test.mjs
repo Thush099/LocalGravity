@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import {
+  collectSystemMetrics,
   parseCpuTimes,
   cpuPercentBetween,
   cpuPercentFromPs,
@@ -225,4 +227,43 @@ test('parseSwapUsage, dynamic vm_stat page size, and memory-sorted parsePs work 
     processes: [],
   });
   assert.match(swapSummary, /swap 4 GB \/ 8 GB/);
+});
+
+test('a polled snapshot reuses recent disk and battery readings, a single one never does', async () => {
+  let started = [];
+  let dfWorks = false;
+  const run = async (bin, args) => {
+    started.push(path.basename(bin));
+    if (bin.endsWith('/df') && dfWorks) {
+      return { ok: true, stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk1 100 40 60 40% /\n' };
+    }
+    return { ok: !bin.endsWith('/df') && !args.includes('kern.cp_time'), stdout: args.includes('kern.boottime') ? '{ sec = 100 }' : '' };
+  };
+  const snapshot = async (options) => {
+    started = [];
+    const { disks, loadAvg } = await collectSystemMetrics({ run, ...options });
+    assert.equal(loadAvg.length, 3);
+    return { disks, slow: started.filter((name) => name === 'df' || name === 'pmset') };
+  };
+  const polled = { slowMaxAgeMs: 30000 };
+
+  assert.deepEqual((await snapshot(polled)).slow, ['df', 'pmset', 'pmset']);
+  dfWorks = true;
+  assert.deepEqual((await snapshot(polled)).slow, ['df'], 'a failed reading is tried again');
+  const reused = await snapshot(polled);
+  assert.deepEqual(reused.slow, []);
+  assert.equal(reused.disks[0].usedPercent, 40);
+  assert.ok(started.length <= 4, `a repeated poll starts few processes: ${started}`);
+  assert.deepEqual((await snapshot()).slow, ['df', 'pmset', 'pmset'], 'a direct question gets a fresh answer');
+});
+
+test('Low Power Mode is read from the power settings', async () => {
+  const withSettings = async (settings) => {
+    const run = async (bin, args) => ({ ok: true, stdout: bin.endsWith('/pmset') && args.length === 1 ? settings : '' });
+    return (await collectSystemMetrics({ run, sampleMs: 0 })).lowPowerMode;
+  };
+  assert.equal(await withSettings(' sleep                1\n lowpowermode         1\n'), true);
+  assert.equal(await withSettings(' powermode            1\n'), true);
+  assert.equal(await withSettings(' lowpowermode         0\n powermode            2\n'), false);
+  assert.equal(await withSettings(''), false);
 });

@@ -1,14 +1,24 @@
 import fs from 'node:fs/promises';
-import { LEARNED_FIXES_DOC, normalizeToolCall } from '../agent/self-improver.mjs';
-import { invalidateKnowledgeCache, listKnowledge, readKnowledge, saveKnowledge, searchKnowledge } from '../knowledge-engine.mjs';
-import { safePublicFetch } from '../net-guard.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import { addLearnedRules, LEARNED_FIXES_DOC, normalizeToolCall, redactSecrets } from '../agent/self-improver.mjs';
+import {
+  invalidateKnowledgeCache,
+  isMemoryName,
+  listKnowledge,
+  readKnowledge,
+  saveKnowledge,
+  searchKnowledge,
+  updateMemory,
+} from '../knowledge-engine.mjs';
+import { assertHostResolvesPublic, assertPublicHttpUrl, readCappedText, safePublicFetch } from '../net-guard.mjs';
 import { invalidateSkillsCache, listSkills, readSkill, saveSkill } from '../skills-engine.mjs';
 import { getRuntimePaths } from '../state/paths.mjs';
-import { recordFileMove, undoFileMoves } from '../state/file-journal.mjs';
+import { keepReplacedFile, recordFileMoves, undoFileMoves } from '../state/file-journal.mjs';
 import { runAppleScriptTool } from './applescript-tool.mjs';
 import { calculateTool } from './calc-tool.mjs';
 import { runCommandTool } from './exec-tool.mjs';
-import { buildCompactDiff, editFileTool, listDir, moveFileTool, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
+import { buildCompactDiff, editFileTool, fileText, listDir, moveFileTool, planEdit, planMoves, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.mjs';
 import { inspectMediaTool } from './media-tool.mjs';
 import { downloadMediaTool } from './download-tool.mjs';
 import { readDocumentTool } from './doc-tool.mjs';
@@ -24,9 +34,9 @@ import {
   spotlightSearchTool,
   takeScreenshotTool,
 } from './macos-tool.mjs';
-import { searchWebTool } from './web-tool.mjs';
+import { pageText, searchWebTool } from './web-tool.mjs';
 import { updatePlanTool } from './plan-tool.mjs';
-import { classifyCommand, classifyFileWrite, expandUserPath } from './safety.mjs';
+import { SETTINGS_BLOCK_REASON, classifyCommand, classifyFileWrite, expandUserPath, gitRepoRunsPrograms, isLibraryPath, privatePathMatcher, runsLater } from './safety.mjs';
 import {
   deleteScheduleEntry,
   entriesForDate,
@@ -34,9 +44,9 @@ import {
   upsertScheduleEntry,
 } from '../schedule.mjs';
 import { gitTool } from './git-tool.mjs';
-import { sqliteTool } from './sqlite-tool.mjs';
+import { isReadOnlyQuery, sqliteTool } from './sqlite-tool.mjs';
 import { dockerTool } from './docker-tool.mjs';
-import { delegateTaskTool } from './agent-tool.mjs';
+import { delegateTaskTool, verifyTaskTool } from './agent-tool.mjs';
 import { collectSystemMetrics, summarizeSystemMetrics } from '../system-monitor.mjs';
 
 export const TOOL_DEFINITIONS = [
@@ -468,7 +478,8 @@ export const TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'save_knowledge',
-      description: 'Save or update a Knowledge Base document or MEMORY with persistent facts and preferences.',
+      description:
+        'Remember something for later chats. For a fact or preference about the user, use name MEMORY with one short line; it is added to what is saved. Any other name creates or replaces a document.',
       parameters: {
         type: 'object',
         properties: {
@@ -476,8 +487,9 @@ export const TOOL_DEFINITIONS = [
           title: { type: 'string' },
           tags: { type: 'array', items: { type: 'string' } },
           content: { type: 'string' },
+          remove: { type: 'string', description: 'MEMORY only: words from a saved line to forget or correct.' },
         },
-        required: ['name', 'title', 'content'],
+        required: ['name', 'content'],
       },
     },
   },
@@ -771,6 +783,26 @@ export const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'verify_task',
+      description:
+        'Verify a proposed answer with 2-3 independent sub-agents running in parallel, and get one cross-checked verdict (CONFIRMED / REFUTED / DISPUTED / UNCERTAIN). Use after delegate_task or a complex answer you want double-checked. Repeat checks of the same task in one session also report the earlier verdicts for that task.',
+      parameters: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: 'The question or task the answer should satisfy.' },
+          answer: { type: 'string', description: 'The proposed answer to verify.' },
+          verifiers: { type: 'number', description: 'How many independent verifiers to run in parallel (2-3, default 2).' },
+          provider: { type: 'string' },
+          model: { type: 'string' },
+          cwd: { type: 'string' },
+        },
+        required: ['task', 'answer'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'open_url',
       description: 'Open an http or https URL in the default macOS web browser.',
       parameters: {
@@ -787,6 +819,8 @@ export const TOOL_DEFINITIONS = [
 const ALWAYS_READONLY_TOOLS = new Set([
   'list_dir',
   'read_file',
+  'read_document',
+  'large_files',
   'search_files',
   'spotlight_search',
   'inspect_media',
@@ -820,6 +854,64 @@ const HARMLESS_ACTION_TOOLS = new Set([
   'set_reminder',
 ]);
 
+/** The paths whose contents a file tool would read or change. */
+function openedPaths(name, args, moves) {
+  switch (name) {
+    case 'read_file':
+    case 'read_document':
+    case 'write_file':
+    case 'edit_file':
+      return [args.path];
+    case 'search_files':
+      return [args.root];
+    case 'sqlite_query':
+      return [args.db_path];
+    case 'move_file':
+      return moves.flatMap(({ source, destination }) => [source, destination]);
+    case 'download_media':
+      return [args.output_dir];
+    case 'git_op':
+      return [args.directory];
+    default:
+      return [];
+  }
+}
+
+/** The paths a tool would create or change. */
+function writtenPaths(name, args, moves) {
+  if (name === 'write_file' || name === 'edit_file') return [args.path];
+  if (name === 'move_file') return moves.map(({ destination }) => destination);
+  return name === 'download_media' ? [args.output_dir] : [];
+}
+
+/**
+ * The moves a call plans, plus each path as it is now when it goes through something an
+ * earlier move in the same call puts in place, such as a folder holding a link.
+ */
+function movesToCheck(args, cwd) {
+  const moves = planMoves(args, cwd);
+  const asItIsNow = (target, index) => {
+    const earlier = moves.slice(0, index).findLast(({ destination }) => target.startsWith(destination + path.sep));
+    return earlier ? asItIsNow(earlier.source + target.slice(earlier.destination.length), index - 1) : target;
+  };
+  return moves.flatMap((move, i) => [
+    move,
+    { source: asItIsNow(move.source, i), destination: asItIsNow(move.destination, i) },
+  ]);
+}
+
+function describeUndo({ count }) {
+  const what = count == null ? 'the last move, every file in it' : `${Math.max(1, Math.floor(count) || 1)} recent file move(s)`;
+  return `Undo ${what}, restoring files to their original paths.`;
+}
+
+/** Keys, passwords and files that run by themselves: ask even in Auto mode, and refuse when nobody is there to answer. */
+function gateSensitive(reason, preview, isHeadless) {
+  return isHeadless
+    ? { decision: 'block', reason: `${reason} A scheduled run cannot ask, so it is not allowed.` }
+    : { decision: 'ask', reason, ...(preview ? { preview } : {}) };
+}
+
 /**
  * Evaluate whether a tool call should auto-run, pause for approval, or be blocked.
  */
@@ -836,12 +928,32 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     knowledgeDir = getRuntimePaths().knowledgeDir,
     allowedReadCommands = [],
   } = context;
+  const cwd = context.cwd || os.homedir();
+  const dataDir = path.dirname(skillsDir);
+
+  const moves = name === 'move_file' ? movesToCheck(args, cwd) : [];
+  const files = openedPaths(name, args, moves).filter(Boolean);
+  if (files.length > 0) {
+    const matcher = privatePathMatcher({ cwd, dataDir });
+    const resolved = files.map((file) => expandUserPath(String(file), cwd));
+    if (resolved.some((file) => matcher(file) === 'settings')) {
+      return { decision: 'block', reason: SETTINGS_BLOCK_REASON };
+    }
+    const secret = resolved.find((file) => matcher(file) === 'private');
+    if (secret) return gateSensitive(`This opens a file that can hold keys or passwords: ${secret}.`, '', isHeadless);
+  }
+  const startup = writtenPaths(name, args, moves)
+    .filter(Boolean)
+    .map((file) => expandUserPath(String(file), cwd))
+    .find(runsLater);
+  if (startup) return gateSensitive(`This changes something that runs on its own later, without asking: ${startup}.`, '', isHeadless);
 
   if (ALWAYS_READONLY_TOOLS.has(name)) {
     return { decision: 'allow' };
   }
 
-  // Managed app state (skills, knowledge, timetable): reversible and surfaced in the UI.
+  // Managed app state (skills, knowledge, timetable): reversible and surfaced in the UI. An
+  // unattended audit leaves it alone, or a page it reads could plant lasting instructions.
   if (
     name === 'save_skill' ||
     name === 'save_knowledge' ||
@@ -849,13 +961,54 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
     name === 'add_schedule_item' ||
     name === 'remove_schedule_item'
   ) {
+    return isHeadless && !allowAutoRun
+      ? { decision: 'block', reason: 'Scheduled audit mode does not allow changing skills, knowledge or the timetable.' }
+      : { decision: 'allow' };
+  }
+
+  if (name === 'docker_op' && ['ps', 'logs', 'stats'].includes(args.action || 'ps')) {
+    return { decision: 'allow' };
+  }
+
+  if (name === 'git_op') {
+    const action = args.action || 'status';
+    const reads = ['status', 'diff', 'log'].includes(action) || (action === 'branch' && !args.branch);
+    if (reads && !gitRepoRunsPrograms(expandUserPath(String(args.directory || '.'), cwd))) {
+      return { decision: 'allow' };
+    }
+  }
+
+  if (name === 'sqlite_query') {
+    const database = expandUserPath(String(args.db_path || ''), cwd);
+    if (isLibraryPath(database)) {
+      const reason = `This database can hold messages, browsing history or sign-in cookies: ${database}.`;
+      return gateSensitive(reason, String(args.query || ''), isHeadless);
+    }
+    if (isReadOnlyQuery(args.query)) return { decision: 'allow' };
+    // Dot-commands can run programs and write any file, so this asks in Auto mode too.
+    return gateSensitive('This query can change the database or other files.', String(args.query || ''), isHeadless);
+  }
+
+  // A sub-agent on another service sends it the user's work, whatever the mode.
+  if ((name === 'delegate_task' || name === 'verify_task') && args.provider && args.provider !== context.provider) {
+    return gateSensitive(`This sends the task to another service: ${args.provider}.`, '', isHeadless);
+  }
+
+  // Checking an answer only reads.
+  if (name === 'verify_task' && !isHeadless) {
     return { decision: 'allow' };
   }
 
   if (name === 'run_command') {
-    const classification = classifyCommand(args.command, allowedReadCommands);
-    if (classification.level === 'catastrophic') {
+    const classification = classifyCommand(args.command, allowedReadCommands, {
+      cwd: args.cwd ? expandUserPath(String(args.cwd), cwd) : cwd,
+      dataDir,
+    });
+    if (classification.level === 'catastrophic' || classification.level === 'blocked') {
       return { decision: 'block', reason: classification.reason };
+    }
+    if (classification.level === 'private' || classification.level === 'unclear') {
+      return gateSensitive(classification.reason, String(args.command || ''), isHeadless);
     }
     if (classification.level === 'readonly') {
       return { decision: 'allow' };
@@ -919,38 +1072,48 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   if (name === 'write_file' || name === 'edit_file') {
-    const fileInfo = classifyFileWrite(args.path || '', skillsDir, knowledgeDir);
-    if (fileInfo.autoAllowInAskMode) {
+    const target = expandUserPath(args.path || '', cwd);
+    const fileInfo = classifyFileWrite(target, skillsDir, knowledgeDir);
+    if (fileInfo.autoAllowInAskMode && !isHeadless) {
       return { decision: 'allow' };
     }
     if (isHeadless) {
       return allowAutoRun
         ? { decision: 'allow' }
-        : { decision: 'block', reason: 'Scheduled audit mode does not allow modifying external files.' };
+        : { decision: 'block', reason: 'Scheduled audit mode does not allow modifying files.' };
     }
     return safetyMode === 'auto'
       ? { decision: 'allow' }
-      : { decision: 'ask', reason: `Modify file: ${expandUserPath(args.path || '')}` };
+      : { decision: 'ask', reason: `Modify file: ${target}` };
   }
 
   if (name === 'move_file') {
-    // A move touches both paths: frictionless only when source and destination are app-managed.
-    const sourceInfo = classifyFileWrite(args.source || '', skillsDir, knowledgeDir);
-    const destInfo = classifyFileWrite(args.destination || '', skillsDir, knowledgeDir);
-    if (sourceInfo.autoAllowInAskMode && destInfo.autoAllowInAskMode) {
+    // A move touches both paths: frictionless only when every source and destination is app-managed.
+    const pairs = planMoves(args, cwd);
+    const allManaged = pairs.every(({ source, destination }) => {
+      const sourceInfo = classifyFileWrite(source, skillsDir, knowledgeDir);
+      const destInfo = classifyFileWrite(destination, skillsDir, knowledgeDir);
+      return sourceInfo.autoAllowInAskMode && destInfo.autoAllowInAskMode;
+    });
+    if (allManaged && !isHeadless) {
       return { decision: 'allow' };
     }
     if (isHeadless) {
       return allowAutoRun
         ? { decision: 'allow' }
-        : { decision: 'block', reason: 'Scheduled audit mode does not allow moving external files.' };
+        : { decision: 'block', reason: 'Scheduled audit mode does not allow moving files.' };
     }
-    return safetyMode === 'auto'
-      ? { decision: 'allow' }
-      : {
-          decision: 'ask',
-          reason: `Move file: ${expandUserPath(args.source || '')} -> ${expandUserPath(args.destination || '')}`,
-        };
+    if (safetyMode === 'auto') {
+      return { decision: 'allow' };
+    }
+    const shown = pairs
+      .slice(0, 5)
+      .map(({ source, destination }) => `${source} -> ${destination}`);
+    const suffix = pairs.length > shown.length ? ` (+${pairs.length - shown.length} more)` : '';
+    return {
+      decision: 'ask',
+      reason: pairs.length === 1 ? `Move file: ${shown[0]}` : `Move ${pairs.length} files: ${shown.join('; ')}${suffix}`,
+    };
   }
 
   if (name === 'undo_file_moves') {
@@ -964,51 +1127,63 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
       ? { decision: 'allow' }
       : {
           decision: 'ask',
-          reason: `Undo ${Math.max(1, Number(args.count) || 1)} recent file move(s), restoring files to their original paths.`,
+          reason: describeUndo(args),
         };
   }
 
-  return { decision: 'ask', reason: `Tool "${name}" requires approval.` };
+  if (isHeadless) {
+    return allowAutoRun
+      ? { decision: 'allow' }
+      : { decision: 'block', reason: `Scheduled audit mode does not allow ${name}.` };
+  }
+  return safetyMode === 'auto' ? { decision: 'allow' } : { decision: 'ask', reason: `Tool "${name}" requires approval.` };
 }
 
-export async function generateToolPreview({ name: rawName, args: rawArgs = {} }) {
+/** Describe what an approved call would do. `cwd` is the session's working folder. */
+export async function generateToolPreview({ name: rawName, args: rawArgs = {} }, context = {}) {
+  const cwd = context.cwd || os.homedir();
   const normalized = normalizeToolCall({ name: rawName, arguments: rawArgs });
   const name = normalized.name;
   const args = normalized.arguments;
 
   if (name === 'run_command') return String(args.command || '');
   if (name === 'move_file') {
-    return `Move ${expandUserPath(args.source || '')} -> ${expandUserPath(args.destination || '')}`;
+    return planMoves(args, cwd)
+      .map(({ source, destination, overwrite }) => `Move ${source} -> ${destination}${overwrite ? ' (replacing what is there)' : ''}`)
+      .join('\n');
   }
   if (name === 'undo_file_moves') {
-    return `Undo ${Math.max(1, Number(args.count) || 1)} recent file move(s), restoring files to their original paths.`;
+    return describeUndo(args);
   }
   if (name === 'run_applescript') return String(args.script || '');
   if (name === 'run_shortcut') return `shortcuts run ${String(args.name || '')}`;
   if (name === 'open_url') return String(args.url || '');
   if (name === 'manage_notes') return `Apple Note "${String(args.title || '')}"\n\n${String(args.body || '').slice(0, 500)}`;
   if (name === 'write_file') {
-    const resolved = expandUserPath(args.path || '');
+    const resolved = expandUserPath(args.path || '', cwd);
     let oldContent = '';
     try {
       oldContent = await fs.readFile(resolved, 'utf8');
     } catch {
       oldContent = '';
     }
-    return buildCompactDiff(oldContent, String(args.content ?? ''), resolved);
+    return buildCompactDiff(oldContent, fileText(args.content), resolved);
   }
   if (name === 'edit_file') {
-    const resolved = expandUserPath(args.path || '');
+    const resolved = expandUserPath(args.path || '', cwd);
     try {
-      const oldContent = await fs.readFile(resolved, 'utf8');
-      const nextContent = oldContent.replaceAll(String(args.target || ''), () => String(args.replacement ?? ''));
-      return buildCompactDiff(oldContent, nextContent, resolved);
+      const plan = planEdit(await fs.readFile(resolved), args, resolved);
+      return plan.error || buildCompactDiff(plan.original, plan.updated, resolved);
     } catch {
       return `Edit ${resolved}`;
     }
   }
   return JSON.stringify(args, null, 2);
 }
+
+// How much of a page fetch_url reads, and how much text it passes on.
+const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+const MAX_PAGE_TEXT = 12000;
 
 const FS_ERROR_PHRASES = {
   ENOENT: 'File or folder not found',
@@ -1028,22 +1203,46 @@ function friendlyToolError(err) {
   return phrase ? `${phrase} \u2014 ${detail}` : detail;
 }
 
-export async function executeToolCall({ name: rawName, args: rawArgs = {} }, context = {}) {
+/**
+ * Give every result the `output` text the model and the UI read. Some tools answer with
+ * named fields or an `error` instead; those fields stay as they are.
+ */
+function withOutput(result) {
+  if (!result || typeof result.output === 'string') return result;
+  const { ok, error, ...fields } = result;
+  const output =
+    error ||
+    Object.entries(fields)
+      .map(([key, value]) => {
+        const text = (typeof value === 'string' ? value : JSON.stringify(value) ?? '').trimEnd() || '(none)';
+        return text.includes('\n') ? `${key}:\n${text}` : `${key}: ${text}`;
+      })
+      .join('\n') ||
+    (ok ? 'Done.' : 'The tool failed without saying why.');
+  return { ...result, output };
+}
+
+export async function executeToolCall(call, context = {}) {
+  return withOutput(await runTool(call, context));
+}
+
+async function runTool({ name: rawName, args: rawArgs = {} }, context) {
   const normalized = normalizeToolCall({ name: rawName, arguments: rawArgs });
   const name = normalized.name;
   const args = normalized.arguments;
   const paths = context.paths || getRuntimePaths();
+  const cwd = context.cwd || os.homedir();
 
   try {
     switch (name) {
       case 'list_dir':
-        return await listDir(args, { cwd: context.cwd });
+        return await listDir(args, { cwd });
       case 'read_file':
-        return await readFileTool(args, { cwd: context.cwd });
+        return await readFileTool(args, { cwd });
       case 'read_document':
-        return await readDocumentTool(args, { cwd: context.cwd });
+        return await readDocumentTool(args, { cwd });
       case 'write_file': {
-        const result = await writeFileTool(args, { cwd: context.cwd });
+        const result = await writeFileTool(args, { cwd });
         if (result.ok) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);
@@ -1051,7 +1250,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return result;
       }
       case 'edit_file': {
-        const result = await editFileTool(args, { cwd: context.cwd });
+        const result = await editFileTool(args, { cwd });
         if (result.ok) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);
@@ -1059,14 +1258,12 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         return result;
       }
       case 'move_file': {
-        const result = await moveFileTool(args, { cwd: context.cwd });
+        const result = await moveFileTool(args, { cwd, keepReplaced: (file) => keepReplacedFile(paths, file) });
         const movedList =
-          result.moved || (result.ok ? [{ from: result.from, to: result.to, createdDirs: result.createdDirs }] : []);
+          result.moved || (result.ok ? [result] : []);
         // One opId per move_file call so a batch of moves undoes as a single unit.
         const moveOpId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-        for (const m of movedList) {
-          await recordFileMove(paths, { from: m.from, to: m.to, createdDirs: m.createdDirs, opId: moveOpId });
-        }
+        await recordFileMoves(paths, movedList.map((m) => ({ ...m, opId: moveOpId })));
         if (movedList.length > 0) {
           invalidateSkillsCache(paths.skillsDir);
           invalidateKnowledgeCache(paths.knowledgeDir);
@@ -1082,17 +1279,20 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
           lines.push('No file moves to undo.');
         } else {
           lines.push(`Undid ${undone.length} move${undone.length === 1 ? '' : 's'}.`);
-          for (const u of undone) lines.push(`  restored ${u.from} <- ${u.to}`);
+          for (const u of undone) lines.push(`  restored ${u.from} <- ${u.to}${u.note ? ` (${u.note})` : ''}`);
           for (const s of skipped) lines.push(`  skipped ${s.to}: ${s.reason}`);
         }
         return { ok: true, output: lines.join('\n') };
       }
       case 'search_files':
-        return await searchFilesTool(args, { cwd: context.cwd });
+        return await searchFilesTool(args, {
+          cwd,
+          privateKind: privatePathMatcher({ dataDir: paths.root }),
+        });
       case 'run_command': {
         const result = await runCommandTool({
           ...args,
-          cwd: args.cwd || context.cwd,
+          cwd: args.cwd ? expandUserPath(String(args.cwd), cwd) : cwd,
           onStdout: context.onStdout,
           onStderr: context.onStderr,
           abortSignal: context.abortSignal,
@@ -1121,7 +1321,7 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'set_reminder':
         return await setReminderTool(args);
       case 'spotlight_search':
-        return await spotlightSearchTool(args);
+        return await spotlightSearchTool(args, { cwd });
       case 'take_screenshot':
         return await takeScreenshotTool(args);
       case 'manage_notes':
@@ -1129,19 +1329,25 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'open_url':
         return await openUrlTool(args);
       case 'git_op':
-        return await gitTool(args, { cwd: context.cwd });
+        return await gitTool(args, { cwd });
       case 'sqlite_query':
-        return await sqliteTool(args, { cwd: context.cwd });
+        return await sqliteTool(args, { cwd });
       case 'docker_op':
         return await dockerTool(args);
       case 'delegate_task':
         return await delegateTaskTool(args, context);
+      case 'verify_task':
+        return await verifyTaskTool(args, context);
       case 'search_web':
         return await searchWebTool(args, { fetchFn: context.fetchFn || globalThis.fetch });
       case 'inspect_media':
-        return await inspectMediaTool(args, { cwd: context.cwd });
-      case 'download_media':
-        return await downloadMediaTool(args, { cwd: context.cwd });
+        return await inspectMediaTool(args, { cwd });
+      case 'download_media': {
+        // yt-dlp does its own fetching, so the address is checked before it starts.
+        const url = assertPublicHttpUrl(args.url);
+        await assertHostResolvesPublic(url.hostname, { lookup: context.lookup });
+        return await downloadMediaTool(args, { cwd });
+      }
       case 'system_stats': {
         const metrics = await collectSystemMetrics();
         if (args.include_processes === false) metrics.processes = [];
@@ -1248,33 +1454,8 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
         if (!mistake || !fix) {
           return { ok: false, output: 'Both "mistake" and "fix" are required for self_improve.' };
         }
-        const existing = await readKnowledge(LEARNED_FIXES_DOC, paths);
-        const prevLines = existing?.content
-          ? existing.content
-              .split('\n')
-              .map((l) => l.trim())
-              .filter((l) => l.startsWith('- '))
-          : [];
-        const newRule = `- **Avoid**: ${mistake} -> **Fix**: ${fix}`;
-        if (!prevLines.some((l) => l.toLowerCase() === newRule.toLowerCase())) {
-          prevLines.push(newRule);
-        }
-        const body = [
-          '# Autonomous Self-Learned Mistake Prevention Rules',
-          '',
-          'Automatically programmed from past tool errors, command recoveries, and output struggles:',
-          '',
-          ...prevLines.slice(-25),
-        ].join('\n');
-        await saveKnowledge(
-          {
-            name: LEARNED_FIXES_DOC,
-            title: 'Self-Learned Mistake Prevention & Recovery Rules',
-            tags: ['self-improvement', 'mistakes', 'auto-learned'],
-            content: body,
-          },
-          paths
-        );
+        const rule = redactSecrets(`**Avoid**: ${mistake} -> **Fix**: ${fix}`).replace(/\s+/g, ' ');
+        await addLearnedRules([rule], paths);
         let skillMsg = '';
         if (args.skill_name && args.skill_content) {
           const slug = String(args.skill_name)
@@ -1301,21 +1482,22 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
       case 'fetch_url': {
         const res = await safePublicFetch(String(args.url || ''), {
           fetchFn: context.fetchFn || globalThis.fetch,
+          lookup: context.lookup,
           timeoutMs: 12000,
         });
         if (!res.ok) {
           return { ok: false, output: `HTTP ${res.status} fetching ${args.url}` };
         }
-        const raw = await res.text();
-        const cleaned = raw
-          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-          .replace(/<[^>]+>/g, ' ')
+        // Capped so a model-reachable URL cannot stream an unbounded body into memory
+        // just to have all but 12 KB of it discarded.
+        const raw = await readCappedText(res, MAX_PAGE_BYTES, 'Page', { truncate: true });
+        const text = pageText(raw)
           .replace(/[ \t]+/g, ' ')
           .replace(/\n{3,}/g, '\n\n')
-          .trim()
-          .slice(0, 12000);
-        return { ok: true, output: cleaned || '(empty response)' };
+          .trim();
+        const isCut = text.length > MAX_PAGE_TEXT || Buffer.byteLength(raw) > MAX_PAGE_BYTES - 4;
+        const note = isCut ? '\n\n(This is only the start of the page. The rest was left out.)' : '';
+        return { ok: true, output: `${text.slice(0, MAX_PAGE_TEXT) || '(empty response)'}${note}` };
       }
       case 'list_knowledge': {
         const docs = await listKnowledge(paths);
@@ -1340,6 +1522,22 @@ export async function executeToolCall({ name: rawName, args: rawArgs = {} }, con
           : { ok: false, output: `Knowledge doc "${args.name}" not found.` };
       }
       case 'save_knowledge': {
+        if (isMemoryName(args.name)) {
+          const { added, removed, tooMany } = await updateMemory(args, paths);
+          if (tooMany) {
+            return { ok: false, output: `"${args.remove}" matches ${tooMany} saved lines. Use more words from the one line to remove.` };
+          }
+          if (!added.length && !removed.length) {
+            return args.remove
+              ? { ok: false, output: `Nothing in memory matches "${args.remove}".` }
+              : { ok: true, output: 'Already remembered; nothing to add.' };
+          }
+          const parts = [
+            added.length ? `Remembered: ${added.join('; ')}` : '',
+            removed.length ? `Forgot: ${removed.join('; ')}` : '',
+          ];
+          return { ok: true, output: parts.filter(Boolean).join('\n') };
+        }
         const saved = await saveKnowledge(args, paths);
         return { ok: true, output: `Saved knowledge doc "${saved.name}" to ${saved.path}` };
       }

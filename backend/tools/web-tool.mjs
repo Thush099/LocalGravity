@@ -1,5 +1,35 @@
 import { safePublicFetch } from '../net-guard.mjs';
 
+/**
+ * The text of a page without its tags, scripts and styles. It goes through the page once and
+ * stops looking for an end that is not there, so no page can make it slow.
+ */
+export function pageText(html) {
+  const text = [];
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf('<', at);
+    if (open === -1) break;
+    text.push(html.slice(at, open));
+    // `3 < 4` is text. A tag starts with a letter, or one of `/`, `!` and `?`.
+    if (!/[a-z/!?]/i.test(html[open + 1] ?? '')) {
+      text.push('<');
+      at = open + 1;
+      continue;
+    }
+    const hidden = /^<(script|style)(?![\w-])/i.exec(html.slice(open, open + 8))?.[1];
+    const close = hidden && new RegExp(`</${hidden}(?![\\w-])`, 'gi');
+    if (close) close.lastIndex = open;
+    // Like a browser, treat everything after an unclosed script as script.
+    const from = close ? close.exec(html)?.index ?? -1 : open;
+    const end = from === -1 ? -1 : html.indexOf('>', from);
+    text.push(' ');
+    at = end === -1 ? html.length : end + 1;
+  }
+  text.push(html.slice(at));
+  return text.join('');
+}
+
 const DEFAULT_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   Accept: 'text/html,application/xhtml+xml',

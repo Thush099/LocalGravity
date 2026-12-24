@@ -7,6 +7,7 @@ import {
   extractFallbackToolCalls,
   extractInlineThinking,
   readResponseLines,
+  refuseCutOffCall,
   safeParseArguments,
 } from './tool-parser.mjs';
 
@@ -47,12 +48,22 @@ function isLocalHttpUrl(urlStr) {
   }
 }
 
+function abortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
 /**
  * Stream a local HTTP POST via node:http with zero idle/header timeouts so heavy local model
  * prefill and deep thinking never trigger undici's 300-second `TypeError: terminated` abort.
  */
 function postLocalHttpStream(urlStr, bodyStr, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
     const parsed = new URL(urlStr);
     const payloadBuf = Buffer.from(bodyStr, 'utf8');
     let settled = false;
@@ -113,20 +124,12 @@ function postLocalHttpStream(urlStr, bodyStr, signal) {
     });
 
     const onAbort = () => {
-      const abortErr = new Error('The operation was aborted.');
-      abortErr.name = 'AbortError';
-      req.destroy(abortErr);
+      req.destroy(abortError());
     };
     const cleanupAbort = () => {
       signal?.removeEventListener('abort', onAbort);
     };
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     req.on('error', (err) => {
       cleanupAbort();
@@ -156,6 +159,8 @@ function isTransientDisconnectError(err) {
   );
 }
 
+const lastAnswers = new Map();
+
 export async function checkOllamaHealth(baseUrl = DEFAULT_OLLAMA_URL) {
   try {
     const res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(2500) });
@@ -169,8 +174,13 @@ export async function checkOllamaHealth(baseUrl = DEFAULT_OLLAMA_URL) {
       parameterSize: m.details?.parameter_size || '',
     }));
     const runningModels = await listRunningOllamaModels(baseUrl);
-    return { running: true, models, runningModels };
-  } catch {
+    const answer = { running: true, models, runningModels };
+    lastAnswers.set(baseUrl, answer);
+    return answer;
+  } catch (err) {
+    // Busy is not stopped: a closed port refuses at once, while an overloaded Mac answers late.
+    if (err?.name === 'TimeoutError' && lastAnswers.has(baseUrl)) return lastAnswers.get(baseUrl);
+    lastAnswers.delete(baseUrl);
     return { running: false, models: [], runningModels: [] };
   }
 }
@@ -320,16 +330,17 @@ export async function ensureOllamaRunning(baseUrl = DEFAULT_OLLAMA_URL, options 
   throw new Error('Ollama is installed but did not start responding on 127.0.0.1:11434.');
 }
 
-export async function pullOllamaModel(name, onProgress, baseUrl = DEFAULT_OLLAMA_URL) {
+export async function pullOllamaModel(name, onProgress, baseUrl = DEFAULT_OLLAMA_URL, { signal } = {}) {
   const endpoint = `${baseUrl}/api/pull`;
   const bodyStr = JSON.stringify({ name, stream: true });
   const res =
     globalThis.fetch === NATIVE_FETCH && isLocalHttpUrl(endpoint)
-      ? await postLocalHttpStream(endpoint, bodyStr)
+      ? await postLocalHttpStream(endpoint, bodyStr, signal)
       : await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: bodyStr,
+          signal,
         });
   if (!res.ok) {
     const errText = await res.text();
@@ -488,6 +499,7 @@ export async function streamOllamaChat({
   const nativeCalls = [];
   let usage = {};
   let emittedAny = false;
+  let truncated = false;
 
   const consumeStream = async (res) => {
     await readResponseLines(res, (line) => {
@@ -523,6 +535,7 @@ export async function streamOllamaChat({
         }
       }
       if (chunk.done) {
+        truncated = chunk.done_reason === 'length';
         usage = {
           promptTokens: chunk.prompt_eval_count || 0,
           completionTokens: chunk.eval_count || 0,
@@ -554,7 +567,7 @@ export async function streamOllamaChat({
   }
 
   // Extract inline <think>...</think> if model emitted thinking tags inside content
-  if (/<think>/i.test(content)) {
+  if (/<\/?think>/i.test(content)) {
     const inline = extractInlineThinking(content);
     content = inline.cleanedText;
     if (inline.thinkingText) {
@@ -563,15 +576,16 @@ export async function streamOllamaChat({
   }
 
   if (nativeCalls.length > 0) {
-    return { content, thinking: thinkingText, toolCalls: nativeCalls, usage, resolvedModel: activeModel };
+    return { content, thinking: thinkingText, toolCalls: nativeCalls, usage, truncated, resolvedModel: activeModel };
   }
 
-  const fallback = extractFallbackToolCalls(content);
+  const fallback = extractFallbackToolCalls(content, tools);
   return {
     content: fallback.toolCalls.length > 0 ? fallback.cleanedText : content,
     thinking: thinkingText,
-    toolCalls: fallback.toolCalls,
+    toolCalls: refuseCutOffCall(fallback.toolCalls, truncated),
     usage,
+    truncated,
     resolvedModel: activeModel,
   };
 }

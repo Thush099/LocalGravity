@@ -13,7 +13,7 @@ import {
   searchKnowledge,
   deleteKnowledge,
 } from '../backend/knowledge-engine.mjs';
-import { perAppUsage } from '../backend/network-monitor.mjs';
+import { emptyState, perAppUsage } from '../backend/network-monitor.mjs';
 import { renderMarkdown } from '../ui/lib/markdown.js';
 import { perfSummary } from '../ui/lib/performance.js';
 
@@ -190,6 +190,69 @@ test('perAppUsage coalesces concurrent calls onto a single nettop execution', as
   assert.equal(a.ok, true);
   assert.equal(a.apps[0].name, 'Safari');
   assert.deepEqual(b.apps, a.apps);
+});
+
+test('perAppUsage keeps different executors on separate in-flight runs', async () => {
+  let releaseSlow;
+  const slowGate = new Promise((resolve) => { releaseSlow = resolve; });
+  let slowCalls = 0;
+  let fastCalls = 0;
+  const slowExec = async (cmd) => {
+    if (cmd === 'nettop') slowCalls += 1;
+    await slowGate;
+    return cmd === 'nettop'
+      ? { stdout: ',bytes_in,bytes_out,\nSafari.123,1,1,\n' }
+      : { stdout: '  123 /Applications/Safari.app/Contents/MacOS/Safari\n' };
+  };
+  const fastExec = async (cmd) => {
+    if (cmd === 'nettop') fastCalls += 1;
+    return cmd === 'nettop'
+      ? { stdout: ',bytes_in,bytes_out,\nChrome.456,2,2,\n' }
+      : { stdout: '  456 /Applications/Chrome.app/Contents/MacOS/Chrome\n' };
+  };
+
+  const slow = perAppUsage({ limit: 5, execFileFn: slowExec, bypassCache: true });
+  const fast = perAppUsage({ limit: 5, execFileFn: fastExec, bypassCache: true });
+  assert.equal(fastCalls, 1, 'a different executor is not swallowed by the slow run');
+
+  releaseSlow();
+  const [slowResult, fastResult] = await Promise.all([slow, fast]);
+  assert.equal(slowCalls, 1);
+  assert.equal(slowResult.apps[0].name, 'Safari');
+  assert.equal(fastResult.apps[0].name, 'Chrome');
+});
+
+test('a cached briefing carries the current network totals, not the ones saved with it', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-brief-network-'));
+  const paths = getRuntimePaths(tmpHome);
+  const authToken = 'brief-network-token';
+  const srv = createAgentServer({ authToken, paths });
+  try {
+    await fs.writeFile(path.join(tmpHome, 'briefing-cache.json'), JSON.stringify({
+      savedAt: Date.now(),
+      briefing: { news: [], network: { topApps: [], sinceBootBytes: 77, monthBytes: 124e9, todayBytes: 5e9, month: '2020-01', history: {} } },
+    }));
+    const usage = { ...emptyState(), countedSince: 123, monthTotal: 1000, dayTotal: 200, apps: { Safari: 300 }, history: { '2026-01-01': 1 } };
+    await fs.writeFile(path.join(tmpHome, 'network-usage.json'), JSON.stringify(usage));
+
+    const { port } = await srv.start();
+    const res = await fetch(`http://127.0.0.1:${port}/api/briefing`, { headers: { 'X-Auth-Token': authToken } });
+    assert.deepEqual((await res.json()).briefing.network, {
+      topApps: [],
+      sinceBootBytes: 77,
+      month: usage.month,
+      monthBytes: 1000,
+      tracedBytes: 300,
+      untracedBytes: 700,
+      countedSince: 123,
+      todayBytes: 200,
+      monthApps: [{ name: 'Safari', total: 300 }],
+      history: { '2026-01-01': 1 },
+    });
+  } finally {
+    await srv.stop();
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
 });
 
 test('Smart Assist API computes live suggestions and persists dismissals', async () => {

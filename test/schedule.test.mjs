@@ -96,6 +96,37 @@ test('activeEntryAt finds the entry covering the current moment', () => {
   assert.equal(activeEntryAt(entries, new Date(2024, 0, 3, 10, 0)), null);
 });
 
+test('entriesForDate keeps overnight weekly and one-off blocks active after midnight', () => {
+  const wednesday = new Date(2024, 0, 3, 23, 30);
+  const thursday = new Date(2024, 0, 4, 0, 15);
+  const entries = [
+    { id: 'weekly-late', title: 'Night shift', time: '23:30', days: [3], durationMin: 120, enabled: true },
+    { id: 'one-off-late', title: 'Overnight event', time: '23:45', date: '2024-01-03', days: [], durationMin: 60, enabled: true },
+  ];
+
+  assert.deepEqual(entriesForDate(entries, thursday).map((entry) => [entry.id, entry.startMinutes]), [
+    ['weekly-late', -30],
+    ['one-off-late', -15],
+  ]);
+  assert.equal(activeEntryAt(entries, thursday)?.id, 'weekly-late');
+  assert.equal(activeEntryAt(entries, new Date(2024, 0, 4, 1, 30)), null, 'blocks end at their exact duration');
+  assert.deepEqual(entriesForDate(entries, wednesday).map((entry) => entry.id), ['weekly-late', 'one-off-late']);
+});
+
+test('concurrent schedule additions preserve both entries', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-sch-concurrent-'));
+  const paths = getRuntimePaths(home);
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+
+  const results = await Promise.all([
+    upsertScheduleEntry({ title: 'Concurrent A', time: '09:00', days: [1] }, paths),
+    upsertScheduleEntry({ title: 'Concurrent B', time: '10:00', days: [1] }, paths),
+  ]);
+
+  assert.ok(results.every((result) => result.ok));
+  assert.deepEqual((await loadSchedule(paths)).map((entry) => entry.title).sort(), ['Concurrent A', 'Concurrent B']);
+});
+
 test('schedule CRUD persists through the app runtime directory', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-schedule-'));
   const paths = getRuntimePaths(home);
