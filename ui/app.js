@@ -2505,6 +2505,9 @@ async function sendPrompt(overridePayload = null) {
 
   if (!text && attachPaths.length === 0) return;
 
+  // Speaking up stops the reading; a queued message starting by itself does not.
+  if (state.speaking && !overridePayload?.sessionId) stopSpeakAudio();
+
   // A queued message carries its own chat. That chat need not be the one on screen, so it is
   // never swapped in: the user may be reading, or typing, somewhere else.
   let session = state.activeSession;
