@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { runInstantAction } from '../actions.mjs';
-import { ensureKnowledgeSeeded, listKnowledge, readKnowledge, recallKnowledge } from '../knowledge-engine.mjs';
+import { ensureKnowledgeSeeded, listKnowledge, olderMemories, readKnowledge, recallKnowledge } from '../knowledge-engine.mjs';
 import { streamAnthropicChat } from '../providers/anthropic.mjs';
 import { DEFAULT_OLLAMA_URL, streamOllamaChat } from '../providers/ollama.mjs';
 import { CLOUD_CONTEXT_WINDOW, CLOUD_PRESETS, streamOpenAIChat } from '../providers/openai-compat.mjs';
@@ -11,7 +11,7 @@ import { getRepoPath, getRuntimePaths } from '../state/paths.mjs';
 import { saveConfig, saveSession } from '../state/storage.mjs';
 import { executeToolCall, evaluateToolSafety, generateToolPreview, TOOL_DEFINITIONS } from '../tools/registry.mjs';
 import { compactConversation, estimateMessagesTokens, estimateToolsTokens, fitMessagesToBudget } from './compactor.mjs';
-import { buildSystemPrompt, buildTurnContext, SKILL_STEPS_CHARS } from './prompt.mjs';
+import { buildSystemPrompt, buildTurnContext, memoryChars, SKILL_STEPS_CHARS } from './prompt.mjs';
 import { selectRelevantSkills } from './skill-match.mjs';
 import { compactToolDefinitions, OWN_SOURCE_RE, selectToolsForTurn } from './tool-selector.mjs';
 import { answerDirectSystemStatus, answerDirectWeather, answerDirectLargeFiles } from './direct-status.mjs';
@@ -435,6 +435,7 @@ export async function runAgentTurn({
     skill: taughtSkill && { slug: bestSkill.slug, content: taughtSkill.content },
     helper: isLocalOllama && !taughtSkill && selectedTools.length > 0 ? bestSkill : null,
     fact,
+    memories: olderMemories(fullUserText, memoryDoc?.content, memoryChars(isLocalOllama)),
   });
   const turnUserMessage = session.messages.findLast((message) => message.role === 'user');
   if (taughtSkill) {
@@ -472,12 +473,12 @@ export async function runAgentTurn({
 
   const prepareMessages = (sessionMessages, toolTokens) => {
     const modelMessages = buildModelMessages(systemPrompt, sessionMessages, provider);
-    // Cloud models have far larger windows than the local setting describes.
-    if (!isLocalOllama) return modelMessages;
     if (turnContext) {
       const at = modelMessages.indexOf(turnUserMessage);
       if (at !== -1) modelMessages[at] = { ...turnUserMessage, content: `${turnUserMessage.content}\n\n${turnContext}` };
     }
+    // Cloud models have far larger windows than the local setting describes.
+    if (!isLocalOllama) return modelMessages;
     const fitted = fitMessagesToBudget(modelMessages, numCtx - toolTokens - replyRoom);
     if (fitted.trimmedUser && !warnedAboutLongMessage) {
       warnedAboutLongMessage = true;

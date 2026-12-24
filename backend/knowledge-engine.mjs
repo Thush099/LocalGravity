@@ -235,15 +235,19 @@ export async function updateMemory({ content = '', remove = '' }, paths = getRun
   });
 }
 
-/** The part of MEMORY worth sending to a model: what was saved, newest kept when space is short. */
-export function memoryExcerpt(content, maxChars) {
-  const lines = String(content || '')
+/** What was saved in MEMORY, without its headings and starter sentence. */
+function memoryLines(content) {
+  return String(content || '')
     .split('\n')
     .map((line) => line.trimEnd())
     .filter((line) => line.trim() && !/^\s*#/.test(line) && !line.startsWith('Record stable preferences, machine conventions'));
+}
+
+/** The part of MEMORY worth sending to a model: what was saved, newest kept when space is short. */
+export function memoryExcerpt(content, maxChars) {
   const kept = [];
   let used = 0;
-  for (const line of lines.reverse()) {
+  for (const line of memoryLines(content).reverse()) {
     const text = kept.length ? line : line.slice(0, maxChars);
     if (used + text.length + 1 > maxChars + 1) break;
     kept.unshift(text);
@@ -297,6 +301,33 @@ export async function recallKnowledge(message, paths = getRuntimePaths()) {
     }
   }
   return best;
+}
+
+const MAX_OLDER_MEMORIES = 3;
+
+/**
+ * Memories the excerpt had no room for that bear on a message. They must share a telling word,
+ * one that few memories have: "sister" brings its line back, a word sixty lines use does not.
+ */
+export function olderMemories(message, content, maxChars) {
+  const lines = memoryLines(content);
+  const shown = memoryExcerpt(content, maxChars).split('\n').length;
+  if (lines.length <= shown) return '';
+  const said = keywords(message);
+  if (said.length > 40) return '';
+  const memories = lines.map((text, at) => ({ text, at, words: keywords(text) }));
+  const telling = said.filter((word) => {
+    const uses = memories.filter(({ words }) => hasWord(words, word)).length;
+    return uses > 0 && uses <= MAX_OLDER_MEMORIES;
+  });
+  return memories
+    .slice(0, -shown)
+    .map((memory) => ({ ...memory, score: telling.filter((word) => hasWord(memory.words, word)).length }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score || b.at - a.at)
+    .slice(0, MAX_OLDER_MEMORIES)
+    .map(({ text }) => text.slice(0, PASSAGE_CHARS))
+    .join('\n');
 }
 
 export async function deleteKnowledge(name, paths = getRuntimePaths()) {
