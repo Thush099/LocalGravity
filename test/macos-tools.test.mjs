@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   copyToClipboardTool,
   pasteFromClipboardTool,
@@ -12,6 +17,7 @@ import {
   buildReminderInvocation,
   appendBoundedOutput,
   reminderShouldSchedule,
+  restoreReminders,
 } from '../backend/tools/macos-tool.mjs';
 import { evaluateToolSafety } from '../backend/tools/registry.mjs';
 
@@ -57,17 +63,73 @@ test('subprocess output capture is bounded per stream', () => {
   assert.equal(appendBoundedOutput(next, 'ignored').length, 64 * 1024);
 });
 
-test('reminder messages are passed as positional arguments, never interpolated into shell source', () => {
-  const attack = 'hello $(touch /tmp/pwned) `whoami`; echo $HOME';
-  const invocation = buildReminderInvocation(60, attack);
+test('reminder text reaches the notification untouched and is never run by the shell', async (t) => {
+  const { dir, notifier, shown } = await reminderHome(t);
+  const attack = `hello $(touch ${dir}/pwned) \`touch ${dir}/pwned\`; echo "$HOME"`;
+  const { bin, args } = buildReminderInvocation({ dueAt: Date.now(), script: attack, file: path.join(dir, 'none.json'), notifier });
+  await promisify(execFile)(bin, args);
+  assert.deepEqual(await shown(), [attack]);
+  await assert.rejects(fs.access(path.join(dir, 'pwned')));
+});
 
-  assert.equal(invocation.bin, '/bin/zsh');
-  assert.equal(invocation.args[0], '-c');
-  assert.equal(invocation.args[1], 'sleep "$1"; exec /usr/bin/osascript -e "$2"');
-  assert.equal(invocation.args[2], 'localgravity-reminder');
-  assert.equal(invocation.args[3], '60');
-  assert.equal(invocation.args[4], attack);
-  assert.ok(!invocation.args[1].includes('/tmp/pwned'));
+/** A throwaway home, and a stand-in for osascript that writes down what it was asked to show. */
+async function reminderHome(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lg-remind-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const notifier = path.join(dir, 'notifier');
+  await fs.writeFile(notifier, '#!/bin/sh\nprintf \'%s\\n\' "$2" >> "$(dirname "$0")/shown.txt"\n', { mode: 0o755 });
+  const paths = { root: path.join(dir, 'a home') };
+  const folder = path.join(paths.root, 'reminders');
+  const home = {
+    dir,
+    notifier,
+    paths,
+    options: { paths, notifier },
+    saved: async () => (await fs.readdir(folder).catch(() => [])).filter((name) => name.endsWith('.json')),
+    shown: async () => (await fs.readFile(path.join(dir, 'shown.txt'), 'utf8').catch(() => '')).split('\n').filter(Boolean),
+    save: async (name, content) => {
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(path.join(folder, `${name}.json`), typeof content === 'string' ? content : JSON.stringify(content));
+    },
+    settled: async (count) => {
+      for (let i = 0; i < 100 && ((await home.shown()).length < count || (await home.saved()).length > 0); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return home.shown();
+    },
+  };
+  return home;
+}
+
+test('a reminder is kept on disk until it has been shown', async (t) => {
+  const home = await reminderHome(t);
+  const result = await setReminderTool({ seconds: 1, message: 'Call "Ana"' }, home.options);
+  assert.equal(result.ok, true);
+  assert.equal((await home.saved()).length, 1);
+  assert.deepEqual(await home.settled(1), ['display notification "Call \\"Ana\\"" with title "LocalGravity Reminder"']);
+  assert.deepEqual(await home.saved(), []);
+});
+
+test('after a restart, a lost reminder is started again and a missed one is shown', async (t) => {
+  const home = await reminderHome(t);
+  await home.save('soon', { dueAt: new Date(Date.now() + 1000).toISOString(), message: 'Take the bread out' });
+  await home.save('missed', { dueAt: new Date(Date.now() - 3 * 3600_000).toISOString(), message: 'Call the bank' });
+  await home.save('damaged', '{"dueAt":');
+  assert.equal(await restoreReminders(home.options), 2);
+  await fs.rm(path.join(home.paths.root, 'reminders', 'damaged.json'));
+  const shown = await home.settled(2);
+  assert.match(shown[0], /Call the bank \(due .+\)" with title "Missed reminder"/);
+  assert.match(shown[1], /"Take the bread out" with title "LocalGravity Reminder"/);
+  assert.equal(shown.length, 2);
+});
+
+test('a reminder whose timer is still running is not started twice', async (t) => {
+  const home = await reminderHome(t);
+  await setReminderTool({ seconds: 2, message: 'Only once' }, home.options);
+  assert.equal(await restoreReminders(home.options), 0);
+  await home.settled(1);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal((await home.shown()).length, 1);
 });
 
 test('harmless macOS actions are allowed interactively but gated in headless audit mode', () => {
@@ -112,6 +174,7 @@ test('the notification kill switch prevents real reminders and alerts', async ()
   assert.equal(reminder.ok, true);
   assert.match(reminder.output, /disabled/);
   const alert = await showNotificationTool({ message: 'should not fire' });
+  assert.equal(await restoreReminders(), 0);
   delete process.env.LOCALGRAVITY_DISABLE_NOTIFICATIONS;
   assert.equal(alert.ok, true);
   assert.match(alert.output, /disabled/);

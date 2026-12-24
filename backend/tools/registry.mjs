@@ -1319,7 +1319,7 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
       case 'run_shortcut':
         return await runShortcutTool(args);
       case 'set_reminder':
-        return await setReminderTool(args);
+        return await setReminderTool(args, { paths });
       case 'spotlight_search':
         return await spotlightSearchTool(args, { cwd });
       case 'take_screenshot':

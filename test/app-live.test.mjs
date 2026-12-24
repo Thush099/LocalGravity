@@ -121,6 +121,38 @@ test('"Stop reading" shows only on the message being read, in its own chat', asy
   }
 });
 
+test('sending a message stops the reply being read aloud', async () => {
+  const messages = [{ role: 'user', content: 'u' }, { role: 'assistant', content: 'reply' }];
+  const app = await loadApp({ sessions: [{ id: 'A', messages }] });
+  const send = (text) => {
+    app.$('#prompt-input').value = text;
+    return app.sendPrompt();
+  };
+  try {
+    await app.openSession('A');
+    await app.clickIn('#chat-messages', '.speak-reply-btn', { idx: '1' });
+    const first = send('next question');
+    await until(() => app.runs[0], 'the run');
+    assert.deepEqual(app.urls(/speak/), ['POST /api/chat/speak', 'POST /api/chat/speak/stop']);
+    assert.doesNotMatch(app.$('#chat-messages').innerHTML, /Stop reading/);
+
+    // A follow-up that has to wait its turn is still the user speaking up.
+    await app.clickIn('#chat-messages', '.speak-reply-btn', { idx: '1' });
+    await send('and another');
+    assert.equal(app.urls(/speak\/stop/).length, 2);
+
+    // When that follow-up starts by itself, it leaves whatever is being read alone.
+    await app.clickIn('#chat-messages', '.speak-reply-btn', { idx: '1' });
+    app.runs[0].end();
+    await until(() => app.runs[1], 'the queued run');
+    assert.equal(app.urls(/speak\/stop/).length, 2);
+    app.runs[1].end();
+    await first;
+  } finally {
+    await app.close();
+  }
+});
+
 test('the dashboard leaves panels alone when nothing in them changed', async () => {
   const app = await loadApp();
   const metrics = (freeBytes) => ({

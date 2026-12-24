@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { getRuntimePaths } from '../state/paths.mjs';
+import { atomicWriteJson, readJsonSafe } from '../state/storage.mjs';
 import { expandUserPath } from './safety.mjs';
 
 const MAX_CLIPBOARD_CHARS = 200000;
@@ -161,15 +163,49 @@ export async function runShortcutTool({ name, input }) {
   };
 }
 
-/**
- * Schedule a one-shot macOS notification reminder after N seconds. Runs as a detached
- * background process so it fires even after this tool call returns.
- */
-export function buildReminderInvocation(seconds, message) {
+// Waits for a clock time, not a number of seconds, because a sleeping Mac pauses `sleep`. The
+// reminder's file goes only once it has been shown, so a restart cannot lose it.
+const REMINDER_SCRIPT =
+  'zmodload zsh/datetime; while (( (left = $1 - EPOCHSECONDS) > 0 )); do sleep $(( left < 30 ? left : 30 )); done; "$4" -e "$2" && rm -f -- "$3"';
+
+export function buildReminderInvocation({ dueAt, script, file, notifier = '/usr/bin/osascript' }) {
   return {
     bin: '/bin/zsh',
-    args: ['-c', 'sleep "$1"; exec /usr/bin/osascript -e "$2"', 'localgravity-reminder', String(seconds), String(message)],
+    args: ['-c', REMINDER_SCRIPT, 'localgravity-reminder', String(Math.ceil(dueAt / 1000)), script, file, notifier],
   };
+}
+
+/** Start a reminder's timer as a detached process, so it fires even if the app is closed. */
+function startReminder({ dueAt, message, file, notifier }) {
+  const missed = Date.now() - dueAt > 60_000;
+  const when = new Date(dueAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const text = escapeAppleScriptString(missed ? `${message} (due ${when})` : message);
+  const script = `display notification "${text}" with title "${missed ? 'Missed reminder' : 'LocalGravity Reminder'}"`;
+  const { bin, args } = buildReminderInvocation({ dueAt, script, file, notifier });
+  spawn('nohup', [bin, ...args], { detached: true, stdio: 'ignore' }).unref();
+}
+
+/**
+ * Restarting the Mac ends every reminder's timer but leaves its file. Start those timers again;
+ * one whose time has passed is shown at once as missed. Returns how many were started.
+ */
+export async function restoreReminders({ paths = getRuntimePaths(), notifier } = {}) {
+  if (process.env.LOCALGRAVITY_DISABLE_NOTIFICATIONS === '1') return 0;
+  const folder = path.join(paths.root, 'reminders');
+  const names = (await fs.readdir(folder).catch(() => [])).filter((name) => /^[a-z0-9-]+\.json$/i.test(name));
+  let started = 0;
+  for (const name of names) {
+    const file = path.join(folder, name);
+    // pgrep exits with 1 only when it looked and no timer has this file.
+    if ((await runBinary('pgrep', ['-f', name])).code !== 1) continue;
+    // Read last: a reminder shown a moment ago has already removed its file.
+    const saved = await readJsonSafe(file, null);
+    const dueAt = Date.parse(saved?.dueAt);
+    if (!Number.isFinite(dueAt)) continue;
+    startReminder({ dueAt, message: String(saved.message ?? ''), file, notifier });
+    started += 1;
+  }
+  return started;
 }
 
 // A reminder is a fire-and-forget detached process, so nothing stops a caller
@@ -192,7 +228,7 @@ export function _resetReminderRegistry() {
   pendingReminders = new Map();
 }
 
-export async function setReminderTool({ seconds, message }) {
+export async function setReminderTool({ seconds, message }, { paths = getRuntimePaths(), notifier } = {}) {
   const raw = Number(seconds);
   if (!Number.isFinite(raw) || raw <= 0) {
     return { ok: false, output: 'Reminder delay must be a positive number of seconds.' };
@@ -213,18 +249,15 @@ export async function setReminderTool({ seconds, message }) {
         : `Too many reminders are already pending (maximum ${MAX_PENDING_REMINDERS}).`,
     };
   }
-  const script = `display notification "${escapeAppleScriptString(msg)}" with title "LocalGravity Reminder"`;
-  const invocation = buildReminderInvocation(delay, script);
-  const child = spawn('nohup', [invocation.bin, ...invocation.args], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
+  const dueAt = now + delay * 1000;
+  const file = path.join(paths.root, 'reminders', `${crypto.randomUUID()}.json`);
+  await atomicWriteJson(file, { dueAt: new Date(dueAt).toISOString(), message: msg }, 0o600);
+  startReminder({ dueAt, message: msg, file, notifier });
   pendingReminders.set(key, now);
   return {
     ok: true,
     output: `Reminder set for ${delay} seconds from now: "${msg.slice(0, 120)}"`,
-    fireAt: new Date(Date.now() + delay * 1000).toISOString(),
+    fireAt: new Date(dueAt).toISOString(),
   };
 }
 

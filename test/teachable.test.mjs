@@ -185,6 +185,38 @@ test('the newest memories win when there are too many to fit', async (t) => {
   assert.doesNotMatch(system, /Preference number 3 /);
 });
 
+test('an older memory that no longer fits comes back when the message is about it', async (t) => {
+  const env = await makeHome(t);
+  await remember(env.paths, { content: 'My sister is called Ana\nThe boiler code is 4471' });
+  for (let i = 0; i < 80; i += 1) await remember(env.paths, { content: `The box numbered ${i} is in the storage folder` });
+  const plain = await whatTheModelSees('explain how tides work', env);
+  assert.doesNotMatch(plain.prompt, /Ana|4471/);
+
+  for (const provider of ['ollama', 'openai']) {
+    const sister = await whatTheModelSees('what is my sister called?', env, { provider });
+    assert.match(sister.prompt, /My sister is called Ana/, provider);
+    assert.doesNotMatch(sister.prompt, /4471/, provider);
+  }
+  assert.match((await whatTheModelSees('whats the code for the boiler', env)).prompt, /4471/);
+  const [recalled, unknown] = [await whatTheModelSees('what is my sister called?', env), await whatTheModelSees('what is my brother called?', env)];
+  assert.equal(recalled.system, unknown.system, 'the cached prompt stays the same');
+});
+
+test('a word most memories share does not bring old ones back', async (t) => {
+  const env = await makeHome(t);
+  for (let i = 0; i < 80; i += 1) await remember(env.paths, { content: `The box numbered ${i} is in the storage folder` });
+  const { prompt } = await whatTheModelSees('clean up my storage folder', env);
+  assert.doesNotMatch(prompt, /box numbered 3 /);
+});
+
+test('a memory already in the prompt is not repeated', async (t) => {
+  const env = await makeHome(t);
+  await remember(env.paths, { content: 'My sister is called Ana' });
+  const { system, prompt } = await whatTheModelSees('what is my sister called?', env);
+  assert.match(system, /My sister is called Ana/);
+  assert.equal(prompt.split('My sister is called Ana').length, 2);
+});
+
 test('everyday ways of teaching offer the save tool', async (t) => {
   const env = await makeHome(t);
   const phrases = [
