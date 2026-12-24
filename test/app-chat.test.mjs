@@ -462,3 +462,21 @@ appTest('New task opens an untouched task again instead of adding another', { se
   run.end();
   await finished;
 });
+
+appTest('"Ollama stopped" goes away by itself once Ollama answers', {
+  health: { ollama: { running: false, models: [], runningModels: [] }, system: { tools: { ollama: true } } },
+}, async (app) => {
+  assert.equal(app.$('#ollama-status-text').textContent, 'Ollama stopped');
+  app.on(/GET \/api\/system\/metrics/, () => app.reply({ ok: true, metrics: {}, history: [], ollama: { running: true, models: [], runningModels: [{ name: 'test-model' }] } }));
+  await app.refreshSystemMetrics();
+  assert.equal(app.$('#ollama-status-text').textContent, 'Ollama ready · test-model loaded');
+});
+
+appTest('an old briefing is shown at once and then brought up to date', {}, async (app) => {
+  const briefing = (title) => ({ updatedAt: new Date().toISOString(), news: [{ title, source: 'BBC' }] });
+  app.on(/GET \/api\/briefing$/, () => app.reply({ ok: true, briefing: briefing('Yesterday'), stale: true }));
+  app.on(/GET \/api\/briefing\?refresh=1/, () => app.reply({ ok: true, briefing: briefing('This morning'), stale: false }));
+  await app.refreshBriefing();
+  await until(() => app.$('#dash-briefing').innerHTML.includes('This morning'), 'the new briefing');
+  assert.equal(app.urls(/refresh=1/).length, 1);
+});

@@ -175,15 +175,7 @@ export function suggestActions(state = {}) {
   }
 
   // Time-of-day framing turns the same state into the right nudge.
-  if (hourOfDay != null && hourOfDay >= 5 && hourOfDay < 11) {
-    out.push(suggestion({
-      id: 'daily-brief', tone: 'info', priority: 58,
-      title: 'Start the day informed',
-      detail: 'Your briefing pulls together the news, inbox and weather.',
-      action: 'Give me my daily briefing.',
-      actionLabel: 'Read brief',
-    }));
-  } else if (hourOfDay != null && hourOfDay >= 18 && hourOfDay < 23) {
+  if (hourOfDay != null && hourOfDay >= 18 && hourOfDay < 23) {
     out.push(suggestion({
       id: 'wrap-up', tone: 'calm', priority: 36,
       title: 'Wrap up the day',

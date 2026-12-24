@@ -5335,7 +5335,12 @@ html.is-macos-native .sidebar {
   -webkit-backdrop-filter: saturate(180%) blur(40px);
 }
 
+/* Enough of the page colour that small grey text stays readable over any desktop picture. */
 html.is-macos-native .workspace {
+  background: color-mix(in srgb, var(--bg-canvas) 78%, transparent);
+}
+
+html.is-macos-native .composer-wrap {
   background: transparent;
 }
 

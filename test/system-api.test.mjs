@@ -211,3 +211,16 @@ test('mistakes in a request are reported as such, not as server failures', async
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('live metrics say whether Ollama runs now, and never wait for its answer', async () => {
+  let answer = () => new Promise(() => {});
+  await withMetrics({}, { checkOllamaFn: () => answer() }, async (call) => {
+    assert.equal((await call('GET', '/api/system/metrics')).ollama, null, 'no answer yet');
+  });
+  const loaded = { running: true, models: [], runningModels: [{ name: 'test-model' }] };
+  answer = async () => loaded;
+  await withMetrics({}, { checkOllamaFn: () => answer() }, async (call) => {
+    await call('GET', '/api/system/metrics');
+    assert.deepEqual((await call('GET', '/api/system/metrics')).ollama, loaded);
+  });
+});

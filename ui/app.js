@@ -827,7 +827,6 @@ const SUGGESTION_ICONS = {
   'summarize-inbox': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.6" /><path d="M3.8 6.8L12 12.9l8.2-6.1" /></svg>`,
   'inbox-glance': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.6" /><path d="M3.8 6.8L12 12.9l8.2-6.1" /></svg>`,
   'review-schedule': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.4" y="5" width="17.2" height="15.4" rx="2.6" /><path d="M8 3v4M16 3v4M3.4 10h17.2" /></svg>`,
-  'daily-brief': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.2v3.2M7.8 6.3l2 2.2M16.2 6.3l-2 2.2" /><path d="M5 16.2a7 7 0 0 0 14 0" /><path d="M3 20h18" /></svg>`,
   'wrap-up': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.6 8.6 0 1 0 20 14.4Z" /></svg>`,
   'network-insight': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
   'data-hog': `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 8.8a13 13 0 0 1 17.2 0M6.6 12.4a8.4 8.4 0 0 1 10.8 0M9.8 16a3.9 3.9 0 0 1 4.4 0" /><circle cx="12" cy="19.4" r="1.2" fill="currentColor" stroke="none" /></svg>`,
@@ -880,6 +879,7 @@ async function refreshBriefing(force = false) {
     renderBriefing();
     renderNetwork();
     refreshSuggestions();
+    if (data.stale) refreshBriefing(true);
   } catch {
     // Keep the last briefing; the next refresh retries.
   } finally {
@@ -1306,6 +1306,10 @@ async function refreshSystemMetrics() {
         disk: state.metrics.disks?.[0]?.usedPercent ?? null,
       });
       if (state.metricsHistory.length > 60) state.metricsHistory.shift();
+    }
+    if (data.ollama && state.health) {
+      state.health.ollama = data.ollama;
+      renderSidebarStatus();
     }
     if (state.view === 'dashboard') {
       renderDashboard();

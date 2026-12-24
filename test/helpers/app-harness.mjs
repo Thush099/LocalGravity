@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 const uiDir = new URL('../../ui/', import.meta.url);
 const EXPORTS = [
   'state', 'sendPrompt', 'openSession', 'createNewTask', 'renderMessages', 'scheduleLiveUpdate',
-  'refreshSystemMetrics', 'switchView', 'refreshHealth',
+  'refreshSystemMetrics', 'switchView', 'refreshHealth', 'refreshBriefing',
 ];
 const realSetTimeout = globalThis.setTimeout;
 const realSetInterval = globalThis.setInterval;

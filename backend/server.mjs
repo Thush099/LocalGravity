@@ -412,6 +412,7 @@ export function createAgentServer({
   runAgentTurnFn = runAgentTurn,
   gatherBriefingFn = null,
   collectMetricsFn = collectSystemMetrics,
+  checkOllamaFn = checkOllamaHealth,
   runSettleMs = 3000,
 } = {}) {
   const token = authToken || process.env.AUTH_TOKEN || crypto.randomBytes(32).toString('hex');
@@ -435,6 +436,7 @@ export function createAgentServer({
   let cachedMetrics = null;
   let cachedMetricsAt = 0;
   let inFlightMetrics = null;
+  let latestOllama = null;
   const briefingCacheFile = path.join(paths.root, 'briefing-cache.json');
   const networkStateFile = path.join(paths.root, 'network-usage.json');
   let inFlightBriefing = null;
@@ -773,6 +775,8 @@ export function createAgentServer({
         const now = Date.now();
         if (!cachedMetrics || now - cachedMetricsAt > 2000) {
           if (!inFlightMetrics) {
+            // Not waited for: a busy Ollama must not hold up the numbers, and the next poll has its answer.
+            checkOllamaFn().then((answer) => { latestOllama = answer; }).catch(() => {});
             inFlightMetrics = collectMetricsFn({ slowMaxAgeMs: 30000 })
               .then((m) => {
                 cachedMetrics = m;
@@ -812,7 +816,7 @@ export function createAgentServer({
           lastMemoryReclaimAt = Date.now();
           unloadModelsFn().catch(() => {});
         }
-        sendJson(res, 200, { ok: true, metrics: cachedMetrics, history: metricsHistory });
+        sendJson(res, 200, { ok: true, metrics: cachedMetrics, history: metricsHistory, ollama: latestOllama });
         return;
       }
 

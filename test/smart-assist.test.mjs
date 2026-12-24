@@ -57,9 +57,9 @@ test('inbox size picks digest vs glance', () => {
 });
 
 test('time of day frames the nudge', () => {
-  assert.ok(suggestActions({ hourOfDay: 8 }).some((x) => x.id === 'daily-brief'));
   assert.ok(suggestActions({ hourOfDay: 20 }).some((x) => x.id === 'wrap-up'));
-  assert.ok(!suggestActions({ hourOfDay: 15 }).some((x) => x.id === 'daily-brief' || x.id === 'wrap-up'));
+  assert.ok(!suggestActions({ hourOfDay: 15 }).some((x) => x.id === 'wrap-up'));
+  assert.deepEqual(suggestActions({ hourOfDay: 8 }), [], 'the briefing is already on the dashboard');
 });
 
 test('suggestions are prioritised and honour missing fields', () => {
