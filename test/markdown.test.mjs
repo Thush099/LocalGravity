@@ -154,3 +154,99 @@ test('model text cannot break out of a link or run a script', () => {
     assert.ok(!/<img|href="javascript|" ?onmouseover=/i.test(html), html);
   }
 });
+
+test('callouts group bullet lines into lists while keeping plain lines as paragraphs', () => {
+  const md = [
+    '> [!NOTE] Quick summary:',
+    '> - First **item**',
+    '> - Second item',
+    '> Trailing plain line.',
+  ].join('\n');
+
+  const html = renderMarkdown(md);
+  assert.match(html, /<div class="md-callout md-callout-note">/);
+  assert.match(html, /<p class="md-p">Quick summary:<\/p>/);
+  assert.match(html, /<ul class="md-list"><li>First <strong>item<\/strong><\/li><li>Second item<\/li><\/ul>/);
+  assert.match(html, /<p class="md-p">Trailing plain line\.<\/p>/);
+});
+
+test('collapsible +++ and <details><summary> blocks render safely and handle unclosed/nested cases', () => {
+  const plusHtml = renderMarkdown(['+++ **Details** title', 'Line 1', '- Bullet', '+++'].join('\n'));
+  assert.match(
+    plusHtml,
+    /<details class="md-details"><summary class="md-details-summary"><strong>Details<\/strong> title<\/summary><div class="md-details-body"><p class="md-p">Line 1<\/p><ul class="md-list"><li>Bullet<\/li><\/ul><\/div><\/details>/
+  );
+
+  const detailsMulti = renderMarkdown(['<details>', '<summary>More info</summary>', 'Body text', '</details>'].join('\n'));
+  assert.match(
+    detailsMulti,
+    /<details class="md-details"><summary class="md-details-summary">More info<\/summary><div class="md-details-body"><p class="md-p">Body text<\/p><\/div><\/details>/
+  );
+
+  const xssSingle = renderMarkdown('<details><summary><img src=x onerror=alert(1)></summary><script>bad()</script></details>');
+  assert.doesNotMatch(xssSingle, /<img|<script/i);
+  assert.match(xssSingle, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(xssSingle, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+
+  const xssAttrs = renderMarkdown('<details open onmouseover="alert(1)"><summary>Hi</summary>Body</details>');
+  assert.doesNotMatch(xssAttrs, /<details/i);
+  assert.match(xssAttrs, /&lt;details open onmouseover=&quot;alert\(1\)&quot;&gt;/);
+
+  const detailsInlineOpen = renderMarkdown(['<details><summary>Inline open</summary>', 'Inner line', '</details>'].join('\n'));
+  assert.match(
+    detailsInlineOpen,
+    /<details class="md-details"><summary class="md-details-summary">Inline open<\/summary><div class="md-details-body"><p class="md-p">Inner line<\/p><\/div><\/details>/
+  );
+
+  const unclosedDetails = renderMarkdown(['<details><summary>Unclosed</summary>', 'Still rendered'].join('\n'));
+  assert.doesNotMatch(unclosedDetails, /<details/i);
+  assert.match(unclosedDetails, /<p class="md-p">Still rendered<\/p>/);
+
+  const unclosed = renderMarkdown(['+++ Unclosed title', 'Kept paragraph'].join('\n'));
+  assert.doesNotMatch(unclosed, /<details/);
+  assert.match(unclosed, /<p class="md-p">Kept paragraph<\/p>/);
+
+  const withFence = renderMarkdown(['+++ Code inside', '```md', '+++', '```', 'Still inside', '+++'].join('\n'));
+  assert.match(withFence, /Still inside/);
+
+  const nested = renderMarkdown(['+++ L1', '+++ L2', '+++ L3', 'Leaf', '+++', '+++', '+++'].join('\n'));
+  assert.match(nested, /Leaf/);
+  assert.equal((nested.match(/<details class="md-details">/g) || []).length, 2);
+});
+
+test('inline bold-italic and boundary-safe underscore italic leave identifiers and URLs untouched', () => {
+  const html = renderMarkdown(
+    'This is ***bold italic***, _italic_, (_paren_), read_file, foo_bar_baz, and https://example.com/foo_bar_baz or https://example.com/_x_.'
+  );
+  assert.match(html, /<strong><em>bold italic<\/em><\/strong>/);
+  assert.match(html, /<em>italic<\/em>/);
+  assert.match(html, /\(<em>paren<\/em>\)/);
+  assert.match(html, /read_file/);
+  assert.match(html, /foo_bar_baz/);
+  assert.match(html, /href="https:\/\/example\.com\/foo_bar_baz"[^>]*>https:\/\/example\.com\/foo_bar_baz<\/a>/);
+  assert.match(html, /href="https:\/\/example\.com\/_x_"[^>]*>https:\/\/example\.com\/_x_<\/a>/);
+  assert.doesNotMatch(html, /<em>foo|<em>bar|<em>x<\/em>/);
+});
+
+test('syntax highlighter covers TS, Rust, Go, Swift, and SQL keywords and shows line count badge only for >= 6 lines', () => {
+  const samples = [
+    ['ts', 'interface Foo { readonly id: number; }\ntype Bar = string;\nclass Impl implements Foo {}', ['interface', 'readonly', 'type', 'implements']],
+    ['rust', 'pub fn run() {\n  let mut x = 1;\n  impl Trait for Foo { match x { _ => {} } }\n}', ['pub', 'fn', 'mut', 'impl', 'match']],
+    ['go', 'package main\nfunc main() {\n  ch := make(chan int)\n  defer close(ch)\n  go work()\n}', ['package', 'chan', 'defer', 'go']],
+    ['swift', 'protocol P {}\nactor A {}\nextension A: P {}', ['protocol', 'actor', 'extension']],
+    ['sql', 'SELECT id FROM users WHERE active = 1 ORDER BY id LIMIT 10;', ['SELECT', 'FROM', 'WHERE', 'ORDER', 'BY', 'LIMIT']],
+  ];
+  for (const [lang, code, keywords] of samples) {
+    const html = renderMarkdown(`\`\`\`${lang}\n${code}\n\`\`\``);
+    for (const kw of keywords) {
+      assert.match(html, new RegExp(`class="tok-keyword">${kw}</span>`), `${lang}: ${kw}`);
+    }
+  }
+
+  const fiveLines = renderMarkdown(`\`\`\`js\n${['1', '2', '3', '4', '5'].join('\n')}\n\`\`\``);
+  assert.doesNotMatch(fiveLines, /class="code-meta"/);
+
+  const sixLines = renderMarkdown(`\`\`\`js\n${['1', '2', '3', '4', '5', '6'].join('\n')}\n\`\`\``);
+  assert.match(sixLines, /<span class="code-meta">6 lines<\/span>/);
+  assert.match(sixLines, /class="code-header-actions"><span class="code-meta">6 lines<\/span><button type="button" class="open-artifact-btn"/);
+});

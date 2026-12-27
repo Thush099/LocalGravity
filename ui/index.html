@@ -169,7 +169,7 @@
             </div>
 
             <div class="header-controls">
-              <button id="thinking-toggle" class="pill-btn toggle-pill" type="button" title="Toggle deep thinking (slower, best for hard debugging)">
+              <button id="thinking-toggle" class="pill-btn toggle-pill" type="button" title="Cycle thinking mode: Off, Auto (Smart Think on complex questions), or On">
                 Deep Think: Off
               </button>
               <button id="safety-toggle" class="pill-btn toggle-pill" type="button" title="Toggle command approval policy">
@@ -198,6 +198,12 @@
                 </button>
                 <div id="verify-history-popover" class="popover verify-history-popover hidden" role="dialog" aria-label="Session verdict history"></div>
               </div>
+              <button id="chat-find-btn" class="chrome-icon-btn" type="button" aria-label="Find in conversation" title="Find in conversation (⌘F)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8" />
+                  <path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                </svg>
+              </button>
               <button id="compact-btn" class="pill-btn" type="button" title="Summarize older messages to free context">
                 Compact
               </button>
@@ -214,6 +220,13 @@
 
           <div id="agent-split" class="agent-split">
             <div class="agent-chat-pane">
+              <div id="chat-find-bar" class="chat-find-bar hidden" role="search" aria-label="Find in conversation">
+                <input id="chat-find-input" class="chat-find-input" type="search" placeholder="Find in conversation…" aria-label="Search messages in this conversation" />
+                <span id="chat-find-count" class="chat-find-count" aria-live="polite">0 / 0</span>
+                <button id="chat-find-prev" class="icon-btn" type="button" aria-label="Previous match" title="Previous match (⇧↵)">↑</button>
+                <button id="chat-find-next" class="icon-btn" type="button" aria-label="Next match" title="Next match (↵)">↓</button>
+                <button id="chat-find-close" class="icon-btn" type="button" aria-label="Close find bar" title="Close (Esc)">×</button>
+              </div>
               <div id="chat-scroll" class="chat-scroll">
                 <div id="welcome-state" class="welcome-state">
                   <div class="welcome-hero">
@@ -302,6 +315,11 @@
                         <option value="writer">Mode: Writer</option>
                         <option value="macops">Mode: Mac Ops</option>
                       </select>
+                      <select id="answer-style-select" class="mode-select-pill" aria-label="Answer style" title="Choose how LocalGravity structures answers">
+                        <option value="adaptive">Style: Adaptive</option>
+                        <option value="detailed">Style: Detailed</option>
+                        <option value="concise">Style: Concise</option>
+                      </select>
                     </div>
                     <div class="composer-tools-right">
                       <span class="composer-local" id="composer-provider-badge"><span class="status-dot online" aria-hidden="true"></span> Local</span>
@@ -309,6 +327,10 @@
                       <button id="stop-btn" class="stop-btn hidden" type="button">Stop</button>
                     </div>
                   </div>
+                </div>
+                <div class="composer-meta-row">
+                  <span class="composer-hint">↵ send · ⇧↵ new line · / commands &amp; skills · ⌘F find · ⌘K palette</span>
+                  <span id="composer-draft-tokens" class="composer-draft-tokens"></span>
                 </div>
               </div>
             </div>
@@ -808,6 +830,7 @@
               <div class="preset-chips">
                 <button type="button" class="chip-btn pull-preset" data-model="qwen3.5:4b">qwen3.5:4b (~4.0 GB · Fast Vision + Tools)</button>
                 <button type="button" class="chip-btn pull-preset" data-model="qwen3.5:9b">qwen3.5:9b (~7.6 GB · More capable, slower · Vision + Tools)</button>
+                <button type="button" class="chip-btn pull-preset" data-model="deepseek-r1:8b">deepseek-r1:8b (~5.2 GB · Deep Reasoning)</button>
                 <button type="button" class="chip-btn pull-preset" data-model="gemma4:12b">gemma4:12b (~8 GB · Vision + Audio)</button>
               </div>
               <div id="pull-progress" class="pull-progress hidden"></div>

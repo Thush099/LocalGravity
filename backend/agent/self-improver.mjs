@@ -181,6 +181,9 @@ const TOOL_NAME_ALIASES = {
   mac_search: 'spotlight_search',
   delegate: 'delegate_task',
   subtask: 'delegate_task',
+  swarm: 'swarm_tasks',
+  parallel_tasks: 'swarm_tasks',
+  fan_out: 'swarm_tasks',
   big_files: 'large_files',
   large_file: 'large_files',
   biggest_files: 'large_files',
@@ -324,6 +327,9 @@ export function normalizeToolCall(rawCall = {}) {
     case 'large_files':
       aliasKey('folders', ['folder', 'dirs', 'directories', 'paths', 'dir']);
       aliasKey('limit', ['count', 'top', 'n', 'max']);
+      break;
+    case 'swarm_tasks':
+      aliasKey('tasks', ['subtasks', 'prompts']);
       break;
     default:
       break;

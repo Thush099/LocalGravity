@@ -12,6 +12,7 @@ import { setAppForeground } from './tools/macos-tool.mjs';
 import { compactConversation } from './agent/compactor.mjs';
 import { tryFastAnswer } from './tools/fast-answer.mjs';
 import { runAgentTurn } from './agent/loop.mjs';
+import { ALLOWED_ANSWER_STYLES, ALLOWED_THINKING_MODES } from './agent/query-intelligence.mjs';
 import { deleteAutomation, isSafeAutomationId, removeAllLaunchAgents, repairLaunchAgents, setAutomationSchedule, upsertAutomation } from './automations.mjs';
 import { pageText } from './tools/web-tool.mjs';
 import { emailSummary, fetchWorldNews, weatherSummary } from './daily-briefing.mjs';
@@ -1332,6 +1333,12 @@ export function createAgentServer({
               provider: body.provider || session.provider || cfg.provider,
               model: body.model || session.model || cfg.model,
               thinking: body.thinking !== undefined ? Boolean(body.thinking) : cfg.thinking,
+              thinkingMode: ALLOWED_THINKING_MODES.has(body.thinkingMode)
+                ? body.thinkingMode
+                : (body.thinking !== undefined ? (body.thinking ? 'on' : 'off') : cfg.thinkingMode),
+              answerStyle: ALLOWED_ANSWER_STYLES.has(body.answerStyle)
+                ? body.answerStyle
+                : (cfg.answerStyle || 'adaptive'),
               safetyMode: body.safetyMode || cfg.safetyMode,
               ...(body.customBaseUrl ? { customBaseUrl: body.customBaseUrl } : {}),
             };
@@ -1628,6 +1635,12 @@ export function createAgentServer({
         if (body.numCtx !== undefined && !(Number(body.numCtx) > 0)) {
           return sendJson(res, 400, { ok: false, error: 'numCtx must be a number above 0.' });
         }
+        if (body.thinkingMode !== undefined && !ALLOWED_THINKING_MODES.has(body.thinkingMode)) {
+          return sendJson(res, 400, { ok: false, error: 'thinkingMode must be off, auto, or on.' });
+        }
+        if (body.answerStyle !== undefined && !ALLOWED_ANSWER_STYLES.has(body.answerStyle)) {
+          return sendJson(res, 400, { ok: false, error: 'answerStyle must be adaptive, concise, or detailed.' });
+        }
         const apiKeyPatch = Object.create(null);
         if (body.apiKeys && typeof body.apiKeys === 'object') {
           for (const [k, v] of Object.entries(body.apiKeys)) {
@@ -1639,7 +1652,17 @@ export function createAgentServer({
           ...(body.provider !== undefined ? { provider: body.provider } : {}),
           ...(body.model !== undefined ? { model: body.model } : {}),
           ...(body.numCtx !== undefined ? { numCtx: Number(body.numCtx) } : {}),
-          ...(body.thinking !== undefined ? { thinking: Boolean(body.thinking) } : {}),
+          ...(body.thinking !== undefined
+            ? { thinking: Boolean(body.thinking) }
+            : (body.thinkingMode === 'on' || body.thinkingMode === 'off'
+              ? { thinking: body.thinkingMode === 'on' }
+              : {})),
+          ...(body.thinkingMode !== undefined
+            ? { thinkingMode: body.thinkingMode }
+            : (body.thinking !== undefined
+              ? { thinkingMode: body.thinking ? 'on' : 'off' }
+              : {})),
+          ...(body.answerStyle !== undefined ? { answerStyle: body.answerStyle } : {}),
           ...(body.safetyMode !== undefined ? { safetyMode: body.safetyMode } : {}),
           ...(body.customBaseUrl !== undefined ? { customBaseUrl: body.customBaseUrl } : {}),
           ...(body.customModel !== undefined ? { customModel: body.customModel } : {}),

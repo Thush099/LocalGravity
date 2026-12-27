@@ -199,6 +199,10 @@ const DOMAIN_TOOL_GROUPS = [
       /\b(?:verify|double[- ]?check|sanity[- ]?check|cross[- ]?check|fact[- ]?check|independently\s+check|second\s+opinion)\b/i,
   },
   {
+    tools: ['swarm_tasks'],
+    pattern: /\b(?:swarm|fan[- ]?out|parallel\s+(?:agents?|sub-?tasks?|research)|multiple\s+angles)\b/i,
+  },
+  {
     tools: ['system_stats'],
     pattern:
       /\b(?:system\s+stats|system\s+monitor|cpu|memory\s+usage|ram|gpu|disk\s+space|top\s+processes|slow\s+mac|activity\s+monitor)\b|\b(?:battery|power|charge|charging|uptime|storage|free\s+(?:space|memory|ram)|slow|sluggish|overheat\w*|fans?|(?:cpu|gpu|core|system)\s+temperature)\b|\b(?:how(?:'s| is)\s+(?:my|the)|my|the|this)\s+(?:mac|computer|machine|laptop|system|pc)\b|\b(?:using|eating|hogging|draining|consuming|taking)\b.{0,40}\b(?:memory|cpu|battery)\b|\bmemory\s+(?:hogs?|pressure)\b/i,

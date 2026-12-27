@@ -7,7 +7,7 @@ export function escapeHtml(str) {
 }
 
 const KEYWORDS_RE =
-  /^(?:const|let|var|function|return|async|await|import|export|from|default|if|else|for|while|switch|case|break|continue|try|catch|finally|throw|new|class|extends|true|false|null|undefined|def|elif|pass|with|as|in|not|and|or|None|True|False|func|struct|enum|guard|private|public|final|do|then|fi|done|esac|echo|cd|sudo)$/;
+  /^(?:const|let|var|function|return|async|await|import|export|from|default|if|else|for|while|switch|case|break|continue|try|catch|finally|throw|new|class|extends|true|false|null|undefined|def|elif|pass|with|as|in|not|and|or|None|True|False|func|struct|enum|guard|private|public|final|do|then|fi|done|esac|echo|cd|sudo|interface|type|readonly|implements|namespace|declare|fn|impl|trait|mut|pub|match|crate|package|defer|go|chan|actor|protocol|extension|SELECT|FROM|WHERE|JOIN|LEFT|INNER|GROUP|ORDER|BY|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|LIMIT)$/;
 
 const TOKENIZER_RE =
   /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?<![\w$])#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
@@ -165,6 +165,7 @@ function renderInline(text) {
     MD_LINK_RE,
     (_m, label, url) => stash(`<a href="${url}" class="md-link" target="_blank" rel="noopener noreferrer">${label}</a>`)
   );
+  out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
@@ -174,6 +175,8 @@ function renderInline(text) {
     const link = `<a href="${url}" class="md-link" target="_blank" rel="noopener noreferrer">${url}</a>`;
     return `${prefix}${stash(link)}${match.slice(url.length)}`;
   });
+  // After stashing bare URLs so underscores inside URLs or identifiers stay intact.
+  out = out.replace(/(^|[\s(])_([^\s_][^_\n]*?[^\s_]|[^\s_])_(?=$|[\s.,;:!?)\]])/g, '$1<em>$2</em>');
   // A slot can hold another one, such as code inside a link label.
   const fillSlots = (html) => html.replace(/\u0000SLOT(\d+)\u0000/g, (_m, idx) => fillSlots(slots[Number(idx)]));
   return fillSlots(out);
@@ -213,7 +216,8 @@ function renderCodeBlock(rawCode, codeLang) {
   const artifactPill = isPreviewable
     ? `<button type="button" class="artifact-card-trigger open-artifact-btn" data-lang="${escapeHtml(lang)}" data-code="${escapeHtml(rawCode)}"><span><strong>${lang === 'svg' ? 'SVG Vector Graphic' : 'Interactive HTML Artifact'}</strong> · Isolated Sandbox</span><span>Open Canvas</span></button>`
     : '';
-  return `<div class="code-block"><div class="code-header"><span>${escapeHtml(lang)}</span><span class="code-header-actions">${canvasBtn}<button type="button" class="copy-code-btn" data-code="${escapeHtml(rawCode)}">Copy</button></span></div><pre><code>${highlighted}</code></pre>${artifactPill}</div>`;
+  const metaBadge = lineCount >= 6 ? `<span class="code-meta">${lineCount} lines</span>` : '';
+  return `<div class="code-block"><div class="code-header"><span>${escapeHtml(lang)}</span><span class="code-header-actions">${metaBadge}${canvasBtn}<button type="button" class="copy-code-btn" data-code="${escapeHtml(rawCode)}">Copy</button></span></div><pre><code>${highlighted}</code></pre>${artifactPill}</div>`;
 }
 
 function renderQuoteOrCallout(bqLines) {
@@ -227,11 +231,64 @@ function renderQuoteOrCallout(bqLines) {
     for (let k = 1; k < bqLines.length; k++) {
       if (bqLines[k]) bodyLines.push(bqLines[k]);
     }
-    const bodyHtml = bodyLines.map((l) => `<p class="md-p">${renderInline(l)}</p>`).join('');
+    const parts = [];
+    let listItems = [];
+    const flushList = () => {
+      if (listItems.length > 0) {
+        parts.push(`<ul class="md-list">${listItems.map((item) => `<li>${renderInline(item)}</li>`).join('')}</ul>`);
+        listItems = [];
+      }
+    };
+    for (const l of bodyLines) {
+      const bullet = l.match(/^\s*[-*]\s+(.+)$/);
+      if (bullet) {
+        listItems.push(bullet[1]);
+      } else {
+        flushList();
+        parts.push(`<p class="md-p">${renderInline(l)}</p>`);
+      }
+    }
+    flushList();
+    const bodyHtml = parts.join('');
     return `<div class="md-callout md-callout-${kind}"><div class="md-callout-title">${label}</div><div class="md-callout-body">${bodyHtml}</div></div>`;
   }
   return `<blockquote class="md-quote">${bqLines.map((l) => renderInline(l)).join('<br />')}</blockquote>`;
 }
+
+const MAX_DETAILS_DEPTH = 2;
+
+function findClosingBlockLine(lines, startIdx, isOpen, isClose) {
+  let innerDepth = 0;
+  let scanFence = null;
+  for (let j = startIdx; j < lines.length; j++) {
+    const cur = lines[j];
+    const fence = cur.match(/^(\s*)(`{3,})([^`]*)$/);
+    if (scanFence) {
+      if (fence && !fence[3].trim() && fence[2].length >= scanFence) scanFence = null;
+      continue;
+    }
+    if (fence) {
+      scanFence = fence[2].length;
+      continue;
+    }
+    if (isClose(cur)) {
+      if (innerDepth === 0) return j;
+      innerDepth--;
+    } else if (isOpen(cur)) {
+      innerDepth++;
+    }
+  }
+  return -1;
+}
+
+const PLUS_OPEN_RE = /^\s*\+{3}\s+(\S.*)$/;
+const PLUS_CLOSE_RE = /^\s*\+{3}\s*$/;
+const DETAILS_SINGLE_RE = /^\s*<details(?:\s+open)?>\s*<summary>(.*?)<\/summary>([\s\S]*?)<\/details>\s*$/i;
+const DETAILS_INLINE_OPEN_RE = /^\s*<details(?:\s+open)?>\s*<summary>(.*?)<\/summary>\s*$/i;
+const DETAILS_BARE_OPEN_RE = /^\s*<details(?:\s+open)?>\s*$/i;
+const DETAILS_ANY_OPEN_RE = /^\s*<details(?:\s+open)?>/i;
+const DETAILS_CLOSE_RE = /^\s*<\/details>\s*$/i;
+const SUMMARY_LINE_RE = /^\s*<summary>(.*?)<\/summary>\s*$/i;
 
 const MD_CACHE_MAX = 250;
 export const mdCache = new Map();
@@ -239,7 +296,7 @@ export const mdCache = new Map();
 /**
  * Render Markdown safely to HTML with syntax-highlighted code blocks, artifacts, math, callouts, GFM tables, and task lists.
  */
-export function renderMarkdown(markdown, { cache = true } = {}) {
+export function renderMarkdown(markdown, { cache = true, depth = 0 } = {}) {
   const src = String(markdown || '');
   if (!src.trim()) return '';
 
@@ -293,6 +350,71 @@ export function renderMarkdown(markdown, { cache = true } = {}) {
 
     // A blank line does not end a list: the next item, if there is one, carries it on.
     if (!line.trim()) continue;
+
+    // Collapsible Markdown disclosure blocks (+++ Summary ... +++ or safe <details><summary>...</summary>...</details>)
+    if (depth < MAX_DETAILS_DEPTH) {
+      const renderDetails = (summary, inner) =>
+        `<details class="md-details"><summary class="md-details-summary">${renderInline(summary)}</summary><div class="md-details-body">${renderMarkdown(inner, { cache: false, depth: depth + 1 })}</div></details>`;
+
+      const plusOpen = line.match(PLUS_OPEN_RE);
+      if (plusOpen) {
+        const closeIdx = findClosingBlockLine(
+          lines,
+          i + 1,
+          (l) => PLUS_OPEN_RE.test(l),
+          (l) => PLUS_CLOSE_RE.test(l)
+        );
+        if (closeIdx !== -1) {
+          closeList();
+          html.push(renderDetails(plusOpen[1].trim(), lines.slice(i + 1, closeIdx).join('\n')));
+          i = closeIdx;
+          continue;
+        }
+      }
+
+      const detailsSingle = line.match(DETAILS_SINGLE_RE);
+      if (detailsSingle) {
+        closeList();
+        html.push(renderDetails(detailsSingle[1].trim(), detailsSingle[2]));
+        continue;
+      }
+
+      const detailsInlineOpen = line.match(DETAILS_INLINE_OPEN_RE);
+      if (detailsInlineOpen) {
+        const closeIdx = findClosingBlockLine(
+          lines,
+          i + 1,
+          (l) => DETAILS_ANY_OPEN_RE.test(l) && !DETAILS_SINGLE_RE.test(l),
+          (l) => DETAILS_CLOSE_RE.test(l)
+        );
+        if (closeIdx !== -1) {
+          closeList();
+          html.push(renderDetails(detailsInlineOpen[1].trim(), lines.slice(i + 1, closeIdx).join('\n')));
+          i = closeIdx;
+          continue;
+        }
+      }
+
+      if (DETAILS_BARE_OPEN_RE.test(line)) {
+        let summaryIdx = i + 1;
+        while (summaryIdx < lines.length && !lines[summaryIdx].trim()) summaryIdx++;
+        const summaryMatch = summaryIdx < lines.length ? lines[summaryIdx].match(SUMMARY_LINE_RE) : null;
+        if (summaryMatch) {
+          const closeIdx = findClosingBlockLine(
+            lines,
+            summaryIdx + 1,
+            (l) => DETAILS_ANY_OPEN_RE.test(l) && !DETAILS_SINGLE_RE.test(l),
+            (l) => DETAILS_CLOSE_RE.test(l)
+          );
+          if (closeIdx !== -1) {
+            closeList();
+            html.push(renderDetails(summaryMatch[1].trim(), lines.slice(summaryIdx + 1, closeIdx).join('\n')));
+            i = closeIdx;
+            continue;
+          }
+        }
+      }
+    }
 
     // Display math blocks $$ ... $$ (single-line or multi-line)
     if (line.trim().startsWith('$$')) {

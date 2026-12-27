@@ -318,3 +318,170 @@ export async function verifyTaskTool(args, context, deps = {}) {
     return { ok: false, error: `Verification failed: ${err.message}` };
   }
 }
+
+/**
+ * Run up to 4 independent sub-tasks with a bounded concurrency pool so local Macs
+ * do not thrash memory while cloud providers can fan out across all 4 tasks at once.
+ * Preserves input order and isolates individual failures.
+ */
+export async function runSwarmTasks({ tasks = [], maxConcurrency = 2, runSubTask }) {
+  if (!Array.isArray(tasks)) {
+    throw new Error('tasks must be an array of 1-4 independent sub-tasks.');
+  }
+  const normalized = [];
+  for (const raw of tasks) {
+    if (typeof raw === 'string') {
+      const taskText = raw.trim();
+      if (!taskText) continue;
+      normalized.push({ task: taskText, role: `Agent ${normalized.length + 1}`, mode: 'auto' });
+    } else if (raw && typeof raw === 'object') {
+      const taskText = String(raw.task || '').trim();
+      if (!taskText) continue;
+      const role = String(raw.role || '').trim() || `Agent ${normalized.length + 1}`;
+      const mode = String(raw.mode || 'auto').trim() || 'auto';
+      normalized.push({
+        task: taskText,
+        role,
+        mode,
+        ...(raw.provider ? { provider: raw.provider } : {}),
+        ...(raw.model ? { model: raw.model } : {}),
+        ...(raw.cwd ? { cwd: raw.cwd } : {}),
+      });
+    }
+  }
+  if (normalized.length === 0) {
+    throw new Error('At least one valid sub-task is required.');
+  }
+
+  const bounded = normalized.slice(0, 4);
+  const limit = Math.max(1, Math.min(4, Math.floor(Number(maxConcurrency) || 2), bounded.length));
+  const results = new Array(bounded.length);
+  let nextIdx = 0;
+  const started = Date.now();
+
+  const worker = async () => {
+    while (nextIdx < bounded.length) {
+      const index = nextIdx++;
+      const item = bounded[index];
+      try {
+        const out = await runSubTask({ ...item, index });
+        if (out && typeof out === 'object' && 'ok' in out) {
+          results[index] = {
+            index,
+            role: item.role,
+            task: item.task,
+            mode: item.mode,
+            ok: Boolean(out.ok),
+            text: String(out.text ?? out.output ?? ''),
+            ...(out.error ? { error: String(out.error) } : {}),
+          };
+        } else {
+          results[index] = {
+            index,
+            role: item.role,
+            task: item.task,
+            mode: item.mode,
+            ok: true,
+            text: String(out ?? ''),
+          };
+        }
+      } catch (err) {
+        results[index] = {
+          index,
+          role: item.role,
+          task: item.task,
+          mode: item.mode,
+          ok: false,
+          text: '',
+          error: err?.message || String(err),
+        };
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, worker));
+  return { results, elapsedMs: Date.now() - started };
+}
+
+/**
+ * Tool for fanning out 2-4 independent sub-tasks across fresh sub-agents in parallel
+ * with RAM-safe concurrency (2 on local Ollama, 4 on cloud providers).
+ */
+export async function swarmTasksTool(args = {}, context = {}, deps = {}) {
+  const { tasks, provider, model, cwd } = args;
+  const runSuite = deps.runSwarmTasks || runSwarmTasks;
+  if (!Array.isArray(tasks) || tasks.length === 0) {
+    return { ok: false, error: 'tasks array is required (1-4 independent sub-tasks).' };
+  }
+
+  const effectiveProvider = provider || context.providerConfig?.provider || 'ollama';
+  const maxConcurrency = effectiveProvider === 'ollama' ? 2 : 4;
+
+  const defaultRunSubTask = async ({ task, role, mode, provider: taskProvider, model: taskModel, cwd: taskCwd }) => {
+    const subProvider = taskProvider || provider || context.providerConfig?.provider;
+    const subModel = taskModel || model || context.providerConfig?.model;
+    const subCwd = taskCwd || cwd || context.cwd || '';
+    const subSession = {
+      id: `swarm-${crypto.randomBytes(4).toString('hex')}`,
+      title: `Swarm (${role}): ${task.slice(0, 40)}`,
+      source: 'delegated',
+      provider: subProvider,
+      model: subModel,
+      cwd: subCwd,
+      mode: mode || 'auto',
+      messages: [],
+      parentSessionId: context.sessionId,
+    };
+    let resultText = '';
+    const { status } = await runAgentTurn({
+      session: subSession,
+      userMessage: task,
+      attachments: [],
+      paths: context.paths,
+      providerConfig: {
+        ...context.providerConfig,
+        ...(subProvider ? { provider: subProvider } : {}),
+        ...(subModel ? { model: subModel } : {}),
+      },
+      mode: mode || 'auto',
+      cwd: subCwd,
+      onEvent: (event) => {
+        if (event.type === 'text_delta') resultText += event.text;
+      },
+      abortSignal: context.abortSignal,
+      requestApproval: context.requestApproval,
+      isHeadless: context.isHeadless,
+      allowAutoRun: context.allowAutoRun,
+    });
+    if (status === 'error') {
+      return { ok: false, error: subSession.messages.at(-1)?.content || 'Sub-task failed.' };
+    }
+    if (status === 'cancelled') {
+      return { ok: false, error: 'Sub-task cancelled.' };
+    }
+    return { ok: true, text: resultText.trim() || subSession.messages.at(-1)?.content || '' };
+  };
+
+  try {
+    const { results, elapsedMs } = await runSuite({
+      tasks,
+      maxConcurrency,
+      runSubTask: deps.runSubTask || defaultRunSubTask,
+    });
+    const okCount = results.filter((r) => r.ok).length;
+    const sections = results.map((r, i) => {
+      const heading = `### Agent ${i + 1} (${r.role})`;
+      if (!r.ok) {
+        return `${heading}\nFailed: ${r.error || r.text || 'Sub-task error'}`;
+      }
+      return `${heading}\n${String(r.text || '').trim() || '(no output)'}`;
+    });
+    const output = `Parallel swarm complete — ${okCount}/${results.length} succeeded, ${(elapsedMs / 1000).toFixed(1)}s.\n\n${sections.join('\n\n')}`;
+    if (okCount === 0) {
+      return { ok: false, error: `All ${results.length} swarm sub-tasks failed.`, output, results, elapsedMs };
+    }
+    return { ok: true, output, results, elapsedMs };
+  } catch (err) {
+    return { ok: false, error: `Swarm failed: ${err.message}` };
+  }
+}

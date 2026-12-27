@@ -12,6 +12,12 @@ import { saveConfig, saveSession } from '../state/storage.mjs';
 import { executeToolCall, evaluateToolSafety, generateToolPreview, TOOL_DEFINITIONS } from '../tools/registry.mjs';
 import { compactConversation, estimateMessagesTokens, estimateToolsTokens, fitMessagesToBudget } from './compactor.mjs';
 import { buildSystemPrompt, buildTurnContext, memoryChars, SKILL_STEPS_CHARS } from './prompt.mjs';
+import {
+  buildAnswerStyleBlueprint,
+  classifyQueryIntent,
+  resolveEffectiveThinking,
+  selectSamplingOptions,
+} from './query-intelligence.mjs';
 import { selectRelevantSkills } from './skill-match.mjs';
 import { compactToolDefinitions, OWN_SOURCE_RE, selectToolsForTurn } from './tool-selector.mjs';
 import { answerDirectSystemStatus, answerDirectWeather, answerDirectLargeFiles } from './direct-status.mjs';
@@ -41,7 +47,8 @@ export function resolveProviderChatFn(providerConfig = {}) {
         model: providerConfig.model || 'qwen3.5:4b',
         messages: req.messages,
         tools: req.tools,
-        thinking: providerConfig.thinking ?? false,
+        thinking: req.thinking ?? providerConfig.thinking ?? false,
+        sampling: req.sampling,
         numCtx: providerConfig.numCtx || 8192,
         signal: req.signal,
         onEvent: req.onEvent,
@@ -56,6 +63,7 @@ export function resolveProviderChatFn(providerConfig = {}) {
         model: providerConfig.model || CLOUD_PRESETS.anthropic.defaultModel,
         messages: req.messages,
         tools: req.tools,
+        thinking: req.thinking ?? providerConfig.thinking ?? false,
         signal: req.signal,
         onEvent: req.onEvent,
       });
@@ -78,6 +86,7 @@ export function resolveProviderChatFn(providerConfig = {}) {
       model: providerConfig.model || preset.defaultModel,
       messages: req.messages,
       tools: req.tools,
+      thinking: req.thinking ?? providerConfig.thinking ?? false,
       signal: req.signal,
       onEvent: req.onEvent,
       extraHeaders: extraH,
@@ -431,18 +440,30 @@ export async function runAgentTurn({
     if (steps.length > SKILL_STEPS_CHARS || (!taughtSkill && offered.size > 0)) offered.add('read_skill');
     selectedTools = TOOL_DEFINITIONS.filter((tool) => offered.has(tool.function.name));
   }
+  const activeTools = isLocalOllama ? compactToolDefinitions(selectedTools) : selectedTools;
+  const answerStyle = providerConfig.answerStyle || 'adaptive';
+  const queryProfile = classifyQueryIntent(fullUserText, {
+    hasTools: activeTools.length > 0,
+    mode,
+    answerStyle,
+  });
+  const effectiveThinking = resolveEffectiveThinking(providerConfig, queryProfile);
+  const sampling = selectSamplingOptions({
+    intent: queryProfile.intent,
+    hasTools: activeTools.length > 0,
+  });
   const turnContext = buildTurnContext({
     skill: taughtSkill && { slug: bestSkill.slug, content: taughtSkill.content },
     helper: isLocalOllama && !taughtSkill && selectedTools.length > 0 ? bestSkill : null,
     fact,
     memories: olderMemories(fullUserText, memoryDoc?.content, memoryChars(isLocalOllama)),
+    answerGuidance: buildAnswerStyleBlueprint(queryProfile, { answerStyle }),
   });
   const turnUserMessage = session.messages.findLast((message) => message.role === 'user');
   if (taughtSkill) {
     if (turnUserMessage) turnUserMessage.skillUsed = bestSkill.slug;
     onEvent?.({ type: 'skill_used', slug: bestSkill.slug });
   }
-  const activeTools = isLocalOllama ? compactToolDefinitions(selectedTools) : selectedTools;
 
   // Catalogues are only worth their tokens when the tool that opens them is on offer.
   const canUse = (name) => !isLocalOllama || activeTools.some((tool) => tool.function.name === name);
@@ -556,6 +577,8 @@ export async function runAgentTurn({
       const response = await activeChatFn({
         messages: modelMessages,
         tools: activeTools,
+        thinking: effectiveThinking,
+        sampling,
         signal: abortSignal,
         onEvent: (evt) => {
           if (evt?.type === 'self_improved' && evt.resolvedModel && persistSession) {

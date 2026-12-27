@@ -461,9 +461,10 @@ button, input, textarea, select {
 }
 
 .nav-btn.active {
-  background: var(--bg-hover);
+  background: var(--bg-elevated);
   color: var(--text-primary);
   font-weight: 580;
+  box-shadow: inset 2.5px 0 0 var(--accent);
 }
 
 /* Shortcuts appear with the pointer or the keyboard. Muted text falls just short on the row tint. */
@@ -737,6 +738,11 @@ button, input, textarea, select {
 
 .pill-btn.active {
   background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.pill-btn.smart {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent-text);
 }
 
@@ -1768,21 +1774,69 @@ button, input, textarea, select {
 }
 
 .md-p {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
+  line-height: 1.68;
 }
 
 .md-p:last-child {
   margin-bottom: 0;
 }
 
-.md-h1, .md-h2, .md-h3, .md-h4 {
-  margin: 10px 0 6px;
+.md-h1 {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.28;
+  letter-spacing: -0.02em;
+  margin: 16px 0 8px;
+}
+
+.md-h2 {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 630;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  margin: 16px 0 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.md-h3 {
+  font-size: 15px;
+  font-weight: 620;
+  line-height: 1.38;
+  margin: 13px 0 6px;
+}
+
+.md-h4 {
+  font-size: 13.5px;
   font-weight: 600;
+  color: var(--text-secondary);
+  margin: 10px 0 4px;
+}
+
+.md-body > :is(.md-h1, .md-h2, .md-h3, .md-h4):first-child {
+  margin-top: 0;
 }
 
 .md-list {
-  margin: 4px 0 8px;
-  padding-left: 20px;
+  margin: 6px 0 10px;
+  padding-left: 22px;
+}
+
+.md-list li + li {
+  margin-top: 5px;
+}
+
+.md-list + .md-list {
+  margin-top: -4px;
+}
+
+.md-hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 14px 0;
 }
 
 .md-quote {
@@ -1794,8 +1848,10 @@ button, input, textarea, select {
 }
 
 .md-table-wrap {
-  margin: 10px 0;
+  margin: 12px 0;
   overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
 }
 
 .md-table {
@@ -1806,7 +1862,7 @@ button, input, textarea, select {
 
 .md-table th,
 .md-table td {
-  padding: 8px 16px 8px 0;
+  padding: 9px 14px;
   border-bottom: 1px solid var(--border-subtle);
   text-align: left;
   vertical-align: top;
@@ -1814,12 +1870,43 @@ button, input, textarea, select {
 
 .md-table th {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 620;
   color: var(--text-secondary);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.md-table tbody tr:hover td {
+  background: var(--bg-hover);
 }
 
 .md-table tbody tr:last-child td {
   border-bottom: none;
+}
+
+.md-details {
+  margin: 10px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.md-details-summary {
+  padding: 9px 13px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 580;
+  color: var(--text-primary);
+}
+
+.md-details-summary:hover {
+  background: var(--bg-hover);
+}
+
+.md-details-body {
+  padding: 10px 13px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .md-task-item {
@@ -1845,8 +1932,16 @@ button, input, textarea, select {
   font-family: var(--font-mono);
   font-size: 12.5px;
   background: var(--code-bg);
-  padding: 1px 5px;
-  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+}
+
+.code-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
 }
 
 .code-block {
@@ -2050,6 +2145,77 @@ button, input, textarea, select {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.composer-meta-row {
+  max-width: 760px;
+  margin: 6px auto 0;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.composer-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-draft-tokens {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-find-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 20px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  z-index: 6;
+}
+
+.chat-find-input {
+  width: min(340px, 100%);
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  padding: 4px 10px;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.chat-find-input:focus {
+  border-color: var(--accent);
+}
+
+.chat-find-count {
+  min-width: 54px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.msg-row.msg-find-match {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 10px;
+}
+
+.msg-row.msg-find-current {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+  border-radius: 10px;
 }
 
 #composer-voice-btn.listening {
@@ -5159,6 +5325,20 @@ button, input, textarea, select {
   color: var(--text-muted);
 }
 
+.assistant-reasoned-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 550;
+}
+
+.model-cap-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .msg-action-btn.speaking {
   color: var(--accent-text);
   border-color: var(--accent);
@@ -5334,6 +5514,10 @@ button, input, textarea, select {
 
 .md-callout-body > p:last-child {
   margin-bottom: 0;
+}
+
+.md-callout-body .md-list {
+  margin: 6px 0 2px;
 }
 
 .md-callout-tip { --callout: var(--signal-green); }

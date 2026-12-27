@@ -42,6 +42,9 @@ const TOOL_PHASES = {
   sqlite_query: 'Querying the database',
   large_files: 'Finding large files',
   self_improve: 'Updating its own instructions',
+  delegate_task: 'Delegating sub-task',
+  verify_task: 'Verifying in parallel',
+  swarm_tasks: 'Running parallel agent swarm',
 };
 
 function describeTool(name) {
@@ -76,6 +79,13 @@ export function describeRuntimeState(config = {}, presets = {}, health = {}) {
   const prov = config.provider || 'ollama';
   const model = config.model || 'qwen3.5:4b';
   const thinking = Boolean(config.thinking);
+  const thinkingMode = config.thinkingMode || (config.thinking ? 'on' : 'off');
+  const mode =
+    config.thinking || config.thinkingMode === 'on'
+      ? 'Deep Think'
+      : config.thinkingMode === 'auto'
+        ? 'Smart Think'
+        : 'Fast Mode';
   const isLocal = prov === 'ollama';
   const provLabel = isLocal ? 'Ollama' : presets?.[prov]?.label?.split(' ')[0] || prov;
   const ollama = health.ollama || {};
@@ -90,7 +100,8 @@ export function describeRuntimeState(config = {}, presets = {}, health = {}) {
     isLocal,
     model,
     thinking,
-    mode: thinking ? 'Deep Think' : 'Fast Mode',
+    thinkingMode,
+    mode,
     prov,
     provLabel,
     daemon,

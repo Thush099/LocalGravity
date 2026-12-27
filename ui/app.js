@@ -232,6 +232,9 @@ const state = {
   paletteOpen: false,
   paletteItems: [],
   paletteIndex: 0,
+  findOpen: false,
+  findMatches: [],
+  findIndex: -1,
   slashOpen: false,
   slashItems: [],
   slashIndex: 0,
@@ -397,6 +400,7 @@ function renderWelcomeTaskGrid() {
       promptInput.value = text;
       promptInput.style.height = 'auto';
       promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
+      updateComposerDraftTokens(text);
       promptInput.focus();
       if (e.shiftKey && !text.endsWith(' ')) {
         sendPrompt();
@@ -1410,6 +1414,113 @@ async function loadSchedule() {
   }
 }
 
+function effectiveThinkingMode(cfg = state.config) {
+  if (cfg?.thinkingMode === 'auto') return 'auto';
+  if (cfg?.thinkingMode === 'on') return 'on';
+  if (cfg?.thinkingMode === 'off') return 'off';
+  return cfg?.thinking ? 'on' : 'off';
+}
+
+function describeModelCapabilities(name) {
+  const lower = String(name || '').toLowerCase();
+  if (!lower) return '';
+  if (lower.includes('deepseek-r1')) return 'Deep Reasoning';
+  if (/codellama|qwen.*coder/.test(lower)) return 'Code';
+  if (lower.includes('qwen3') && /\b(?:9b|14b)\b/.test(lower)) return 'Strong Reasoning · Vision · Tools';
+  if (lower.includes('qwen3') && /\b4b\b/.test(lower)) return 'Fast · Vision · Tools';
+  if (lower.includes('gemma4')) return 'Multimodal · Vision';
+  if (/llama|mistral/.test(lower)) return 'General · Code';
+  return '';
+}
+
+function updateComposerDraftTokens(value = '') {
+  const el = $('#composer-draft-tokens');
+  if (!el) return;
+  const len = String(value || '').length;
+  el.textContent = len >= 120 ? `~${Math.ceil(len / 3.5)} tok` : '';
+}
+
+function flashCopied(btn, fallbackLabel = 'Copy') {
+  if (!btn) return;
+  const orig = btn.dataset?.origLabel || (btn.textContent !== 'Copied ✓' ? btn.textContent : '') || fallbackLabel;
+  if (btn.dataset) btn.dataset.origLabel = orig;
+  btn.textContent = 'Copied ✓';
+  clearTimeout(btn._copyResetTimer);
+  btn._copyResetTimer = setTimeout(() => {
+    if (btn.isConnected !== false) btn.textContent = orig;
+  }, 1400);
+}
+
+function clearChatFindHighlights() {
+  const rows = [...(document.querySelectorAll?.('#chat-messages .msg-row') || [])];
+  for (const row of rows) {
+    row.classList?.remove('msg-find-match', 'msg-find-current');
+  }
+}
+
+function updateChatFindMatches(query = '') {
+  clearChatFindHighlights();
+  const countEl = $('#chat-find-count');
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) {
+    state.findMatches = [];
+    state.findIndex = -1;
+    if (countEl) countEl.textContent = '0 / 0';
+    return;
+  }
+  const rows = [...(document.querySelectorAll?.('#chat-messages .msg-row') || [])];
+  const matches = rows.filter((row) => (row.textContent || '').toLowerCase().includes(needle));
+  for (const match of matches) {
+    match.classList?.add('msg-find-match');
+  }
+  state.findMatches = matches;
+  if (matches.length === 0) {
+    state.findIndex = -1;
+    if (countEl) countEl.textContent = 'No matches';
+    return;
+  }
+  state.findIndex = 0;
+  matches[0].classList?.add('msg-find-current');
+  if (countEl) countEl.textContent = `1 / ${matches.length}`;
+  matches[0].scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+}
+
+function jumpChatFindMatch(delta = 1) {
+  const matches = state.findMatches || [];
+  if (matches.length === 0) return;
+  matches[state.findIndex]?.classList?.remove('msg-find-current');
+  state.findIndex = (state.findIndex + delta + matches.length) % matches.length;
+  const active = matches[state.findIndex];
+  active?.classList?.add('msg-find-current');
+  const countEl = $('#chat-find-count');
+  if (countEl) countEl.textContent = `${state.findIndex + 1} / ${matches.length}`;
+  active?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+}
+
+function openChatFindBar() {
+  const bar = $('#chat-find-bar');
+  if (!bar) return;
+  state.findOpen = true;
+  bar.classList.remove('hidden');
+  const input = $('#chat-find-input');
+  if (input) {
+    input.focus?.();
+    input.select?.();
+    updateChatFindMatches(input.value || '');
+  }
+}
+
+function closeChatFindBar({ restoreFocus = true } = {}) {
+  state.findOpen = false;
+  $('#chat-find-bar')?.classList.add('hidden');
+  clearChatFindHighlights();
+  state.findMatches = [];
+  state.findIndex = -1;
+  const countEl = $('#chat-find-count');
+  if (countEl) countEl.textContent = '0 / 0';
+  if (restoreFocus) $('#prompt-input')?.focus?.();
+}
+
 function updateHeaderControls() {
   if (!state.config) return;
   const prov = state.config.provider || 'ollama';
@@ -1426,8 +1537,28 @@ function updateHeaderControls() {
   }
 
   const thinkBtn = $('#thinking-toggle');
-  thinkBtn.classList.toggle('active', Boolean(state.config.thinking));
-  thinkBtn.textContent = `Deep Think: ${state.config.thinking ? 'On' : 'Off'}`;
+  if (thinkBtn) {
+    const mode = effectiveThinkingMode(state.config);
+    thinkBtn.classList.toggle('active', mode === 'on');
+    thinkBtn.classList.toggle('smart', mode === 'auto');
+    const labels = {
+      off: 'Deep Think: Off',
+      auto: 'Deep Think: Auto',
+      on: 'Deep Think: On',
+    };
+    thinkBtn.textContent = labels[mode];
+    thinkBtn.title =
+      mode === 'on'
+        ? 'Deep Think: On (deep reasoning every turn). Click to turn Off.'
+        : mode === 'auto'
+          ? 'Deep Think: Auto (Smart Think on complex questions). Click to turn On.'
+          : 'Deep Think: Off (fastest responses). Click for Auto (Smart Think).';
+  }
+
+  const answerStyleSelect = $('#answer-style-select');
+  if (answerStyleSelect) {
+    answerStyleSelect.value = state.config.answerStyle || 'adaptive';
+  }
 
   const safetyBtn = $('#safety-toggle');
   const isAuto = state.config.safetyMode === 'auto';
@@ -2005,6 +2136,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
   const modelLabel = item.usage?.model || state.config?.model || 'LocalGravity';
   const provKey = item.usage?.provider || state.config?.provider || 'ollama';
   const provLabel = provKey === 'ollama' ? 'Local' : state.presets?.[provKey]?.label?.split(' ')[0] || provKey;
+  const reasonedTagHtml = thinkingCombined.length > 0 ? '<span class="assistant-reasoned-tag">Reasoned</span>' : '';
   const isSpeaking = isBeingRead(idx);
 
   const showActions = !item.isStreaming || item.isError;
@@ -2040,7 +2172,7 @@ function buildDisplayItemHtml(item, idx, isLastCompleted = false) {
     <div class="msg-row" ${item.isStreaming ? 'id="live-assistant-row"' : ''}>
       <div class="msg-assistant${item.isError ? ' error' : ''}">
         ${liveStatusHtml}
-        <div class="assistant-identity"><span>${escapeHtml(modelLabel)}</span><span class="assistant-provider-tag">${escapeHtml(provLabel)}</span></div>
+        <div class="assistant-identity"><span>${escapeHtml(modelLabel)}</span><span class="assistant-provider-tag">${escapeHtml(provLabel)}</span>${reasonedTagHtml}</div>
         ${stepsToggleHtml}
         <div class="live-plan-slot">${isFolded ? '' : buildPlanHtml(item)}</div>
         <div class="live-thinking-slot">${isFolded ? '' : thinkingHtml}</div>
@@ -2276,7 +2408,9 @@ async function openSession(id) {
   state.expandedToolGroups.clear();
   state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
-  if (state.activeSession?.id !== id) {
+  const switchedSession = state.activeSession?.id !== id;
+  if (switchedSession) {
+    closeChatFindBar({ restoreFocus: false });
     closeArtifactCanvas();
     state.artifactsList = [];
     state.activeArtifact = null;
@@ -2292,6 +2426,9 @@ async function openSession(id) {
   switchView('agent');
   await loadSessions();
   renderMessages(true);
+  if (!switchedSession && state.findOpen) {
+    updateChatFindMatches($('#chat-find-input')?.value || '');
+  }
 }
 
 async function createNewTask() {
@@ -2309,6 +2446,7 @@ async function createNewTask() {
   state.expandedToolGroups.clear();
   state.debugTreeOpen.clear();
   state.editingMessageIndex = null;
+  closeChatFindBar({ restoreFocus: false });
   closeArtifactCanvas();
   state.artifactsList = [];
   state.activeArtifact = null;
@@ -2321,6 +2459,7 @@ async function createNewTask() {
   await loadSessions();
   switchView('agent');
   renderMessages(true);
+  updateComposerDraftTokens('');
   $('#prompt-input').focus();
 }
 
@@ -2404,6 +2543,7 @@ async function selectSlashItem(index) {
     if (input) {
       input.value = '';
       input.style.height = 'auto';
+      updateComposerDraftTokens('');
     }
     await item.action();
     return;
@@ -2412,6 +2552,7 @@ async function selectSlashItem(index) {
     input.value = item.prompt || '';
     input.style.height = 'auto';
     input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
+    updateComposerDraftTokens(input.value);
     input.focus();
   }
   if (item.autoRun) {
@@ -2534,6 +2675,7 @@ async function sendPrompt(overridePayload = null) {
     if (!overridePayload) {
       input.value = '';
       input.style.height = 'auto';
+      updateComposerDraftTokens('');
       state.attachments = [];
       renderAttachments();
     }
@@ -2547,6 +2689,7 @@ async function sendPrompt(overridePayload = null) {
   if (!overridePayload) {
     input.value = '';
     input.style.height = 'auto';
+    updateComposerDraftTokens('');
     state.attachments = [];
     renderAttachments();
   }
@@ -2597,6 +2740,8 @@ async function sendPrompt(overridePayload = null) {
         provider: state.config?.provider,
         model: state.config?.model,
         thinking: state.config?.thinking,
+        thinkingMode: effectiveThinkingMode(state.config),
+        answerStyle: $('#answer-style-select')?.value || state.config?.answerStyle || 'adaptive',
         safetyMode: state.config?.safetyMode,
         cwd: session.cwd || undefined,
         mode,
@@ -2767,10 +2912,12 @@ function renderModelPopover() {
             const tps = Number(speeds[m.name]?.tps) || 0;
             const speedText = tps > 0 ? ` · ~${tps.toFixed(1)} tok/s` : '';
             const fastestTag = fastestModel === m.name && tps > 0 ? ' · fastest' : '';
+            const caps = describeModelCapabilities(m.name);
+            const capsHtml = caps ? ` <span class="model-cap-tag">· ${escapeHtml(caps)}</span>` : '';
             return `
           <button type="button" class="popover-item ${currentProv === 'ollama' && currentModel === m.name ? 'selected' : ''}" data-provider="ollama" data-model="${escapeHtml(m.name)}">
             <span>${escapeHtml(m.name)}</span>
-            <small>${formatBytes(m.size)}${speedText}${fastestTag}</small>
+            <small>${formatBytes(m.size)}${speedText}${fastestTag}${capsHtml}</small>
           </button>`;
           })
           .join('')
@@ -3159,11 +3306,13 @@ function renderSettingsView() {
           m.name === activeOllamaModel
             ? '<span class="pill pill-green"><span class="pill-dot"></span>Active</span>'
             : '<span class="pill pill-muted"><span class="pill-dot"></span>Ready</span>';
+        const caps = describeModelCapabilities(m.name);
+        const capsHtml = caps ? ` <span class="model-cap-tag">· ${escapeHtml(caps)}</span>` : '';
         return `
       <div class="model-row">
         <div>
           <strong>${escapeHtml(m.name)}</strong>
-          <div class="status-sub">${formatBytes(m.size)}</div>
+          <div class="status-sub">${formatBytes(m.size)}${capsHtml}</div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           ${pill}
@@ -4451,11 +4600,7 @@ function wireEvents() {
     const copyCodeBtn = e.target.closest('.copy-code-btn');
     if (copyCodeBtn) {
       navigator.clipboard.writeText(copyCodeBtn.dataset.code || '');
-      const orig = copyCodeBtn.textContent;
-      copyCodeBtn.textContent = 'Copied ✓';
-      setTimeout(() => {
-        if (copyCodeBtn.isConnected) copyCodeBtn.textContent = orig || 'Copy';
-      }, 1500);
+      flashCopied(copyCodeBtn, 'Copy');
       showToast('Code copied');
       return;
     }
@@ -4599,6 +4744,7 @@ function wireEvents() {
     if (copyReplyBtn) {
       const target = state.displayedItems[Number(copyReplyBtn.dataset.idx)];
       navigator.clipboard.writeText(target?.content || '');
+      flashCopied(copyReplyBtn, 'Copy');
       showToast('Reply copied to clipboard');
       return;
     }
@@ -4888,14 +5034,59 @@ function wireEvents() {
     }
   });
 
-  $('#thinking-toggle').addEventListener('click', async () => {
+  $('#thinking-toggle')?.addEventListener('click', async () => {
+    const cycle = { off: 'auto', auto: 'on', on: 'off' };
+    const nextMode = cycle[effectiveThinkingMode(state.config)] || 'auto';
     const res = await apiRequest('/api/models/config', {
       method: 'POST',
-      body: JSON.stringify({ thinking: !state.config.thinking }),
+      body: JSON.stringify({ thinkingMode: nextMode, thinking: nextMode === 'on' }),
     });
     state.config = res.config;
     updateHeaderControls();
+    const toastMap = {
+      off: 'Deep Think: Off (fastest responses)',
+      auto: 'Deep Think: Auto (reasons on complex questions)',
+      on: 'Deep Think: On (deep reasoning every turn)',
+    };
+    showToast(toastMap[nextMode]);
   });
+
+  $('#answer-style-select')?.addEventListener('change', async (e) => {
+    const answerStyle = e.target.value || 'adaptive';
+    try {
+      const res = await apiRequest('/api/models/config', {
+        method: 'POST',
+        body: JSON.stringify({ answerStyle }),
+      });
+      state.config = res.config;
+      updateHeaderControls();
+      const label = e.target.options?.[e.target.selectedIndex]?.text || `Style: ${answerStyle}`;
+      showToast(label);
+    } catch (err) {
+      showToast(err.message || 'Could not update answer style');
+    }
+  });
+
+  $('#chat-find-btn')?.addEventListener('click', () => {
+    if (state.findOpen) closeChatFindBar();
+    else openChatFindBar();
+  });
+  $('#chat-find-input')?.addEventListener('input', (e) => {
+    updateChatFindMatches(e.target?.value || '');
+  });
+  $('#chat-find-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      jumpChatFindMatch(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeChatFindBar();
+    }
+  });
+  $('#chat-find-prev')?.addEventListener('click', () => jumpChatFindMatch(-1));
+  $('#chat-find-next')?.addEventListener('click', () => jumpChatFindMatch(1));
+  $('#chat-find-close')?.addEventListener('click', () => closeChatFindBar());
 
   $('#safety-toggle').addEventListener('click', async () => {
     const next = state.config.safetyMode === 'auto' ? 'ask' : 'auto';
@@ -4935,6 +5126,7 @@ function wireEvents() {
     promptInput.style.height = 'auto';
     promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
     const val = promptInput.value;
+    updateComposerDraftTokens(val);
     if (val.startsWith('/') && !/\s/.test(val)) {
       renderSlashMenu(val.slice(1));
     } else if (state.slashOpen) {
@@ -4995,6 +5187,7 @@ function wireEvents() {
       promptInput.value = promptInput.value ? `${promptInput.value}\n\n${clip}` : clip;
       promptInput.style.height = 'auto';
       promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
+      updateComposerDraftTokens(promptInput.value);
       promptInput.focus();
       showToast('Inserted clipboard text');
     } catch (err) {
@@ -5344,6 +5537,7 @@ function wireEvents() {
   $$('.copy-code-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       navigator.clipboard.writeText(btn.dataset.code || '');
+      flashCopied(btn, 'Copy');
       showToast('Command copied');
     });
   });
@@ -5443,10 +5637,28 @@ function wireEvents() {
         document.getElementById(popoverPlan.focusTrigger)?.focus();
         return;
       }
+      if (state.findOpen) {
+        e.preventDefault();
+        closeChatFindBar();
+        return;
+      }
       if (state.artifactDrawerOpen) {
         e.preventDefault();
         closeArtifactCanvas();
       }
+      return;
+    }
+    if (
+      (e.metaKey || e.ctrlKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      String(e.key || '').toLowerCase() === 'f' &&
+      state.view === 'agent' &&
+      !state.paletteOpen &&
+      $('#modal-backdrop').classList.contains('hidden')
+    ) {
+      e.preventDefault();
+      openChatFindBar();
       return;
     }
     // Arrow keys move between the items of an open popover (only when it is the topmost
