@@ -90,3 +90,28 @@ test('a running tool names the work instead of saying "Running tools"', () => {
   // A finished tool must not keep claiming the phase.
   assert.equal(phase([{ status: 'ok', name: 'read_email' }]), 'Running model');
 });
+
+test('describeRuntimeState derives Smart Think, Deep Think, and Fast Mode from thinkingMode', () => {
+  const auto = describeRuntimeState({ provider: 'ollama', model: 'qwen3.5:9b', thinkingMode: 'auto' }, {}, {});
+  assert.equal(auto.thinkingMode, 'auto');
+  assert.equal(auto.mode, 'Smart Think');
+
+  const on = describeRuntimeState({ provider: 'ollama', model: 'qwen3.5:9b', thinkingMode: 'on' }, {}, {});
+  assert.equal(on.thinkingMode, 'on');
+  assert.equal(on.mode, 'Deep Think');
+
+  const off = describeRuntimeState({ provider: 'ollama', model: 'qwen3.5:9b', thinkingMode: 'off' }, {}, {});
+  assert.equal(off.thinkingMode, 'off');
+  assert.equal(off.mode, 'Fast Mode');
+
+  const defaultMode = describeRuntimeState({ provider: 'ollama', model: 'qwen3.5:9b' }, {}, {});
+  assert.equal(defaultMode.thinkingMode, 'off');
+  assert.equal(defaultMode.mode, 'Fast Mode');
+});
+
+test('live status names delegation, verification, and swarm tools', () => {
+  const phase = (name) => getLivePhase({ thinking: [], tools: [{ status: 'running', name }], content: '' }, 'model');
+  assert.equal(phase('delegate_task'), 'Delegating sub-task');
+  assert.equal(phase('verify_task'), 'Verifying in parallel');
+  assert.equal(phase('swarm_tasks'), 'Running parallel agent swarm');
+});

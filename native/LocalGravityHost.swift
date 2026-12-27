@@ -309,7 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.isMovableByWindowBackground = false
         window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 920, height: 600)
-        window.backgroundColor = NSColor(srgbRed: 0.043, green: 0.047, blue: 0.059, alpha: 1.0)
+        window.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.090, alpha: 1.0)
         window.isReleasedWhenClosed = false
 
         visualEffectView = NSVisualEffectView(frame: rect)
@@ -527,7 +527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             switch theme {
             case "light":
                 window.appearance = NSAppearance(named: .aqua)
-                window.backgroundColor = NSColor(srgbRed: 0.957, green: 0.961, blue: 0.973, alpha: 1.0)
+                window.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
             case "nord":
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = NSColor(srgbRed: 0.180, green: 0.204, blue: 0.251, alpha: 1.0)
@@ -542,7 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 window.backgroundColor = NSColor(srgbRed: 0.153, green: 0.157, blue: 0.133, alpha: 1.0)
             case "dark":
                 window.appearance = NSAppearance(named: .darkAqua)
-                window.backgroundColor = NSColor(srgbRed: 0.043, green: 0.047, blue: 0.059, alpha: 1.0)
+                window.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.090, alpha: 1.0)
             default:
                 window.appearance = nil
                 window.backgroundColor = NSColor.windowBackgroundColor

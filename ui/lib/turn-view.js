@@ -41,11 +41,35 @@ export function followupsFor(item) {
     return [{ label: 'Continue', prompt: 'Continue from where you stopped. Do not repeat what you already did or wrote.' }];
   }
   const followups = [];
-  if (String(item.content || '').length > LONG_REPLY_CHARS) {
+  const text = String(item.content || '');
+  if (text.length > LONG_REPLY_CHARS) {
     followups.push({ label: 'Summarize in 3 bullets', prompt: 'Summarize the previous answer in 3 crisp bullet points.' });
   }
-  if ((item.tools || []).some((tool) => CHANGING_TOOLS.has(tool.name))) {
+  const hasChangingTool = (item.tools || []).some((tool) => CHANGING_TOOLS.has(tool.name));
+  if (/```[\s\S]+?```/.test(text)) {
+    followups.push({
+      label: 'Explain code step by step',
+      prompt: 'Walk through the code above step by step and highlight key edge cases.',
+    });
+    if (!hasChangingTool) {
+      followups.push({
+        label: 'Write unit tests',
+        prompt: 'Write clean, runnable unit tests covering the code above including edge cases.',
+      });
+    }
+  } else if (/\|[^\n]+\|\n\|[\s:-]+\|/.test(text)) {
+    followups.push({
+      label: 'Recommend best option for me',
+      prompt: 'Based on that comparison, give me a concrete recommendation with next steps.',
+    });
+  } else if (/^#{1,3}\s+\S/m.test(text) && text.length >= 240) {
+    followups.push({
+      label: 'Give a practical example',
+      prompt: 'Show a concrete, real-world example of this in action.',
+    });
+  }
+  if (hasChangingTool) {
     followups.push({ label: 'Verify & run tests', prompt: 'Verify the changes and run the relevant checks or tests cleanly.' });
   }
-  return followups;
+  return followups.slice(0, 3);
 }

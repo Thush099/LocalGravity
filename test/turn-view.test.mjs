@@ -52,3 +52,42 @@ test('a reply that stopped early offers to continue, and nothing else', () => {
     assert.match(followups[0].prompt, /continue/i);
   }
 });
+
+test('smart follow-ups react to code blocks, tables, and headings and cap at 3', () => {
+  const labels = (item) => followupsFor(item).map((f) => f.label);
+
+  assert.deepEqual(
+    labels({ content: 'Here you go:\n```js\nconst x = 1;\n```', tools: [] }),
+    ['Explain code step by step', 'Write unit tests']
+  );
+
+  assert.deepEqual(
+    labels({ content: 'Updated:\n```js\nconst x = 1;\n```', tools: [tool('edit_file')] }),
+    ['Explain code step by step', 'Verify & run tests']
+  );
+
+  assert.deepEqual(
+    labels({ content: `${'intro '.repeat(250)}\n\`\`\`js\nconst x = 1;\n\`\`\``, tools: [] }),
+    ['Summarize in 3 bullets', 'Explain code step by step', 'Write unit tests']
+  );
+
+  assert.deepEqual(
+    labels({ content: `${'intro '.repeat(250)}\n\`\`\`js\nconst x = 1;\n\`\`\``, tools: [tool('write_file')] }),
+    ['Summarize in 3 bullets', 'Explain code step by step', 'Verify & run tests']
+  );
+
+  assert.deepEqual(
+    labels({ content: '| Option | Cost |\n| --- | --- |\n| A | $10 |\n| B | $20 |', tools: [] }),
+    ['Recommend best option for me']
+  );
+
+  assert.deepEqual(
+    labels({ content: `## Overview\n${'word '.repeat(55)}`, tools: [] }),
+    ['Give a practical example']
+  );
+
+  assert.deepEqual(
+    labels({ content: '## Short heading\nToo brief.', tools: [] }),
+    []
+  );
+});

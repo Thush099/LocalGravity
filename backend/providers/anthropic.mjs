@@ -90,6 +90,7 @@ export async function streamAnthropicChat({
   model = 'claude-sonnet-5-6',
   messages,
   tools,
+  thinking = false,
   signal,
   onEvent,
   retryOptions,
@@ -105,6 +106,7 @@ export async function streamAnthropicChat({
     stream: true,
     messages: payload.messages,
   };
+  if (thinking === true) body.thinking = { type: 'enabled', budget_tokens: 8192 };
   if (payload.system) body.system = payload.system;
   if (payload.tools && payload.tools.length > 0) body.tools = payload.tools;
 

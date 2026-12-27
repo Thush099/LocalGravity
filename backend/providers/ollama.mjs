@@ -397,6 +397,7 @@ export async function streamOllamaChat({
   messages,
   tools,
   thinking = false,
+  sampling,
   numCtx = 8192,
   signal,
   onEvent,
@@ -415,6 +416,7 @@ export async function streamOllamaChat({
         num_ctx: Number(numCtx) || 8192,
         num_batch: 512,
         temperature: 0.2,
+        ...(sampling && typeof sampling === 'object' ? sampling : {}),
       },
     };
     if (includeThink) payload.think = Boolean(thinking);

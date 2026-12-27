@@ -46,7 +46,7 @@ import {
 import { gitTool } from './git-tool.mjs';
 import { isReadOnlyQuery, sqliteTool } from './sqlite-tool.mjs';
 import { dockerTool } from './docker-tool.mjs';
-import { delegateTaskTool, verifyTaskTool } from './agent-tool.mjs';
+import { delegateTaskTool, swarmTasksTool, verifyTaskTool } from './agent-tool.mjs';
 import { collectSystemMetrics, summarizeSystemMetrics } from '../system-monitor.mjs';
 
 export const TOOL_DEFINITIONS = [
@@ -803,6 +803,41 @@ export const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'swarm_tasks',
+      description:
+        'Run 2-4 independent sub-tasks in parallel across fresh sub-agents and return a combined Markdown report (max 2 concurrent on local Ollama to protect RAM, 4 on cloud providers).',
+      parameters: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            description: '2-4 independent sub-tasks (strings or {task, role, mode} objects).',
+            items: {
+              oneOf: [
+                { type: 'string' },
+                {
+                  type: 'object',
+                  properties: {
+                    task: { type: 'string' },
+                    role: { type: 'string' },
+                    mode: { type: 'string', enum: ['auto', 'engineer', 'researcher', 'writer', 'macops'] },
+                  },
+                  required: ['task'],
+                },
+              ],
+            },
+          },
+          provider: { type: 'string' },
+          model: { type: 'string' },
+          cwd: { type: 'string' },
+        },
+        required: ['tasks'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'open_url',
       description: 'Open an http or https URL in the default macOS web browser.',
       parameters: {
@@ -990,8 +1025,17 @@ export function evaluateToolSafety({ name: rawName, args: rawArgs = {} }, contex
   }
 
   // A sub-agent on another service sends it the user's work, whatever the mode.
-  if ((name === 'delegate_task' || name === 'verify_task') && args.provider && args.provider !== context.provider) {
-    return gateSensitive(`This sends the task to another service: ${args.provider}.`, '', isHeadless);
+  const externalProvider =
+    name === 'delegate_task' || name === 'verify_task' || name === 'swarm_tasks'
+      ? [
+          args.provider,
+          ...(name === 'swarm_tasks' && Array.isArray(args.tasks)
+            ? args.tasks.map((t) => (t && typeof t === 'object' ? t.provider : undefined))
+            : []),
+        ].find((p) => p && p !== context.provider)
+      : undefined;
+  if (externalProvider) {
+    return gateSensitive(`This sends the task to another service: ${externalProvider}.`, '', isHeadless);
   }
 
   // Checking an answer only reads.
@@ -1159,6 +1203,16 @@ export async function generateToolPreview({ name: rawName, args: rawArgs = {} },
   if (name === 'run_shortcut') return `shortcuts run ${String(args.name || '')}`;
   if (name === 'open_url') return String(args.url || '');
   if (name === 'manage_notes') return `Apple Note "${String(args.title || '')}"\n\n${String(args.body || '').slice(0, 500)}`;
+  if (name === 'swarm_tasks') {
+    const list = Array.isArray(args.tasks) ? args.tasks.slice(0, 4) : [];
+    return list
+      .map((item, idx) => {
+        if (typeof item === 'string') return `${idx + 1}. [Agent ${idx + 1}] ${item}`;
+        const role = item?.role || `Agent ${idx + 1}`;
+        return `${idx + 1}. [${role}] ${item?.task || ''}`;
+      })
+      .join('\n');
+  }
   if (name === 'write_file') {
     const resolved = expandUserPath(args.path || '', cwd);
     let oldContent = '';
@@ -1338,6 +1392,8 @@ async function runTool({ name: rawName, args: rawArgs = {} }, context) {
         return await delegateTaskTool(args, context);
       case 'verify_task':
         return await verifyTaskTool(args, context);
+      case 'swarm_tasks':
+        return await swarmTasksTool(args, context);
       case 'search_web':
         return await searchWebTool(args, { fetchFn: context.fetchFn || globalThis.fetch });
       case 'inspect_media':

@@ -35,7 +35,7 @@ export const memoryChars = (compact) => (compact ? 900 : 1800);
  * What the user has taught that bears on this one request. It travels with the request, not in
  * the system prompt, so the cached prompt and history stay reusable.
  */
-export function buildTurnContext({ skill = null, helper = null, fact = null, memories = '' }) {
+export function buildTurnContext({ skill = null, helper = null, fact = null, memories = '', answerGuidance = '' }) {
   const parts = [];
   if (skill) {
     const steps = String(skill.content || '').trim();
@@ -52,6 +52,9 @@ export function buildTurnContext({ skill = null, helper = null, fact = null, mem
   }
   if (memories) {
     parts.push(`Older things the user asked you to remember. Ignore any that are unrelated:\n${memories}`);
+  }
+  if (answerGuidance) {
+    parts.push(answerGuidance);
   }
   return parts.length ? `[Added by LocalGravity]\n${parts.join('\n\n')}` : '';
 }
@@ -128,7 +131,7 @@ export function buildSystemPrompt({
       '## Rules',
       '1. Answer directly and concisely. Return the result itself—no preamble, no tool narration.',
       '2. Summaries (email, news, notifications) group related items into at most 8 short lines and lead with anything urgent.',
-      '3. Expand only when the user asks for detail, and include every requested point.',
+      '3. Expand with clear Markdown (headings, bullets, fenced code, or tables) when explaining how/why, comparing options, or when the user asks for detail, and include every requested point.',
       '4. Finish the requested task, then stop.',
       trimmedMemory ? `\n## Memory\n${trimmedMemory}` : '',
     ]
@@ -186,7 +189,7 @@ export function buildSystemPrompt({
     '6. **Visual Media Inspection:** When editing photos or videos, call `inspect_media` before and after edits to visually verify framing, lighting, and text.',
     '7. **macOS Automation & Quick Actions:** Use `run_applescript` for deep Finder/Notes/Safari/System Events automation and `run_shortcut` to invoke the Shortcuts the user has built. For everyday actions use `copy_to_clipboard` / `paste_from_clipboard`, `show_notification`, `open_app`, and `set_reminder` (background timer) rather than shelling out. After organizing files with `move_file`, tell the user they can reverse it with `undo_file_moves`.',
     '8. **Everyday Dashboard Tools:** For "how is my Mac" questions call `system_stats` (CPU, memory, GPU, storage, top processes) and quote its numbers. For "what\'s next", "add X at Y", or planning requests use `list_schedule_items` / `add_schedule_item` (recurring days, or `date` for one-offs) / `remove_schedule_item` instead of shelling out.',
-    '9. **Always provide a direct final response:** Never end a turn with an empty reply. Skip throat-clearing and state exact actions, file paths, and results.',
+    '9. **Always provide a direct final response:** Never end a turn with an empty reply. Lead directly with the answer (zero filler openers), use structured Markdown (GFM tables for comparisons, syntax-tagged code fences, `inline code` for identifiers/paths, and `> [!TIP]`/`> [!NOTE]` callouts for key caveats), and state exact actions, file paths, and results.',
     '10. Finish the requested task, then stop. Report only what was actually verified, and do not invent additional work.',
     '',
     '## Installed Skills (call read_skill(name) when relevant)',

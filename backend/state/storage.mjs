@@ -14,6 +14,8 @@ export const DEFAULT_CONFIG = {
   model: 'qwen3.5:4b',
   numCtx: 8192,
   thinking: false,
+  thinkingMode: 'auto',
+  answerStyle: 'adaptive',
   safetyMode: 'ask',
   customBaseUrl: '',
   customModel: '',

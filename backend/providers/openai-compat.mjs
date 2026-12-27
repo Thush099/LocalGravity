@@ -129,6 +129,7 @@ export async function streamOpenAIChat({
   model,
   messages,
   tools,
+  thinking = false,
   signal,
   onEvent,
   extraHeaders = {},
@@ -147,6 +148,9 @@ export async function streamOpenAIChat({
     messages: toOpenAIMessages(messages),
     stream: true,
   };
+  if (thinking === true && /^(?:o1|o3|o4)\b/i.test(String(model || ''))) {
+    body.reasoning_effort = 'high';
+  }
   if (Array.isArray(tools) && tools.length > 0) {
     body.tools = tools;
   }
