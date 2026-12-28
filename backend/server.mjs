@@ -670,8 +670,31 @@ export function createAgentServer({
           ok: true,
           status: 'healthy',
           service: 'localgravity',
-          version: '1.1.0',
+          version: '1.2.0',
           uptimeSeconds: Math.round(process.uptime()),
+        });
+        return;
+      }
+
+      // Lightweight unauthenticated process telemetry probe
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/metrics') {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end();
+          return;
+        }
+        const mem = process.memoryUsage();
+        sendJson(res, 200, {
+          status: 'ok',
+          uptime_sec: Math.round(process.uptime()),
+          memory_rss_bytes: mem.rss,
+          heap_used_bytes: mem.heapUsed,
+          pid: process.pid,
+          node_version: process.version,
         });
         return;
       }

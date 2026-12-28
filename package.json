@@ -1,6 +1,6 @@
 {
   "name": "localgravity",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": false,
   "type": "module",
   "description": "Native macOS AI command center for local Ollama & cloud models — Smart Think, parallel agent swarm, split-pane Artifact Canvas, per-chat project folders, edit/branch/pin chat controls, agent modes, voice/TTS, live SVG telemetry graphs, 50 Mac/web tools, and zero npm dependencies.",

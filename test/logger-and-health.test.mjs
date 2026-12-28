@@ -60,12 +60,25 @@ test('GET /health and HEAD /health respond without auth while /api/health stays 
     assert.equal(body.ok, true);
     assert.equal(body.status, 'healthy');
     assert.equal(body.service, 'localgravity');
-    assert.equal(body.version, '1.1.0');
+    assert.equal(body.version, '1.2.0');
     assert.equal(typeof body.uptimeSeconds, 'number');
     assert.equal('authToken' in body, false);
 
     const headRes = await fetch(`http://127.0.0.1:${port}/health`, { method: 'HEAD' });
     assert.equal(headRes.status, 200);
+
+    const metricsRes = await fetch(`http://127.0.0.1:${port}/metrics`);
+    assert.equal(metricsRes.status, 200);
+    const metrics = await metricsRes.json();
+    assert.equal(metrics.status, 'ok');
+    assert.equal(typeof metrics.uptime_sec, 'number');
+    assert.equal(typeof metrics.memory_rss_bytes, 'number');
+    assert.equal(typeof metrics.heap_used_bytes, 'number');
+    assert.equal(metrics.pid, process.pid);
+    assert.equal(metrics.node_version, process.version);
+
+    const metricsHeadRes = await fetch(`http://127.0.0.1:${port}/metrics`, { method: 'HEAD' });
+    assert.equal(metricsHeadRes.status, 200);
 
     const unauthApi = await fetch(`http://127.0.0.1:${port}/api/health`);
     assert.equal(unauthApi.status, 401);

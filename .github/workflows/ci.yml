@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Node.js
@@ -34,15 +34,15 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
-      - name: Audit dependency vulnerabilities
+      - name: Run security audit
         run: npm audit --audit-level=high
 
-  test-and-bundle:
-    name: Tests, Coverage & macOS App Bundle
-    runs-on: macos-latest
+  test-and-coverage:
+    name: Unit Tests & Coverage
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Node.js
@@ -54,22 +54,13 @@ jobs:
       - name: Install dev dependencies
         run: npm ci
 
-      - name: Install ffmpeg (used by the media inspection tool)
-        run: brew install ffmpeg
+      - name: Install ffmpeg for media inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
 
-      - name: Run syntax & unit checks
+      - name: Run syntax checks and unit tests
         run: npm run check
 
-      - name: Run test suite with coverage report
+      - name: Run test coverage
         run: npm run test:coverage
-
-      - name: Build and verify macOS app bundle
-        timeout-minutes: 5
-        env:
-          APP_BUNDLE_OVERRIDE: ${{ runner.temp }}/LocalGravity-CI.app
-          LOCALGRAVITY_ADHOC_SIGNING: '1'
-        run: |
-          bash scripts/build-app.sh
-          plutil -lint "$APP_BUNDLE_OVERRIDE/Contents/Info.plist"
-          codesign --verify --deep --strict "$APP_BUNDLE_OVERRIDE"
-          test -x "$APP_BUNDLE_OVERRIDE/Contents/MacOS/LocalGravity"

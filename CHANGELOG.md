@@ -2,6 +2,17 @@
 
 All notable changes to LocalGravity are documented in this file.
 
+## [1.2.0] - 2026-12-28
+
+### Added
+- Lightweight unauthenticated `GET /metrics` (`HEAD /metrics`) runtime metrics endpoint (`uptime_sec`, `memory_rss_bytes`, `heap_used_bytes`, `pid`, `node_version`).
+- `.editorconfig` and `.prettierrc.json` formatting conventions.
+- Tag-triggered release workflow (`.github/workflows/release.yml`) with macOS app bundle packaging and Docker image verification.
+- Dependabot package grouping for `eslint` and `@eslint/*` to prevent peer-dependency split PRs.
+
+### Changed
+- Moved `Unit Tests & Coverage` CI job to `ubuntu-latest` for fast, reliable verification on every push.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added
