@@ -1,0 +1,11 @@
+node_modules
+build
+dist
+*.app
+.git
+.github
+.env
+*.log
+docs/screenshots
+graphify-out
+test

@@ -87,8 +87,11 @@ import {
 } from './tools/macos-tool.mjs';
 import { startAgendaNotifier } from './agenda-notifier.mjs';
 import { assertPublicHttpUrl, readCappedText, safePublicFetch } from './net-guard.mjs';
+import { createLogger } from './logger.mjs';
 import { expandUserPath } from './tools/safety.mjs';
 import { collectSystemMetrics } from './system-monitor.mjs';
+
+const serverLog = createLogger('server');
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -416,6 +419,7 @@ export function createAgentServer({
   collectMetricsFn = collectSystemMetrics,
   checkOllamaFn = checkOllamaHealth,
   runSettleMs = 3000,
+  host = process.env.LOCALGRAVITY_HOST || '127.0.0.1',
 } = {}) {
   const token = authToken || process.env.AUTH_TOKEN || crypto.randomBytes(32).toString('hex');
   const activeRuns = new Map();
@@ -651,6 +655,27 @@ export function createAgentServer({
     const sendJson = (targetRes, status, data) => writeJsonResponse(targetRes, status, data, req);
 
     try {
+      // Lightweight unauthenticated container & process liveness probe (zero config or secret exposure)
+      if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/health' || pathname === '/healthz')) {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end();
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          status: 'healthy',
+          service: 'localgravity',
+          version: '1.1.0',
+          uptimeSeconds: Math.round(process.uptime()),
+        });
+        return;
+      }
+
       // Static UI assets + bootstrap cookie + sandboxed artifact iframe
       if (!pathname.startsWith('/api/')) {
         if (pathname.startsWith('/preview-sandbox/')) {
@@ -1844,8 +1869,12 @@ export function createAgentServer({
 
       sendJson(res, 404, { ok: false, error: 'Endpoint not found' });
     } catch (err) {
+      const status = Number(err?.statusCode) || 500;
+      if (status >= 500) {
+        serverLog.error('Unhandled request error', { method: req.method, pathname, error: err });
+      }
       if (!res.headersSent) {
-        sendJson(res, Number(err?.statusCode) || 500, { ok: false, error: err.message });
+        sendJson(res, status, { ok: false, error: err.message });
       } else if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({ type: 'error', message: err.message })}\n\n`);
         res.end();
@@ -1868,12 +1897,13 @@ export function createAgentServer({
       ]);
       await new Promise((resolve, reject) => {
         server.once('error', reject);
-        server.listen(port, '127.0.0.1', () => {
+        server.listen(port, host, () => {
           server.removeListener('error', reject);
           resolve();
         });
       });
       const addr = server.address();
+      serverLog.info('Server listening', { host, port: addr.port });
       if (agendaNotifications && process.env.LOCALGRAVITY_DISABLE_AGENDA_NOTIFIER !== '1') {
         agendaStop = startAgendaNotifier({ paths, notify: showNotificationTool });
       }

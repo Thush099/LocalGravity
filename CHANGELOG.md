@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to LocalGravity are documented in this file.
+
+## [1.1.0] - 2026-12-27
+
+### Added
+- Structured JSON-lines backend logger (`backend/logger.mjs`) with log-level filtering and automatic secret/token redaction.
+- Lightweight unauthenticated `GET /health` (`HEAD /health`) liveness endpoint for process supervisors and container healthchecks (keeping `/api/health` authenticated).
+- `Dockerfile`, `docker-compose.yml` (Node 22 headless runtime + Ollama container stack), `.dockerignore`, and `.env.example` for isolated environment evaluation.
+- Enforced ESLint flat config (`eslint.config.mjs`), `package-lock.json` for reproducible dev installs, Node test coverage execution (`npm run test:coverage`), and Dependabot automation.
+
+## [1.0.0] - 2026-12-20
+
+### Added
+- Native macOS Swift `WKWebView` application host paired with zero-runtime-dependency Node.js agent server.
+- Query intelligence, Smart Think routing, parallel sub-task swarm, split-pane Artifact Canvas, Apple Silicon SVG telemetry monitor, and 50 Mac & web tools.

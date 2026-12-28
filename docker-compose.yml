@@ -1,0 +1,37 @@
+services:
+  localgravity:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3847:3847"
+    environment:
+      LOCALGRAVITY_HOST: "0.0.0.0"
+      PORT: "3847"
+      LOCALGRAVITY_HOME: "/data"
+      OLLAMA_HOST: "http://ollama:11434"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    volumes:
+      - localgravity_data:/data
+    depends_on:
+      ollama:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3847/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  localgravity_data:
+  ollama_models:

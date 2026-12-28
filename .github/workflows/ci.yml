@@ -14,24 +14,54 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Tests & syntax
-    runs-on: macos-latest
+  lint-and-audit:
+    name: ESLint & Security Audit
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+
+      - name: Install dev dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Audit dependency vulnerabilities
+        run: npm audit --audit-level=high
+
+  test-and-bundle:
+    name: Tests, Coverage & macOS App Bundle
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dev dependencies
+        run: npm ci
 
       - name: Install ffmpeg (used by the media inspection tool)
         run: brew install ffmpeg
 
-      - name: Run checks
+      - name: Run syntax & unit checks
         run: npm run check
+
+      - name: Run test suite with coverage report
+        run: npm run test:coverage
 
       - name: Build and verify macOS app bundle
         timeout-minutes: 5

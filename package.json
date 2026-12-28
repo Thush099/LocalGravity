@@ -1,17 +1,24 @@
 {
   "name": "localgravity",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "type": "module",
   "description": "Native macOS AI command center for local Ollama & cloud models — Smart Think, parallel agent swarm, split-pane Artifact Canvas, per-chat project folders, edit/branch/pin chat controls, agent modes, voice/TTS, live SVG telemetry graphs, 50 Mac/web tools, and zero npm dependencies.",
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
+    "lint": "eslint backend ui scripts test",
     "check": "bash scripts/check.sh",
     "bench": "node scripts/bench.mjs",
     "eval": "node scripts/eval.mjs",
     "start": "node backend/server.mjs",
     "build:app": "bash scripts/build-app.sh",
     "uninstall:app": "bash scripts/uninstall.sh"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "eslint": "^9.17.0",
+    "globals": "^15.14.0"
   },
   "engines": {
     "node": ">=22.0.0"
