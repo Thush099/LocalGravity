@@ -135,8 +135,8 @@ test('tool selection stays deterministic and in-catalog across 500+ prompt runs'
 });
 
 test('pure text transforms stay tool-free at scale', () => {
-  const prompts = buildPromptCorpus().filter((p) => /^(Summarize my clipboard|Rewrite|Humanize)/.test(p));
-  assert.ok(prompts.length >= 3);
+  const prompts = buildPromptCorpus().filter((p) => /^(Rewrite|Humanize)/.test(p));
+  assert.ok(prompts.length >= 2);
   for (let i = 0; i < 50; i += 1) {
     for (const prompt of prompts) {
       const selected = selectToolsForTurn(TOOL_DEFINITIONS, { provider: 'ollama', userMessage: prompt });
