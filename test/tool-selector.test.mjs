@@ -66,6 +66,13 @@ test('pasted prose after a colon stays tool-free even when it mentions system wo
   }
 });
 
+test('rewriting or summarizing the clipboard keeps the clipboard tools', () => {
+  for (const message of ['Summarize my clipboard text into three bullets', 'Rewrite this message and copy it to my clipboard']) {
+    const names = selectToolsForTurn(TOOL_DEFINITIONS, { provider: 'ollama', userMessage: message }).map((t) => t.function.name);
+    assert.ok(names.includes('paste_from_clipboard') && names.includes('copy_to_clipboard'), `${message} got ${names.join(',') || 'none'}`);
+  }
+});
+
 test('undo phrasings surface undo_file_moves while ordinary edits do not', () => {
   const undoPhrasings = ['Undo the file moves', 'Revert the organize I just did', 'Put the files back where they were'];
   for (const message of undoPhrasings) {

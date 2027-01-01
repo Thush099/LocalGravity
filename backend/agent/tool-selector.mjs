@@ -49,6 +49,8 @@ function isPureTextTransform(msg) {
   // Only the request phrasing matters; anything pasted after a colon is data to transform.
   const request = s.split(/[:\n]/)[0].slice(0, 200);
   if (LOCAL_FS_REF_RE.test(request)) return false;
+  // The clipboard has to be read (or written) with a tool.
+  if (/\bclipboard\b/i.test(request)) return false;
   const pasted = s.slice(request.length + 1).trim().length > 4;
   if (!pasted && STORED_TEXT_RE.test(request)) return false;
   const strong = TEXT_VERB_STRONG_RE.test(request);
