@@ -418,3 +418,26 @@ test('timeless questions stay tool-free', () => {
     assert.deepEqual(toolNamesFor(message), [], message);
   }
 });
+
+test('"I copied" and "pasteboard" mean the clipboard only when no text is pasted', () => {
+  const pick = (message) => selectToolsForTurn(TOOL_DEFINITIONS, { provider: 'ollama', userMessage: message }).map((t) => t.function.name);
+  for (const message of [
+    'summarize the text I just copied',
+    'Rewrite the paragraph I copied',
+    'fix the grammar in the text I copied',
+    'Make the email I copied more polite',
+    "Proofread the paragraph I've just copied",
+    'Summarize what is on my pasteboard',
+    'Write a tweet about the article I copied',
+  ]) {
+    assert.ok(pick(message).includes('paste_from_clipboard'), `${message} got ${pick(message).join(',') || 'none'}`);
+  }
+  for (const message of [
+    'Summarize the text I copied below: the quarterly numbers rose sharply in spring.',
+    'Rewrite the paragraph I just copied\n\nThe meeting moved to Friday because the room was taken.',
+    'Proofread this text: I copied the recipe from my grandmother.',
+    'Rewrite this sentence about a pasteboard: the pasteboard box was torn.',
+  ]) {
+    assert.deepEqual(pick(message), [], message);
+  }
+});
