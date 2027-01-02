@@ -6,6 +6,7 @@ All notable changes to LocalGravity are documented in this file.
 
 ### Fixed
 - Asking a local model to summarize or rewrite clipboard text now offers it the clipboard tools. Such requests were treated as pasted prose and sent with no tools at all.
+- "The text I copied" and "pasteboard" now also count as the clipboard when no text is pasted.
 
 ### Changed
 - Shortened the README and moved the detailed reference to `docs/features.md`, `docs/security.md` and `docs/development.md`.

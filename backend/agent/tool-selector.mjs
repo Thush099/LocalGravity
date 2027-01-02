@@ -40,6 +40,15 @@ const NEEDS_LOOKUP_RE =
   /\b(?:send|save|files?|notes\s+app|clipboard|copy|desktop|documents?|folder|latest|recent|today'?s|news|search|online|web)\b|\.\w{2,4}\b|https?:/i;
 const HOW_TO_RE = /^\s*(?:(?:show|tell|teach)\s+me\s+)?(?:how\s+(?:do|does|did|can|could|should|would|to)|why\s+(?:do|does|did|is|are)|what\s+(?:makes?|should|would))\b/i;
 
+// "the text I copied" means the clipboard, unless the text itself follows a colon or newline.
+const COPIED_REF_RE = /\bpasteboard\b|\bI(?:['’]ve| have| had)?(?:\s+just)?\s+copied\b/i;
+
+function refersToCopiedText(msg) {
+  const s = String(msg || '');
+  const request = s.split(/[:\n]/)[0];
+  return s.slice(request.length + 1).trim().length <= 4 && COPIED_REF_RE.test(request);
+}
+
 /** True when the request is purely to rewrite/summarize text the user pasted, not to act on files. */
 function isPureTextTransform(msg) {
   const s = String(msg || '');
@@ -50,7 +59,7 @@ function isPureTextTransform(msg) {
   const request = s.split(/[:\n]/)[0].slice(0, 200);
   if (LOCAL_FS_REF_RE.test(request)) return false;
   // The clipboard has to be read (or written) with a tool.
-  if (/\bclipboard\b/i.test(request)) return false;
+  if (/\bclipboard\b/i.test(request) || refersToCopiedText(s)) return false;
   const pasted = s.slice(request.length + 1).trim().length > 4;
   if (!pasted && STORED_TEXT_RE.test(request)) return false;
   const strong = TEXT_VERB_STRONG_RE.test(request);
@@ -388,7 +397,7 @@ export function selectToolsForTurn(
   // Pure provided-text turns (rewrite / humanize / summarize a pasted block) need no tools:
   // keep them tool-free so the lean prompt runs and the first token lands sooner.
   if (isPureTextTransform(userMessage)) return [];
-  if (COMPOSITION_RE.test(userMessage) && !NEEDS_LOOKUP_RE.test(userMessage) && !STORED_TEXT_RE.test(userMessage)) return [];
+  if (COMPOSITION_RE.test(userMessage) && !NEEDS_LOOKUP_RE.test(userMessage) && !STORED_TEXT_RE.test(userMessage) && !refersToCopiedText(userMessage)) return [];
 
   const selected = new Set();
 
@@ -407,6 +416,10 @@ export function selectToolsForTurn(
     }
   } else if (mode === 'writer') {
     for (const name of ['copy_to_clipboard', 'paste_from_clipboard', 'manage_notes']) selected.add(name);
+  }
+
+  if (refersToCopiedText(userMessage)) {
+    for (const name of ['copy_to_clipboard', 'paste_from_clipboard']) selected.add(name);
   }
 
   // Keep any tool already invoked in this session active for KV-cache & multi-turn continuity
